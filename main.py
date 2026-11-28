@@ -717,7 +717,7 @@ async def ignore_gate(handler,m,data):
                 try: name=(await bot.get_chat_member(m.chat.id,uid)).user.full_name
                 except Exception: name=ignore_display_names.get((m.chat.id,uid),label.lstrip('@'))
                 labels.append(ignore_profile_link(uid,name))
-            labels.extend('⏳ '+html.escape('@'+row[0])+' (очікує підтвердження)' for row in db.execute('SELECT username FROM ignore_pending WHERE chat=? AND owner=?',(m.chat.id,user.id)))
+            labels.extend(html.escape('@'+row[0]) for row in db.execute('SELECT username FROM ignore_pending WHERE chat=? AND owner=?',(m.chat.id,user.id)))
             if not labels: await m.answer('Список ігнорування порожній.')
             else:
                 for i in range(0,len(labels),20):
@@ -757,7 +757,7 @@ async def ignore_gate(handler,m,data):
                     removed=db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,name)).rowcount
                     db.commit()
                     if removed:
-                        await m.answer('Відкладений ігнор знято.')
+                        await m.answer('Ігнор знято.')
                         return
                 uid=ignore_seen_usernames.get(m.chat.id,{}).get(name)
                 if uid is None:
