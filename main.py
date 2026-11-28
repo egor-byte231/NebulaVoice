@@ -6390,7 +6390,7 @@ async def owner_music_search(m:Message):
     query=(m.text or '').strip().split(maxsplit=1)
     if len(query)<2: return await m.reply('Напиши: найти назва пісні')
     term=query[1][:200]
-    status=await m.reply('🔎 Шукаю музику в SoundCloud…')
+    status=await m.reply('🔎 Шукаю музику в усіх каталогах…')
     try:
         downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
         if not Path(downloader).is_file(): downloader='yt-dlp'
@@ -6402,8 +6402,8 @@ async def owner_music_search(m:Message):
                 if proc.returncode is None:
                     proc.kill()
                     await proc.wait()
-            if proc.returncode: raise RuntimeError('SoundCloud search failed')
-            rows=json.loads(out).get('entries') or []
+            if proc.returncode: rows=[]
+            else: rows=json.loads(out).get('entries') or []
         from difflib import SequenceMatcher
         def words(value):
             return re.findall(r'\w+',value.casefold().replace('ё','е'))
@@ -6415,6 +6415,44 @@ async def owner_music_search(m:Message):
             if not scores or min(scores)<0.74: return 0
             return sum(scores)/len(scores)
 
+        async def catalog(name,url,params,headers=None):
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+                    async with session.get(url,params=params,headers=headers) as response:
+                        response.raise_for_status()
+                        return await response.json()
+            except Exception as exc:
+                logging.warning('Music catalog %s: %s',name,type(exc).__name__)
+                return {}
+        async def youtube_catalog():
+            try:
+                from ytmusicapi import YTMusic
+                return await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=10)),15)
+            except Exception:
+                return []
+        db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
+        db.commit()
+        cached=[(t or '',a or '',u) for u,t,a in db.execute('SELECT url,title,artist FROM music_file_cache WHERE bot_id=?',(bot.id,)).fetchall()]
+        cached=sorted((c for c in cached if relevance(c)>0),key=relevance,reverse=True)[:10]
+        jamendo_key=os.getenv('JAMENDO_CLIENT_ID','')
+        audius_key=os.getenv('AUDIUS_API_KEY','')
+        async def empty_catalog(): return {}
+        yt,dz,mb,au,ja=await asyncio.gather(youtube_catalog(),catalog('Deezer','https://api.deezer.com/search',{'q':term,'limit':10}),catalog('MusicBrainz','https://musicbrainz.org/ws/2/recording',{'query':term,'fmt':'json','limit':10},{'User-Agent':'Nebulla/1.0 (https://t.me/Nebulavcbot)'}),catalog('Audius','https://api.audius.co/v1/tracks/search',{'query':term},{'x-api-key':audius_key}) if audius_key else empty_catalog(),catalog('Jamendo','https://api.jamendo.com/v3.0/tracks/',{'client_id':jamendo_key,'format':'json','search':term,'limit':20,'include':'licenses','audioformat':'mp32'}) if jamendo_key else empty_catalog())
+        logging.info('Music catalogs: YouTube=%s Deezer=%s MusicBrainz=%s Audius=%s Jamendo=%s',len(yt),len(dz.get('data',[])),len(mb.get('recordings',[])),len(au.get('data',[])),len(ja.get('results',[])))
+        direct=[]
+        for track in ja.get('results',[]):
+            license_url=str(track.get('license_ccurl') or '')
+            if track.get('audiodownload_allowed') is True and re.match(r'^https?://creativecommons\\.org/(?:licenses/by/|publicdomain/zero/)',license_url):
+                url=track.get('audiodownload') or ''
+                if url.startswith('https://'):
+                    direct.append((str(track.get('name') or ''),str(track.get('artist_name') or ''),url))
+        for track in au.get('data',[]):
+            # Only explicitly downloadable, public-domain/CC0 records.
+            if track.get('is_downloadable') is True and str(track.get('license') or '').lower() in {'cc0','public domain'}:
+                tid=str(track.get('id') or '')
+                if re.fullmatch(r'[A-Za-z0-9]+',tid):
+                    direct.append((str(track.get('title') or ''),str((track.get('user') or {}).get('name') or ''),'https://api.audius.co/v1/tracks/'+tid+'/download'))
+        direct=[c for c in direct if relevance(c)>0]
         candidates=[]
         for entry in rows:
             if not isinstance(entry,dict): continue
@@ -6427,7 +6465,7 @@ async def owner_music_search(m:Message):
             candidate=(str(title),artist,url)
             if not any(c[2]==url for c in candidates): candidates.append(candidate)
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
-        if not candidates: return await status.edit_text('Не знайдено відповідних композицій у SoundCloud.',parse_mode=None)
+        if not candidates and not cached and not direct: return await status.edit_text('Не знайдено доступних повних композицій.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
         async def verify_track(candidate):
@@ -6463,8 +6501,8 @@ async def owner_music_search(m:Message):
                         await proc.wait()
         async with music_search_gate:
             checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
-        candidates=[candidate for candidate in checked if candidate is not None][:10]
-        if not candidates: return await status.edit_text('SoundCloud: знайдено композиції, але не підтверджено доступність дозволеного завантаження. Причина може бути в DRM, дозволах або помилці джерела.',parse_mode=None)
+        candidates=list(dict.fromkeys(cached+direct+[candidate for candidate in checked if candidate is not None]))[:10]
+        if not candidates: return await status.edit_text('Знайдено композиції, але не підтверджено доступність дозволеного завантаження. Причина може бути в DRM, дозволах або помилці джерела.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
         now=time.monotonic()
