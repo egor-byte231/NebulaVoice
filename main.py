@@ -624,6 +624,21 @@ async def testing_gate(handler,event,data):
 ignore_cache = {}
 ignore_reverse = {}
 
+# Local ignore state is authoritative, including intentionally empty lists.
+ignore_local_tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_ignore','ignore_pending','ignore_group_users')")}
+
+def preserve_ignore_before_restore(source):
+    for table in ('owner_ignore','ignore_pending','ignore_group_users'):
+        if table not in ignore_local_tables:
+            continue
+        schema=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()[0]
+        source.execute('DROP TABLE IF EXISTS '+table)
+        source.execute(schema)
+        rows=db.execute('SELECT * FROM '+table)
+        placeholders=','.join('?' for _ in rows.description)
+        source.executemany('INSERT INTO '+table+' VALUES ('+placeholders+')',rows)
+    source.commit()
+
 def ensure_owner_ignore():
     db.execute('CREATE TABLE IF NOT EXISTS ignore_pending (chat INTEGER, owner INTEGER, username TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,username))')
     db.execute('CREATE INDEX IF NOT EXISTS ignore_pending_lookup ON ignore_pending(chat,username)')
@@ -2108,9 +2123,11 @@ async def d1_initialize(session):
             source=sqlite3.connect(path)
             try:
                 if source.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise RuntimeError('D1 snapshot corrupt')
+                preserve_ignore_before_restore(source)
                 source.backup(db)
             finally: source.close()
         ensure_owner_ignore()
+        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users'))
         db.execute('CREATE TABLE IF NOT EXISTS overview_users (day TEXT, scope TEXT, user_id INTEGER, PRIMARY KEY(day,scope,user_id))')
         db.execute('CREATE TABLE IF NOT EXISTS overview_activity (day TEXT, kind TEXT, user_id INTEGER, PRIMARY KEY(day,kind,user_id))')
         db.commit()
