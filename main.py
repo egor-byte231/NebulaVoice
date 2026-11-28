@@ -6423,6 +6423,33 @@ async def owner_music_search(m:Message):
                 if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','music.youtube.com','soundcloud.com','www.soundcloud.com') or p.username or p.password or p.port not in (None,443): continue
                 if not any(x[2]==url for x in candidates): candidates.append((str(title),str(artist),url))
         if not candidates: return await status.edit_text('Не знайдено композицій або пошукові джерела недоступні.',parse_mode=None)
+        await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
+        probe_gate=asyncio.Semaphore(4)
+        async def verify_track(candidate):
+            title,artist,url=candidate
+            async with probe_gate:
+                proc=None
+                try:
+                    proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+                    out,err=await asyncio.wait_for(proc.communicate(),25)
+                    if proc.returncode: return None
+                    info=json.loads(out)
+                    if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower(): return None
+                    duration=info.get('duration')
+                    if not isinstance(duration,(int,float)) or not 30<=duration<=300: return None
+                    formats=info.get('formats') or []
+                    if not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
+                    return (str(info.get('track') or title),str(info.get('artist') or artist),url)
+                except (OSError,ValueError,asyncio.TimeoutError):
+                    return None
+                finally:
+                    if proc is not None and proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+        async with music_search_gate:
+            checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
+        candidates=[candidate for candidate in checked if candidate is not None]
+        if not candidates: return await status.edit_text('Не знайдено доступних композицій без DRM. Спробуй іншу назву.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
         now=time.monotonic()
