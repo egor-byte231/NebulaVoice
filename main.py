@@ -4332,8 +4332,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                         result='⚠️ Моделі не змогли надійно підтвердити транскрипцію. Можливі помилки.\n\n'+result
                     return await deliver_transcript(m,status,result)
                 if quality[0]:
-                    candidate=(result,quality,k)
-                    continue
+                    result='⚠️ Можливі помилки транскрипції.\n\n'+result
                 selected.append(NAMES[k])
                 return await deliver_transcript(m,status,result)
             if candidate:
