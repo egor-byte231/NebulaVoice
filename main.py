@@ -4129,18 +4129,35 @@ async def audio_has_speech(path):
         return None
 
 azure_video_slots=asyncio.Semaphore(8)
-async def azure_video(m,status,url,force_audio=False):
+async def azure_video(m,status,url,force_audio=False,music_title=None,music_artist=None):
     if not enabled(): return await mark_disabled(status)
     from urllib.parse import urlsplit
     from aiogram.types import FSInputFile, ReplyParameters
     music=force_audio or any((urlsplit(url).hostname or '').lower()==h or (urlsplit(url).hostname or '').lower().endswith('.'+h) for h in ('audiomack.com','soundcloud.com','music.youtube.com','bandcamp.com'))
     async with azure_video_slots:
         try:
+            reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
+            target={'chat_id':m.chat.id,'reply_parameters':reply}
+            if m.is_topic_message and m.message_thread_id is not None: target['message_thread_id']=m.message_thread_id
+            if music:
+                db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
+                db.commit()
+                cached=db.execute('SELECT file_id,title,artist FROM music_file_cache WHERE bot_id=? AND url=?',(bot.id,url)).fetchone()
+                if cached:
+                    try:
+                        await bot.send_audio(audio=cached[0],title=cached[1],performer=cached[2],**target)
+                    except TelegramBadRequest as exc:
+                        if not any(x in str(exc).lower() for x in ('file identifier','file_id','file reference','wrong file')): raise
+                        db.execute('DELETE FROM music_file_cache WHERE bot_id=? AND url=?',(bot.id,url)); db.commit()
+                    else:
+                        try: await status.delete()
+                        except Exception: pass
+                        return
             with tempfile.TemporaryDirectory() as folder:
                 downloader=str(Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp') if music and (urlsplit(url).hostname or '').lower() in ('audiomack.com','www.audiomack.com','m.audiomack.com') and (Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp').is_file() else str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
                 if music:
-                    args+=['-f','bestaudio/best','-x','--audio-format','mp3']
+                    args+=['-f','bestaudio/best','-x','--audio-format','mp3','--write-info-json','--embed-metadata']
                 else:
                     args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
                 args+=['-o',str(Path(folder)/'media.%(ext)s'),'--',url]
@@ -4168,7 +4185,17 @@ async def azure_video(m,status,url,force_audio=False):
                 if m.is_topic_message and m.message_thread_id is not None:
                     target['message_thread_id']=m.message_thread_id
                 if music:
-                    await bot.send_audio(audio=FSInputFile(files[0]),**target)
+                    info={}
+                    try: info=json.loads((Path(folder)/'media.info.json').read_text(encoding='utf-8'))
+                    except (OSError,ValueError): pass
+                    title=str(info.get('track') or music_title or info.get('title') or 'Audio')[:128]
+                    artist=str(info.get('artist') or info.get('creator') or music_artist or info.get('uploader') or info.get('channel') or '')[:128]
+                    filename=re.sub(r'[^\w .()-]+','_', (artist+' - '+title).strip(' -'))[:150]+'.mp3'
+                    sent=await bot.send_audio(audio=FSInputFile(files[0],filename=filename),title=title,performer=artist or None,**target)
+                    if sent.audio:
+                        try:
+                            db.execute('INSERT OR REPLACE INTO music_file_cache VALUES (?,?,?,?,?)',(bot.id,url,sent.audio.file_id,title,artist or None)); db.commit()
+                        except sqlite3.Error: logging.exception('Music cache write failed')
                 else:
                     await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
                 try: await status.delete()
@@ -6421,7 +6448,8 @@ async def owner_music_pick(c:CallbackQuery):
     music_search_pending.pop(token,None)
     await c.answer()
     await c.message.edit_text('⏳ Завантажую музику…',reply_markup=None)
-    await azure_video(item[3],c.message,item[4][int(choice)][2],force_audio=True)
+    title,artist,url=item[4][int(choice)]
+    await azure_video(item[3],c.message,url,force_audio=True,music_title=title,music_artist=artist)
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
