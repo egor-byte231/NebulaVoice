@@ -3597,7 +3597,7 @@ async def audio_settings_action(c):
     return await azure_slots_action(c,'audio')
 
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -3685,6 +3685,7 @@ async def owner_action(c:CallbackQuery):
     if c.from_user.id!=OWNER or c.message is None or c.message.chat.type!='private':
         return await c.answer('Тільки власник',show_alert=True)
     await c.answer()
+    if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
     if c.data=='owner:overview':
@@ -5094,6 +5095,41 @@ def question_schedule():
     db.execute('INSERT OR IGNORE INTO question_schedule VALUES (1,0,420,2,30,90)')
     db.commit()
     return db.execute('SELECT night_start,night_end,night_limit,min_interval,max_interval FROM question_schedule WHERE id=1').fetchone()
+
+async def question_settings_action(c):
+    icebreaker_schema()
+    start,end,limit,lo,hi=question_schedule()
+    action=c.data.split(':')[2:]
+    before=(start,end,limit,lo,hi)
+    if action==['back']:
+        return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
+    if len(action)==2:
+        field,delta=action
+        if field in ('lo','hi','limit','start','end') and delta in ('-1','1'):
+            d=int(delta)
+            if field=='lo': lo=max(1,min(hi,lo+d*5))
+            elif field=='hi': hi=max(lo,min(1440,hi+d*5))
+            elif field=='limit': limit=max(0,min(1440,limit+d))
+            elif field=='start': start=(start+d*30)%1440
+            elif field=='end': end=(end+d*30)%1440
+    elif action==['default']: start,end,limit,lo,hi=0,420,2,30,90
+    if before!=(start,end,limit,lo,hi):
+        with db:
+            db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',(start,end,limit,lo,hi))
+            if before[3:]!=(lo,hi):
+                for (chat,) in db.execute('SELECT chat FROM icebreaker_settings WHERE enabled=1').fetchall():
+                    db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+random.randint(lo*60,hi*60),chat))
+    fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
+    rows=[]
+    for field,label,step in [('lo',f'Мін. {lo} хв',5),('hi',f'Макс. {hi} хв',5),('start',f'Початок {fmt(start)}',30),('end',f'Кінець {fmt(end)}',30),('limit',f'За ніч: {limit}',1)]:
+        rows.append([InlineKeyboardButton(text=f'−{step} · {label}',callback_data=f'owner:questions:{field}:-1'),InlineKeyboardButton(text=f'+{step}',callback_data=f'owner:questions:{field}:1')])
+    rows.append([InlineKeyboardButton(text='🔄 За замовчуванням',callback_data='owner:questions:default')])
+    rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:questions:back')])
+    body=f'🌙 Графік запитань\n\nІнтервал: {lo}–{hi} хв\nНіч (Київ): '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nМаксимум за ніч на групу: {limit}\n\nЗміни зберігаються одразу. Однакові години вимикають нічний режим.'
+    try:
+        await c.message.edit_text(body,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    except TelegramBadRequest as e:
+        if 'message is not modified' not in str(e).lower(): raise
 
 def question_delay():
     _,_,_,lo,hi=question_schedule()
