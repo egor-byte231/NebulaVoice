@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>NebulaVoice Mini App</title>
+<title>Nebulla Mini App</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0d0a14;--card:#191323;--ink:#f6efff;--muted:#bbadcd;--border:#38294c;--accent:#c58bff}
@@ -182,7 +182,7 @@ function viewProfile(root) {
   root.append(node('h2', 'Профіль'));
   const referral = card('Запрошення до Mini App', format.format(data.referrals), 'Людей відкрили Mini App за твоїм запрошенням.');
   referral.append(action('Поділитися запрошенням', () => openTelegram(
-    'https://t.me/share/url?url=' + encodeURIComponent(data.referralUrl) + '&text=' + encodeURIComponent('Спробуй NebulaVoice')
+    'https://t.me/share/url?url=' + encodeURIComponent(data.referralUrl) + '&text=' + encodeURIComponent('Спробуй Nebulla')
   )));
   if (data.isOwner) root.append(action('Адмінпанель · бонуси', () => changeSection(4), true));
   root.append(referral, action('Відкрити чат із ботом', () => openTelegram(data.privateUrl)));
@@ -276,7 +276,7 @@ async function refresh(options) {
   render();
 }
 async function boot() {
-  if (!tg?.initData) return notice('Відкрий Mini App кнопкою під повідомленням NebulaVoice в Telegram.');
+  if (!tg?.initData) return notice('Відкрий Mini App кнопкою під повідомленням Nebulla в Telegram.');
   tg.ready();
   tg.expand();
   if (tg.isVersionAtLeast('6.1')) { tg.setHeaderColor('#0d0a14'); tg.setBackgroundColor('#0d0a14'); }
