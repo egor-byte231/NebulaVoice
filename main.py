@@ -2026,6 +2026,16 @@ async def text_message(m:Message):
 
     
     raw=m.text or ''
+    if group and re.search(r'(?<!\w)(?:ирис|іріс|ірис)(?!\w)', raw, re.I):
+        from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+        from aiogram.types import ReactionTypeEmoji
+        try:
+            await bot.set_message_reaction(
+                chat_id=chat, message_id=m.message_id,
+                reaction=[ReactionTypeEmoji(emoji='💩')],
+            )
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+            pass
     if group and raw.casefold() == 'бот':
         from random import choice
         return await m.reply(choice((
