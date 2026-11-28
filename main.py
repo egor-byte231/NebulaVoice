@@ -6390,25 +6390,13 @@ async def owner_music_search(m:Message):
     query=(m.text or '').strip().split(maxsplit=1)
     if len(query)<2: return await m.reply('Напиши: найти назва пісні')
     term=query[1][:200]
-    status=await m.reply('🔎 Шукаю музику в YouTube та SoundCloud…')
+    status=await m.reply('🔎 Шукаю музику в YouTube Music…')
     try:
-        from urllib.parse import urlsplit
         downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
         if not Path(downloader).is_file(): downloader='yt-dlp'
-        async def search_provider(prefix):
-            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','12','--',prefix+'20:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-            try:
-                out,err=await asyncio.wait_for(proc.communicate(),35)
-                if proc.returncode: raise RuntimeError(diag_safe(err.decode(errors='replace')))
-                return json.loads(out).get('entries') or []
-            finally:
-                if proc.returncode is None: proc.kill(); await proc.wait()
-        async def search_music():
-            from ytmusicapi import YTMusic
-            rows=await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=20)),20)
-            return [{'id':x.get('videoId'),'title':x.get('title'),'artist':', '.join(y.get('name','') for y in x.get('artists',[]))} for x in rows if x.get('videoId')]
+        from ytmusicapi import YTMusic
         async with music_search_gate:
-            results=await asyncio.gather(search_provider('ytsearch'),search_provider('scsearch'),search_music(),return_exceptions=True)
+            rows=await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=20)),20)
         from difflib import SequenceMatcher
         def words(value):
             return re.findall(r'\w+',value.casefold().replace('ё','е'))
@@ -6421,29 +6409,19 @@ async def owner_music_search(m:Message):
             return sum(scores)/len(scores)
 
         candidates=[]
-        # Prefer music catalog metadata over generic video channel names.
-        for index in (2,0,1):
-            result=results[index]
-            if isinstance(result,BaseException):
-                logging.warning('Music search provider %s: %s',index,diag_safe(result))
-                continue
-            for entry in result:
-                if not isinstance(entry,dict): continue
-                title=entry.get('title')
-                artist=entry.get('artist') or entry.get('uploader') or entry.get('channel') or ''
-                duration=entry.get('duration')
-                if not title or (isinstance(duration,(int,float)) and not 30<=duration<=300): continue
-                url=entry.get('webpage_url') or entry.get('url') or ''
-                if index in (0,2) and re.fullmatch(r'[A-Za-z0-9_-]{11}',str(entry.get('id',''))):
-                    url='https://www.youtube.com/watch?v='+entry['id']
-                p=urlsplit(url)
-                if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','music.youtube.com','soundcloud.com','www.soundcloud.com') or p.username or p.password or p.port not in (None,443): continue
-                candidate=(str(title),str(artist),url)
-                existing=next((i for i,x in enumerate(candidates) if x[2]==url),None)
-                if existing is None: candidates.append(candidate)
-                elif relevance(candidate)>relevance(candidates[existing]): candidates[existing]=candidate
+        for entry in rows:
+            if not isinstance(entry,dict) or entry.get('isAvailable') is False: continue
+            vid=entry.get('videoId')
+            title=entry.get('title')
+            artist=', '.join(str(v.get('name') or '') for v in entry.get('artists',[]) if isinstance(v,dict))
+            duration=entry.get('duration_seconds')
+            if not title or not re.fullmatch(r'[A-Za-z0-9_-]{11}',str(vid or '')): continue
+            if isinstance(duration,(int,float)) and not 30<=duration<=300: continue
+            url='https://www.youtube.com/watch?v='+vid
+            candidate=(str(title),artist,url)
+            if not any(c[2]==url for c in candidates): candidates.append(candidate)
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
-        if not candidates: return await status.edit_text('Не знайдено відповідних композицій або пошукові джерела недоступні.',parse_mode=None)
+        if not candidates: return await status.edit_text('Не знайдено відповідних композицій у YouTube Music.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
         async def verify_track(candidate):
