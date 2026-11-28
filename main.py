@@ -5942,7 +5942,9 @@ async def generate_text(m,question,context='',group=False,history_context='',dia
         if group and not group_enabled(chat): return
         name=route[0]
         local=name=='Local Qwen'
-        key,url,model=('local','http://127.0.0.1:11434/api/chat','qwen3.5:2b') if local else text_config(route)
+        if local and os.getenv('NEBULA_RUNTIME','azure').lower()!='azure' and not os.getenv('LOCAL_QWEN_URL'):
+            continue
+        key,url,model=('local',os.getenv('LOCAL_QWEN_URL','http://127.0.0.1:11434/api/chat'),'qwen3.5:2b') if local else text_config(route)
         if not key or not url or not model or (not local and not url.startswith('https://')) or blocked('text:'+name)>time.time(): continue
         if (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): continue
         if not local and not await text_api_pace(name): continue
