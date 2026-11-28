@@ -2026,6 +2026,13 @@ async def text_message(m:Message):
 
     
     raw=m.text or ''
+    if group and raw.casefold() == 'бот':
+        from random import choice
+        return await m.reply(choice((
+            'Тут! 💜', 'На місці!', 'Працюю 💜', 'Я тут!',
+            "На зв'язку! 🫡", 'Слухаю тебе!', 'Хто кликав? 👀',
+            'Завжди онлайн! ⚡', 'Не сплю! 😎', 'Тут як тут! 🤖',
+        )))
     from urllib.parse import urlsplit
     media_url=None
     for candidate in re.findall(r'https://[^\s<>]+',raw):
