@@ -6445,13 +6445,13 @@ async def owner_music_search(m:Message):
                     duration=info.get('duration')
                     if not isinstance(duration,(int,float)) or duration<30: return None
                     formats=info.get('formats') or []
-                    original=any(f.get('format_id')=='download' and f.get('url') and not f.get('has_drm') for f in formats)
+                    original=any(str(f.get('format_id') or '').lower() in {'download','original'} and f.get('url') and not f.get('has_drm') for f in formats)
                     license_name=str(info.get('license') or '').strip().lower()
                     reusable=license_name in {'cc0','cc-by','cc-by-sa','cc-by-nc','cc-by-nc-sa','public domain','cc0-1.0','cc-by-4.0','cc-by-sa-4.0','cc-by-nc-4.0','cc-by-nc-sa-4.0'}
                     if not original and info.get('downloadable') is not True and not reusable:
-                        logging.info('Music probe: download permission not confirmed for %s (license=%r, downloadable=%r)',url,license_name,info.get('downloadable'))
+                        logging.warning('Music probe: download permission not confirmed for %s (license=%r, downloadable=%r, formats=%r)',url,license_name,info.get('downloadable'),[f.get('format_id') for f in formats])
                         return None
-                    if not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
+                    if not original and not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
                     canonical=info.get('webpage_url') or url
                     return (str(info.get('track') or title),str(info.get('artist') or artist),canonical)
                 except (OSError,ValueError,asyncio.TimeoutError) as exc:
