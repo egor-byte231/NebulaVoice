@@ -435,7 +435,13 @@ def confidence(j):
     # Latin-script output containing transliterated East Slavic profanity
     # is a reason to seek a second model, not to reject genuine Czech.
     suspicious=language_check(j) or bool(re.search(r'\b(?:bláď|bljať|blyat|bljad|blatj|suka|nahuj|nachuj)\b',text,re.I) and not re.search(r'[А-Яа-яІіЇїЄєҐґ]',text))
-    return (bad or suspicious or not scores, sum(scores)/len(scores) if scores else None, suspicious)
+    # Mixed-language speech is valid, but a Russian label with Ukrainian
+    # lexical markers warrants an independent acoustic check.
+    mixed_ru=lang in ('ru','rus','russian') and bool(re.search(r'[іїєґ]|\b(?:пішки|сходах|поверху|світла|коли|було|спускалася)\b',text,re.I))
+    native_conf=j.get('assemblyai_confidence')
+    if isinstance(native_conf,(int,float)):
+        return (native_conf<0.85 or suspicious, None, suspicious)
+    return (bad or suspicious or mixed_ru or not scores, sum(scores)/len(scores) if scores else None, suspicious)
 DISCLAIMER='Бот перебуває на стадії розробки. Можливі помилки, перепрошуємо.'
 import contextvars
 audio_diag=contextvars.ContextVar('audio_diag',default=None)
@@ -559,7 +565,7 @@ async def transcribe_local(k,path):
                     if response.status>=400: raise ValueError(f'AssemblyAI HTTP {response.status}')
                     job=await response.json()
             if job.get('status')!='completed': raise ValueError('AssemblyAI transcription failed')
-            j={'text':job.get('text'),'language':job.get('language_code')}
+            j={'text':job.get('text'),'language':job.get('language_code'),'assemblyai_confidence':job.get('confidence')}
         elif provider=='groq':
             f=aiohttp.FormData(); f.add_field('file',data,filename=path.name,content_type='audio/ogg' if path.suffix=='.ogg' else 'audio/wav'); f.add_field('model',model); f.add_field('temperature','0'); f.add_field('prompt',ASR_PROMPT); f.add_field('response_format','verbose_json')
             j=await request(s,'https://api.groq.com/openai/v1/audio/transcriptions',{'Authorization':'Bearer '+need(f'GROQ_API_KEY_{n}')},data=f)
