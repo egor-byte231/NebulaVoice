@@ -3200,12 +3200,20 @@ async def ignore_has_admin_rights(m):
     except Exception:
         return False
 
+ignore_seen_usernames={}
+
 async def ignore_gate(handler,m,data):
     if not isinstance(m,Message) or m.chat.type not in ('group','supergroup') or not m.from_user or m.sender_chat:
         return await handler(m,data)
     user=m.from_user
-    command=(m.text or '').strip().casefold()
+    parts=(m.text or '').strip().split(maxsplit=1)
+    command=parts[0].casefold() if parts else ''
+    argument=parts[1].strip() if len(parts)>1 else ''
     entries=ignore_cache.get(m.chat.id,{})
+    if user.username:
+        seen=ignore_seen_usernames.setdefault(m.chat.id,{})
+        if len(seen)>=10000 and user.username.casefold() not in seen: seen.pop(next(iter(seen)))
+        seen[user.username.casefold()]=user.id
     if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if user.id!=OWNER: return
         if not await ignore_has_admin_rights(m):
@@ -3220,6 +3228,38 @@ async def ignore_gate(handler,m,data):
             return
         reply=m.reply_to_message
         target=reply.from_user if reply and not reply.sender_chat else None
+        if argument:
+            uid=None
+            if re.fullmatch(r'[0-9]{1,16}',argument):
+                uid=int(argument)
+            elif re.fullmatch(r'@[A-Za-z0-9_]{1,32}',argument):
+                name=argument[1:].casefold()
+                uid=ignore_seen_usernames.get(m.chat.id,{}).get(name)
+                if uid is None:
+                    uid=next((key for key,(label,_) in entries.items() if label.casefold()==argument.casefold()),None)
+                if uid is None:
+                    try:
+                        admins=await bot.get_chat_administrators(m.chat.id)
+                        uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
+                    except Exception: pass
+            if uid is None:
+                await m.answer('Не вдалося знайти користувача. Використай reply або Telegram ID.')
+                return
+            try:
+                target=(await bot.get_chat_member(m.chat.id,uid)).user
+            except Exception:
+                if command=='-ігнор' and uid in entries:
+                    db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,OWNER,uid))
+                    db.commit()
+                    entries.pop(uid,None)
+                    if not entries: ignore_cache.pop(m.chat.id,None)
+                    await m.answer('Ігнор знято.')
+                    return
+                await m.answer('Не вдалося перевірити користувача в групі.')
+                return
+            if argument.startswith('@') and (target.username or '').casefold()!=argument[1:].casefold():
+                await m.answer('Username змінився. Використай reply або Telegram ID.')
+                return
         if target and target.is_bot:
             await m.answer('🚫 Бота неможливо додати в ігнор.')
             return
