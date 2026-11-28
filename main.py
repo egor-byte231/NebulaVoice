@@ -5537,6 +5537,7 @@ async def icebreaker_monitor():
                 logging.info('Group question skipped: chat=%s bot or AI disabled',chat)
                 continue
             if group_limit(chat)-group_used(chat)<2000:
+                logging.info('Group question waiting: chat=%s insufficient daily tokens',chat)
                 continue
             local_now=datetime.datetime.now(kyiv)
             start,end,night_limit,_,_=question_schedule()
@@ -5551,12 +5552,12 @@ async def icebreaker_monitor():
                     continue
             members={uid:entry for uid,entry in icebreaker_members.get(chat,{}).items() if now-entry[1]<=900}
             recent_order=[r[0] for r in db.execute('SELECT user_id FROM icebreaker_user_history WHERE chat=? ORDER BY id DESC LIMIT 20',(chat,))]
-            if not members and db.execute('SELECT next_at FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()[0]==0:
-                members={uid:(name,last_seen) for uid,name,last_seen in db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 AND last_seen>=?',(chat,now-86400)).fetchall()}
+            if not members:
+                members={uid:(name,last_seen) for uid,name,last_seen in db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()}
             recent_users=set(recent_order)
             candidates=[(uid,entry) for uid,entry in members.items() if uid not in recent_users]
             # Small active pools rotate by least recently selected, rather than stall.
-            if not candidates and 0<len(members)<=20:
+            if not candidates and members:
                 rank={uid:recent_order.index(uid) for uid in members if uid in recent_users}
                 oldest=max(rank.values())
                 candidates=[(uid,entry) for uid,entry in members.items() if rank.get(uid)==oldest]
