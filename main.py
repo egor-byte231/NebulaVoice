@@ -6396,15 +6396,30 @@ async def owner_music_search(m:Message):
         downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
         if not Path(downloader).is_file(): downloader='yt-dlp'
         async def search_provider(prefix):
-            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','12','--',prefix+'5:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','12','--',prefix+'20:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
             try:
                 out,err=await asyncio.wait_for(proc.communicate(),35)
                 if proc.returncode: raise RuntimeError(diag_safe(err.decode(errors='replace')))
                 return json.loads(out).get('entries') or []
             finally:
                 if proc.returncode is None: proc.kill(); await proc.wait()
+        async def search_music():
+            from ytmusicapi import YTMusic
+            rows=await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=20)),20)
+            return [{'id':x.get('videoId'),'title':x.get('title'),'artist':', '.join(y.get('name','') for y in x.get('artists',[]))} for x in rows if x.get('videoId')]
         async with music_search_gate:
-            results=await asyncio.gather(search_provider('ytsearch'),search_provider('scsearch'),return_exceptions=True)
+            results=await asyncio.gather(search_provider('ytsearch'),search_provider('scsearch'),search_music(),return_exceptions=True)
+        from difflib import SequenceMatcher
+        def words(value):
+            return re.findall(r'\w+',value.casefold().replace('ё','е'))
+        query_words=words(term)
+        def relevance(candidate):
+            title,artist,url=candidate
+            tokens=words(title+' '+artist)
+            scores=[max((SequenceMatcher(None,q,w).ratio() if len(q)>3 else float(q==w) for w in tokens),default=0) for q in query_words]
+            if not scores or min(scores)<0.74: return 0
+            return sum(scores)/len(scores)
+
         candidates=[]
         for index,result in enumerate(results):
             if isinstance(result,BaseException):
@@ -6417,12 +6432,13 @@ async def owner_music_search(m:Message):
                 duration=entry.get('duration')
                 if not title or (isinstance(duration,(int,float)) and not 30<=duration<=300): continue
                 url=entry.get('webpage_url') or entry.get('url') or ''
-                if index==0 and re.fullmatch(r'[A-Za-z0-9_-]{11}',str(entry.get('id',''))):
+                if index in (0,2) and re.fullmatch(r'[A-Za-z0-9_-]{11}',str(entry.get('id',''))):
                     url='https://www.youtube.com/watch?v='+entry['id']
                 p=urlsplit(url)
                 if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','music.youtube.com','soundcloud.com','www.soundcloud.com') or p.username or p.password or p.port not in (None,443): continue
                 if not any(x[2]==url for x in candidates): candidates.append((str(title),str(artist),url))
-        if not candidates: return await status.edit_text('Не знайдено композицій або пошукові джерела недоступні.',parse_mode=None)
+        candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
+        if not candidates: return await status.edit_text('Не знайдено відповідних композицій або пошукові джерела недоступні.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
         async def verify_track(candidate):
@@ -6432,7 +6448,9 @@ async def owner_music_search(m:Message):
                 try:
                     proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
                     out,err=await asyncio.wait_for(proc.communicate(),25)
-                    if proc.returncode: return None
+                    if proc.returncode:
+                        logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
+                        return None
                     info=json.loads(out)
                     if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower(): return None
                     duration=info.get('duration')
@@ -6440,7 +6458,8 @@ async def owner_music_search(m:Message):
                     formats=info.get('formats') or []
                     if not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
                     return (str(info.get('track') or title),str(info.get('artist') or artist),url)
-                except (OSError,ValueError,asyncio.TimeoutError):
+                except (OSError,ValueError,asyncio.TimeoutError) as exc:
+                    logging.warning('Music probe failed %s: %s',url,diag_safe(exc))
                     return None
                 finally:
                     if proc is not None and proc.returncode is None:
@@ -6448,7 +6467,7 @@ async def owner_music_search(m:Message):
                         await proc.wait()
         async with music_search_gate:
             checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
-        candidates=[candidate for candidate in checked if candidate is not None]
+        candidates=[candidate for candidate in checked if candidate is not None][:10]
         if not candidates: return await status.edit_text('Не знайдено доступних композицій без DRM. Спробуй іншу назву.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
