@@ -6736,6 +6736,8 @@ async def main():
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
+    from scheduled_d1_backup import monitor as scheduled_backup_monitor
+    tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
     tasks.append(asyncio.create_task(quota_reset_monitor()))
     tasks.append(asyncio.create_task(daily_report_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
