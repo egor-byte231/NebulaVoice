@@ -3202,10 +3202,17 @@ async def ignore_has_admin_rights(m):
 
 ignore_seen_usernames={}
 
+ignore_display_names={}
+
+def ignore_profile_link(uid,name):
+    return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
+
 async def ignore_gate(handler,m,data):
     if not isinstance(m,Message) or m.chat.type not in ('group','supergroup') or not m.from_user or m.sender_chat:
         return await handler(m,data)
     user=m.from_user
+    if user.id==OWNER or user.id in ignore_cache.get(m.chat.id,{}):
+        ignore_display_names[(m.chat.id,user.id)]=user.full_name
     parts=(m.text or '').strip().split(maxsplit=1)
     command=parts[0].casefold() if parts else ''
     argument=parts[1].strip() if len(parts)>1 else ''
@@ -3220,11 +3227,15 @@ async def ignore_gate(handler,m,data):
             await m.answer('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
             return
         if command in ('!ігнор','!ігнори'):
-            labels=[f'{label} ({uid})' for uid,(label,_) in entries.items()]
+            labels=[]
+            for uid,(label,_) in entries.items():
+                try: name=(await bot.get_chat_member(m.chat.id,uid)).user.full_name
+                except Exception: name=ignore_display_names.get((m.chat.id,uid),label.lstrip('@'))
+                labels.append(ignore_profile_link(uid,name))
             if not labels: await m.answer('Список ігнорування порожній.')
             else:
                 for i in range(0,len(labels),20):
-                    await m.answer('🚫 Список ігнорування:\n'+'\n'.join(labels[i:i+20]),parse_mode=None)
+                    await m.answer('🚫 Список ігнорування:\n'+'\n'.join(labels[i:i+20]),parse_mode='HTML')
             return
         reply=m.reply_to_message
         target=reply.from_user if reply and not reply.sender_chat else None
@@ -3272,13 +3283,15 @@ async def ignore_gate(handler,m,data):
             db.execute('INSERT OR REPLACE INTO owner_ignore VALUES (?,?,?,?,?)',(m.chat.id,OWNER,target.id,label,username))
             db.commit()
             ignore_cache.setdefault(m.chat.id,{})[target.id]=(label,username)
-            await m.answer('🚫 '+label+' додано до ігнору.',parse_mode=None)
+            ignore_display_names[(m.chat.id,target.id)]=target.full_name
+            await m.answer('🚫 '+ignore_profile_link(target.id,target.full_name)+' додано до ігнору.',parse_mode='HTML')
         else:
             db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,OWNER,target.id))
             db.commit()
             entries.pop(target.id,None)
             if not entries: ignore_cache.pop(m.chat.id,None)
-            await m.answer('Ігнор знято.')
+            ignore_display_names.pop((m.chat.id,target.id),None)
+            await m.answer('Ігнор знято: '+ignore_profile_link(target.id,target.full_name),parse_mode='HTML')
         return
     if user.id==OWNER and entries:
         username=(user.username or '').casefold()
@@ -3301,10 +3314,15 @@ async def ignore_gate(handler,m,data):
         deleted=bool(await m.delete())
     except Exception:
         logging.warning('Ignore: unable to delete message in chat %s',m.chat.id)
-    sender='@'+user.username if user.username else user.full_name
-    owner_link='<a href="tg://user?id='+str(OWNER)+'">'+html.escape('@'+username if username else 'Власник')+'</a>'
+    sender=ignore_profile_link(user.id,user.full_name)
+    owner_name=ignore_display_names.get((m.chat.id,OWNER))
+    if not owner_name:
+        try: owner_name=(await bot.get_chat_member(m.chat.id,OWNER)).user.full_name
+        except Exception: owner_name='Власник'
+        ignore_display_names[(m.chat.id,OWNER)]=owner_name
+    owner_link=ignore_profile_link(OWNER,owner_name)
     try:
-        notice=await m.answer('🚫 '+html.escape(sender)+', '+owner_link+' ігнорує ваші повідомлення.'+('' if deleted else '\n⚠️ Не вдалося видалити повідомлення.'),parse_mode='HTML')
+        notice=await m.answer('🚫 '+sender+', '+owner_link+' ігнорує ваші повідомлення.'+('' if deleted else '\n⚠️ Не вдалося видалити повідомлення.'),parse_mode='HTML')
         task=asyncio.create_task(remove_ignore_notice(notice))
         ignore_tasks.add(task)
         task.add_done_callback(ignore_tasks.discard)
