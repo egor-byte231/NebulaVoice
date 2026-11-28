@@ -11,7 +11,15 @@ class RuntimeLease:
         await self.query(self.session,'CREATE TABLE IF NOT EXISTS runtime_preference (id INTEGER PRIMARY KEY, azure_until INTEGER NOT NULL)')
         await self.query(self.session, "CREATE TABLE IF NOT EXISTS runtime_lease (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL, expires INTEGER NOT NULL)")
 
+    async def preference(self):
+        await self.query(self.session, 'CREATE TABLE IF NOT EXISTS runtime_heartbeats (role TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
+        await self.query(self.session, 'INSERT INTO runtime_heartbeats VALUES (?,unixepoch()+30) ON CONFLICT(role) DO UPDATE SET expires=excluded.expires',(self.role,))
+        rows=await self.query(self.session, 'SELECT role FROM runtime_heartbeats WHERE expires>unixepoch()')
+        priority={'azure':0,'fadehost':1,'wispbyte':2}
+        return not any(priority.get(r['role'],99)<priority[self.role] for r in rows)
+
     async def acquire(self):
+        if not await self.preference(): return False
         if self.role=='azure':
             await self.query(self.session,"INSERT INTO runtime_preference VALUES (1,unixepoch()+30) ON CONFLICT(id) DO UPDATE SET azure_until=excluded.azure_until")
         else:
@@ -27,6 +35,7 @@ class RuntimeLease:
         return bool(rows and rows[0]['owner']==self.owner)
 
     async def renew(self):
+        if not await self.preference(): return False
         if self.role=='azure':
             await self.query(self.session,"INSERT INTO runtime_preference VALUES (1,unixepoch()+30) ON CONFLICT(id) DO UPDATE SET azure_until=excluded.azure_until")
         else:
