@@ -6526,7 +6526,12 @@ async def d1_snapshot(session):
             raise RuntimeError('Snapshot publication rejected: lease lost')
     else:
         await d1_query(session,'INSERT INTO nebula_snapshot_head VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, chunks=excluded.chunks',(generation,i))
-    # Do not delete another writer's in-progress generation.
+    # Only the current lease owner may remove generations previously published.
+    await d1_query(session,'CREATE TABLE IF NOT EXISTS nebula_snapshot_retired (generation TEXT PRIMARY KEY, retired INTEGER NOT NULL)')
+    if os.getenv('NEBULA_LEASE_ENABLED','0')=='1':
+        await d1_query(session,'INSERT OR IGNORE INTO nebula_snapshot_retired SELECT DISTINCT generation,unixepoch() FROM nebula_snapshot_chunks WHERE generation<>? AND EXISTS (SELECT 1 FROM runtime_lease WHERE id=1 AND owner=? AND expires>unixepoch())',(generation,owner))
+        await d1_query(session,'DELETE FROM nebula_snapshot_chunks WHERE generation IN (SELECT generation FROM nebula_snapshot_retired WHERE retired<unixepoch()-86400) AND generation NOT IN (SELECT generation FROM nebula_snapshot_head) AND EXISTS (SELECT 1 FROM runtime_lease WHERE id=1 AND owner=? AND expires>unixepoch())',(owner,))
+        await d1_query(session,'DELETE FROM nebula_snapshot_retired WHERE generation NOT IN (SELECT generation FROM nebula_snapshot_chunks) AND EXISTS (SELECT 1 FROM runtime_lease WHERE id=1 AND owner=? AND expires>unixepoch())',(owner,))
 
 
 async def overview_backfill(session):
