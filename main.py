@@ -3220,7 +3220,10 @@ async def ignore_gate(handler,m,data):
             return
         reply=m.reply_to_message
         target=reply.from_user if reply and not reply.sender_chat else None
-        if not target or target.is_bot or target.id==OWNER:
+        if target and target.is_bot:
+            await m.answer('🚫 Бота неможливо додати в ігнор.')
+            return
+        if not target or target.id==OWNER:
             await m.answer('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
