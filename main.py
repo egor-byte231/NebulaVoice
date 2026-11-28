@@ -506,7 +506,7 @@ async def request(s,url,headers,**kw):
                     message+='\nGoogle не повернув доступний JSON-опис помилки'
             raise ValueError(message)
         return await r.json(content_type=None)
-ASR_PROMPT = "Дослівний запис мовлення оригінальними мовами. Зберігай слова, суржик, сленг і природне перемикання мов без перекладу та цензури."
+ASR_PROMPT = "Розмовна українська, русский язык, суржик, сленг, матюки. Дослівна транскрипція без перекладу."
 GEMINI_PROMPT = "Transcribe verbatim in the original spoken languages. Preserve Ukrainian, Russian, Surzhyk, code-switching, slang, profanity and grammatical mistakes. Do not translate, censor, normalize or invent words. Return only the transcript."
 async def ovh_transcribe(s,path):
     pcm=path.with_name('ovh.wav')
@@ -615,7 +615,7 @@ def confidence(j):
     # Latin-script output containing transliterated East Slavic profanity
     # is a reason to seek a second model, not to reject genuine Czech.
     suspicious=language_check(j) or bool(re.search(r'\b(?:bláď|bljať|blyat|bljad|blatj|suka|nahuj|nachuj)\b',text,re.I) and not re.search(r'[А-Яа-яІіЇїЄєҐґ]',text))
-    return (bad or suspicious, sum(scores)/len(scores) if scores else None, suspicious)
+    return (bad or suspicious or not scores, sum(scores)/len(scores) if scores else None, suspicious)
 DISCLAIMER='Бот перебуває на стадії розробки. Можливі помилки, перепрошуємо.'
 import contextvars
 audio_diag=contextvars.ContextVar('audio_diag',default=None)
@@ -3069,10 +3069,10 @@ async def transcribe_local(k,path):
         if provider=='ovh':
             j=await ovh_transcribe(s,path)
         elif provider=='groq':
-            f=aiohttp.FormData(); f.add_field('file',data,filename=path.name,content_type='audio/ogg' if path.suffix=='.ogg' else 'audio/wav'); f.add_field('model',model); f.add_field('temperature','0'); f.add_field('prompt',"Мут, мута, мути, муты, мутити, мутить, мутит, мутят, мутать, мутати, замутити, замутить, замутив, замутил, замутили, замутила, розмутити, размутить, розмутив, размутил, размутили, анмут, бан, бана, бани, баны, банити, банить, банит, банят, забанити, забанить, забанив, забанил, забанили, розбанити, разбанить, дал бан, мутит микрофон, замутили микрофон."); f.add_field('response_format','verbose_json')
+            f=aiohttp.FormData(); f.add_field('file',data,filename=path.name,content_type='audio/ogg' if path.suffix=='.ogg' else 'audio/wav'); f.add_field('model',model); f.add_field('temperature','0'); f.add_field('prompt',ASR_PROMPT); f.add_field('response_format','verbose_json')
             j=await request(s,'https://api.groq.com/openai/v1/audio/transcriptions',{'Authorization':'Bearer '+need(f'GROQ_API_KEY_{n}')},data=f)
         elif provider=='cf':
-            j=await request(s,'https://api.cloudflare.com/client/v4/accounts/'+need(f'CF_ACCOUNT_ID_{n}')+'/ai/run/'+model,{'Authorization':'Bearer '+need(f'CF_API_TOKEN_{n}')},json={'audio':base64.b64encode(data).decode(),'task':'transcribe','initial_prompt':"Мут, мута, мути, муты, мутити, мутить, мутит, мутят, мутать, мутати, замутити, замутить, замутив, замутил, замутили, замутила, розмутити, размутить, розмутив, размутил, размутили, анмут, бан, бана, бани, баны, банити, банить, банит, банят, забанити, забанить, забанив, забанил, забанили, розбанити, разбанить, дал бан, мутит микрофон, замутили микрофон.",'condition_on_previous_text':False,'vad_filter':True,'log_prob_threshold':-0.65,'compression_ratio_threshold':2.0,'no_speech_threshold':0.45}); j=j.get('result') or {}
+            j=await request(s,'https://api.cloudflare.com/client/v4/accounts/'+need(f'CF_ACCOUNT_ID_{n}')+'/ai/run/'+model,{'Authorization':'Bearer '+need(f'CF_API_TOKEN_{n}')},json={'audio':base64.b64encode(data).decode(),'task':'transcribe','initial_prompt':ASR_PROMPT,'condition_on_previous_text':False,'vad_filter':True,'log_prob_threshold':-0.65,'compression_ratio_threshold':2.0,'no_speech_threshold':0.45}); j=j.get('result') or {}
         elif provider=='gemini':
             j=await request(s,'https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{'x-goog-api-key':need('GEMINI_API_KEY')},json={'generationConfig':{'temperature':0},'contents':[{'parts':[{'text':GEMINI_PROMPT},{'inline_data':{'mime_type':'audio/ogg' if path.suffix=='.ogg' else 'audio/wav','data':base64.b64encode(data).decode()}}]}]}); j={'text':''.join(p.get('text','') for p in j['candidates'][0]['content']['parts'])}
         return validate_audio_result(j)
@@ -3719,7 +3719,7 @@ async def safe_audio_load(m,config):
 async def run_audio_load_inner(m,config,progress):
     item=m.voice or m.video_note
     routes=config['routes'] if config['mode']=='selected' else list(ORDER)
-    if (item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration)/0.65>15: routes=[k for k in routes if k!='ovh']
+    if (item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration)>15: routes=[k for k in routes if k!='ovh']
     if not routes: return await progress.edit_text('Немає сумісних моделей.',reply_markup=None)
     if (item.file_size or 0)>10*1024*1024: return await m.reply('Файл завеликий.')
     start=time.monotonic()
@@ -3732,7 +3732,7 @@ async def run_audio_load_inner(m,config,progress):
         src=Path(d)/'source'
         p=Path(d)/'normalized.ogg'
         await asyncio.wait_for(bot.download(item,destination=src),30)
-        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','atempo=0.65,acompressor=threshold=0.125:ratio=2:attack=15:release=150,volume=5dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
+        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,acompressor=threshold=0.18:ratio=1.5:attack=20:release=150,volume=2dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
         try:
             code=await asyncio.wait_for(proc.wait(),30)
         except (asyncio.TimeoutError,asyncio.CancelledError):
@@ -4088,7 +4088,7 @@ async def audio_has_speech(path):
     # Inspect original audio before gain and tempo changes. Stream bounded PCM frames.
     try:
         import webrtcvad
-        vad=webrtcvad.Vad(2)
+        vad=webrtcvad.Vad(1)
         proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(path),'-vn','-ac','1','-ar','16000','-f','s16le','pipe:1',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         async def scan():
             run=voiced=frames=0
@@ -4099,7 +4099,7 @@ async def audio_has_speech(path):
                 if vad.is_speech(frame,16000):
                     voiced+=1
                     run+=1
-                    if run>=4 or voiced>=8: return True
+                    if run>=3 or voiced>=5: return True
                 else: run=0
             if await proc.wait()!=0: return None
             return False if frames>=4 else None
@@ -4176,7 +4176,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
         audio_seconds=item.duration
         if local_media is not None or m.video_note or m.voice:
             out=Path(d)/'normalized.ogg'
-            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','atempo=0.65,acompressor=threshold=0.125:ratio=2:attack=15:release=150,volume=5dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
+            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','highpass=f=60,acompressor=threshold=0.18:ratio=1.5:attack=20:release=150,volume=2dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
             try:
                 code=await asyncio.wait_for(proc.wait(),30)
             finally:
@@ -4186,7 +4186,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                 if local_media is not None or m.video_note: raise ValueError('Не вдалося витягти аудіо')
             else:
                 p=out
-                audio_seconds=item.duration/0.65
+                audio_seconds=item.duration
         forced=test_route('audio',m)
         if forced:
             if forced=='ovh' and (time.monotonic()<ovh_cooldown_until or audio_profile_active.get('ovh',0)): return await status.edit_text('OVH: очікування 30 секунд або активний запит')
@@ -4234,7 +4234,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
             for k in ORDER:
                 if blocked(k)>time.time() or audio_profile_active.get(k,0)>=(1 if k=='ovh' else 4): continue
                 if k=='ovh' and (audio_seconds>15 or time.monotonic()<ovh_cooldown_until): continue
-                if k in rejected or (candidate and MODELS[k][2] in tried_models): continue
+                if k in rejected or MODELS[k][2] in tried_models: continue
                 if not enabled(): return await mark_disabled(status)
                 audio_profile_active[k]=audio_profile_active.get(k,0)+1
                 active_providers.add(k)
@@ -4244,6 +4244,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                     result,quality=await transcribe(k,p)
                 except RejectedTranscript as e:
                     rejected.add(k)
+                    tried_models.add(MODELS[k][2])
                     failures.append((NAMES[k],e))
                     if str(e)=='Порожня транскрипція': empty_count+=1
                     else:
@@ -4281,12 +4282,16 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                 tried_models.add(MODELS[k][2])
                 if candidate:
                     old_text,old_quality,old_k=candidate
-                    if (quality[2] and not old_quality[2]) or (quality[2]==old_quality[2] and (quality[1] is None or (quality[0] and old_quality[1] is not None and quality[1]<=old_quality[1]))):
-                        result=old_text
-                        k=old_k
-                        quality=old_quality
+                    def rank(q):
+                        return (not q[2], not q[0], q[1] is not None, q[1] if q[1] is not None else -10)
+                    agreement=difflib.SequenceMatcher(None,
+                        re.findall(r'\w+',old_text.casefold()),
+                        re.findall(r'\w+',result.casefold())).ratio()
+                    if rank(old_quality)>rank(quality):
+                        result,k,quality=old_text,old_k,old_quality
                     selected.append(NAMES[k])
-                    if quality[0]: result=warning+'\n\n'+result
+                    if quality[0] or agreement<0.65:
+                        result='⚠️ Моделі не змогли надійно підтвердити транскрипцію. Можливі помилки.\n\n'+result
                     return await deliver_transcript(m,status,result)
                 if quality[0]:
                     candidate=(result,quality,k)
@@ -4305,7 +4310,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                 await status.edit_text('⏳ Очікуємо доступну модель транскрипції...')
                 notified=True
             # Avoid repeated edits of identical Telegram messages.
-            delay=max(1,min(300,min((blocked(k) for k in order if blocked(k)>time.time()),default=time.time()+60)-time.time()))
+            delay=max(1,min(300,min((blocked(k) for k in ORDER if blocked(k)>time.time()),default=time.time()+60)-time.time()))
             await asyncio.sleep(min(delay,1) if active_providers else delay)
         if not enabled(): return await mark_disabled(status)
         await notify_error('Черга: 10 хвилин очікування',TimeoutError(),source=error_message_source(m))
