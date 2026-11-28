@@ -3188,15 +3188,28 @@ async def remove_ignore_notice(notice):
     try: await notice.delete()
     except Exception: pass
 
+async def ignore_has_admin_rights(m):
+    try:
+        member=await bot.get_chat_member(m.chat.id,bot.id)
+        if member.status!='administrator': return False
+        rights=['can_manage_chat','can_delete_messages','can_manage_video_chats','can_restrict_members','can_promote_members','can_change_info','can_invite_users','can_pin_messages','can_post_stories','can_edit_stories','can_delete_stories']
+        if getattr(m.chat,'is_forum',False): rights.append('can_manage_topics')
+        return all(getattr(member,right,False) for right in rights)
+    except Exception:
+        return False
+
 async def ignore_gate(handler,m,data):
     if not isinstance(m,Message) or m.chat.type not in ('group','supergroup') or not m.from_user or m.sender_chat:
         return await handler(m,data)
     user=m.from_user
     command=(m.text or '').strip().casefold()
     entries=ignore_cache.get(m.chat.id,{})
-    if command in ('+ігнор','-ігнор','!ігнор'):
+    if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if user.id!=OWNER: return
-        if command=='!ігнор':
+        if not await ignore_has_admin_rights(m):
+            await m.answer('⚠️ Для роботи ігнору надайте NebulaVoice усі доступні права адміністратора групи.')
+            return
+        if command in ('!ігнор','!ігнори'):
             labels=[f'{label} ({uid})' for uid,(label,_) in entries.items()]
             if not labels: await m.answer('Список ігнорування порожній.')
             else:
@@ -3209,14 +3222,6 @@ async def ignore_gate(handler,m,data):
             await m.answer('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
-            try:
-                member=await bot.get_chat_member(m.chat.id,target.id)
-            except Exception:
-                await m.answer('Не вдалося перевірити статус користувача.')
-                return
-            if member.status in ('administrator','creator'):
-                await m.answer('Адміністраторів групи не можна додати в ігнор.')
-                return
             label='@'+target.username if target.username else target.full_name
             username=(user.username or '').casefold()
             db.execute('INSERT OR REPLACE INTO owner_ignore VALUES (?,?,?,?,?)',(m.chat.id,OWNER,target.id,label,username))
@@ -3245,12 +3250,7 @@ async def ignore_gate(handler,m,data):
         if entity.type=='text_mention' and entity.user and entity.user.id==OWNER: addressed=True
         if entity.type=='mention' and username and entity.extract_from(source).casefold()=='@'+username: addressed=True
     if not addressed: return await handler(m,data)
-    # Verify live membership before moderation (admins are exempt).
-    try:
-        member=await bot.get_chat_member(m.chat.id,user.id)
-        if member.status in ('administrator','creator'): return await handler(m,data)
-    except Exception:
-        return await handler(m,data)
+    if not await ignore_has_admin_rights(m): return await handler(m,data)
     deleted=False
     try:
         deleted=bool(await m.delete())
