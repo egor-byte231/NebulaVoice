@@ -670,7 +670,7 @@ async def audio_diag_command(m:Message,number):
     lines=[f"🔎 Транскрипція #{d.get('number',d['id'])}",f"Стан: {d.get('state','очікування')}",f"Позиція при вході в чергу: {d.get('queue','—')}",f"Активних обробників при вході: {d.get('active_at_enqueue','—')}",f"Час обробки: {d.get('processing','—')} с",f"Очікування: {d.get('wait','—')} с",f"Платформа транскрипції: {d.get('platform') or ('Cloudflare (за даними слота)' if any(a.get('slot') is not None for a in d.get('attempts',[])) else 'Не зафіксовано')}",f"Обраний ШІ: {d.get('selected') or '—'}",f"Джерело: {d.get('source','—')}"]
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
     totals=await local_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE NOT (chat=0 AND message_id=0)')
-    total=134+int(totals[0]['total'])
+    total=await lifetime_audio_total()
     lines.insert(1,f'Усього оброблено транскрипцій (за обліком): {total}')
     attempts=d.get('attempts',[])
     failed=[a for a in attempts if a.get('error')]
@@ -6577,6 +6577,23 @@ async def daily_now(m:Message):
     await local_query(history_session,'INSERT INTO daily_reports VALUES (?,?)',(report_id,body))
     await rich_stats_send(m,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
 
+async def lifetime_audio_total():
+    row=db.execute('SELECT COUNT(*),COALESCE(MAX(id),134) FROM transcript_numbers WHERE chat!=0').fetchone()
+    return max(134+int(row[0]),int(row[1]))
+
+async def initialize_report_baseline():
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS milestone_sent (kind TEXT, threshold INTEGER, PRIMARY KEY(kind,threshold))')
+        db.execute('CREATE TABLE IF NOT EXISTS daily_recovery_sent (id INTEGER PRIMARY KEY)')
+        db.execute('CREATE TABLE IF NOT EXISTS report_migrations (id TEXT PRIMARY KEY)')
+        if db.execute("SELECT 1 FROM report_migrations WHERE id='local-report-baseline-v1'").fetchone(): return
+        audio=await lifetime_audio_total()
+        requests=db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0]
+        for kind,total in (('audio_total',audio),('requests',requests)):
+            db.executemany('INSERT OR IGNORE INTO milestone_sent VALUES (?,?)',((kind,n) for n in range(100,int(total)+1,100)))
+        db.execute('INSERT OR IGNORE INTO daily_recovery_sent VALUES (3)')
+        db.execute("INSERT INTO report_migrations VALUES ('local-report-baseline-v1')")
+
 async def milestone_reports():
     totals=db.execute('SELECT COALESCE(SUM(circles),0),COALESCE(SUM(requests),0) FROM overview_daily').fetchone()
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
@@ -6584,7 +6601,7 @@ async def milestone_reports():
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS milestone_sent (kind TEXT, threshold INTEGER, PRIMARY KEY(kind,threshold))')
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
     audio_rows=await local_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE chat!=0')
-    audio_total=134+int(audio_rows[0]['total'])
+    audio_total=await lifetime_audio_total()
     for kind,total,label in (('audio_total',audio_total,'транскрипцій голосових повідомлень та відеокружечків'),('requests',totals[1],'запитів до текстового ШІ')):
         if total<100: continue
         rows=await local_query(history_session,'SELECT MAX(threshold) AS last FROM milestone_sent WHERE kind=?',(kind,))
@@ -6595,14 +6612,12 @@ async def milestone_reports():
             report_id=f'milestone-{kind}-{threshold}'
             body=f'🏆 <b>Нове досягнення Nebulla!</b>\n\nДосягнуто: <b>{threshold} {label}</b> за весь час.\nПоточний загальний показник: <b>{total}</b>'
             await local_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(report_id,body))
+            if await local_query(history_session,'SELECT 1 FROM milestone_sent WHERE kind=? AND threshold=?',(kind,threshold)): continue
             await rich_stats_send(OWNER,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
             await local_query(history_session,'INSERT OR IGNORE INTO milestone_sent VALUES (?,?)',(kind,threshold))
 
 async def daily_report_monitor():
-    try:
-        await send_recovered_report(automatic=True)
-    except Exception as e:
-        logging.warning('Recovered report: %s',type(e).__name__)
+    await initialize_report_baseline()
     while True:
         try:
             await milestone_reports()
