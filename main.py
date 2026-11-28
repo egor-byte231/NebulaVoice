@@ -744,7 +744,7 @@ async def ignore_gate(handler,m,data):
                         return
                     db.execute('INSERT OR REPLACE INTO ignore_pending VALUES (?,?,?,?)',(m.chat.id,user.id,name,(user.username or '').casefold()))
                     db.commit()
-                    await m.answer('⏳ '+argument+' додано до відкладеного ігнору. Він активується після підтвердження ID користувача.',parse_mode=None)
+                    await m.answer('🚫 '+argument+' додано до ігнору.',parse_mode=None)
                     return
                 await m.answer('Не вдалося знайти користувача. Використай reply або Telegram ID.')
                 return
