@@ -1007,7 +1007,7 @@ async def run_audio_load_inner(m,config,progress):
         src=Path(d)/'source'
         p=Path(d)/'normalized.ogg'
         await asyncio.wait_for(bot.download(item,destination=src),30)
-        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,acompressor=threshold=0.18:ratio=1.5:attack=20:release=150,volume=2dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
+        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
         try:
             code=await asyncio.wait_for(proc.wait(),30)
         except (asyncio.TimeoutError,asyncio.CancelledError):
@@ -1356,7 +1356,7 @@ async def process_voice_inner(m,status,failures,selected):
         audio_seconds=item.duration
         if m.video_note or m.voice:
             out=Path(d)/'normalized.ogg'
-            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','highpass=f=60,acompressor=threshold=0.18:ratio=1.5:attack=20:release=150,volume=2dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
+            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
             try:
                 code=await asyncio.wait_for(proc.wait(),30)
             finally:
@@ -1366,7 +1366,7 @@ async def process_voice_inner(m,status,failures,selected):
                 if m.video_note: raise ValueError('Не вдалося витягти аудіо')
             else:
                 p=out
-                audio_seconds=item.duration
+                audio_seconds=item.duration/0.65
         forced=test_route('audio',m)
         if forced:
             if forced=='ovh' and (time.monotonic()<ovh_cooldown_until or audio_profile_active.get('ovh',0)): return await status.edit_text('OVH: очікування 30 секунд або активний запит')
@@ -1375,7 +1375,7 @@ async def process_voice_inner(m,status,failures,selected):
             if audio_profile_active.get(forced,0)>=(1 if forced=='ovh' else 4): return await status.edit_text('Тест: усі слоти моделі зайняті')
             audio_profile_active[forced]=audio_profile_active.get(forced,0)+1
             active_providers.add(forced)
-            usage(forced,seconds=item.duration,attempt=1)
+            usage(forced,seconds=audio_seconds,attempt=1)
             try:
                 result,quality=await transcribe(forced,p)
                 usage(forced,success=1)
@@ -1421,7 +1421,7 @@ async def process_voice_inner(m,status,failures,selected):
                 if not enabled(): return await mark_disabled(status)
                 audio_profile_active[k]=audio_profile_active.get(k,0)+1
                 active_providers.add(k)
-                usage(k,seconds=item.duration,attempt=1)
+                usage(k,seconds=audio_seconds,attempt=1)
                 try:
                     if k!='ovh': await quota_alert(k)
                     result,quality=await transcribe(k,p)
