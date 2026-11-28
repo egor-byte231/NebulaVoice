@@ -3224,6 +3224,7 @@ async def ignore_has_admin_rights(m):
 
 ignore_seen_usernames={}
 ignore_known_profiles={}
+ignore_mtproto_lock=asyncio.Lock()
 
 ignore_display_names={}
 
@@ -3330,31 +3331,35 @@ async def ignore_gate(handler,m,data):
                         admins=await bot.get_chat_administrators(m.chat.id)
                         uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
                     except Exception: pass
-            if uid is None and argument.startswith('@') and command=='+ігнор':
+            verified_target=None
+            if argument.startswith('@') and os.environ.get('IGNORE_API_ID') and os.environ.get('IGNORE_API_HASH'):
                 try:
                     from telethon import TelegramClient
                     from telethon.sessions import StringSession
-                    session=os.environ.get('IGNORE_TELETHON_SESSION')
-                    if session:
-                        client=TelegramClient(StringSession(session),int(os.environ['IGNORE_API_ID']),os.environ['IGNORE_API_HASH'])
+                    from telethon.tl.functions.contacts import ResolveUsernameRequest
+                    from telethon.tl.types import User as MTUser
+                    from telethon.errors import UsernameInvalidError, UsernameNotOccupiedError
+                    from types import SimpleNamespace
+                    async with ignore_mtproto_lock:
+                        client=TelegramClient(StringSession(),int(os.environ['IGNORE_API_ID']),os.environ['IGNORE_API_HASH'])
                         try:
-                            await asyncio.wait_for(client.connect(),10)
-                            resolved=await asyncio.wait_for(client.get_entity(argument),10)
-                            from telethon.tl.types import User as MTUser
-                            if isinstance(resolved,MTUser):
-                                if resolved.bot:
-                                    await m.answer('🚫 Бота неможливо додати в ігнор.')
-                                    return
-                                uid=resolved.id
+                            await asyncio.wait_for(client.start(bot_token=os.environ['BOT_TOKEN']),15)
+                            result=await asyncio.wait_for(client(ResolveUsernameRequest(argument[1:])),10)
+                            resolved=next((u for u in result.users if isinstance(u,MTUser) and u.id==getattr(result.peer,'user_id',None)),None)
+                            uid=resolved.id if resolved else None
+                            if resolved:
+                                verified_target=SimpleNamespace(id=uid,username=argument[1:],is_bot=bool(resolved.bot),full_name=' '.join(filter(None,[resolved.first_name,resolved.last_name])) or argument[1:])
                         finally:
                             await client.disconnect()
+                except (UsernameInvalidError,UsernameNotOccupiedError):
+                    uid=None
                 except Exception:
-                    logging.warning('Ignore: username resolution unavailable')
+                    logging.warning('Ignore: bot MTProto username resolution unavailable')
             if uid is None:
                 await m.answer('🚫 Не вдалося знайти користувача.')
                 return
             try:
-                target=(await bot.get_chat_member(m.chat.id,uid)).user
+                target=verified_target or (await bot.get_chat_member(m.chat.id,uid)).user
             except Exception:
                 if command=='-ігнор' and uid in entries:
                     db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,uid))
