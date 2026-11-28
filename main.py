@@ -3235,6 +3235,11 @@ ignore_known_profiles={}
 ignore_display_names={}
 
 def ignore_profile_link(uid,name):
+    import unicodedata
+    name=str(name or '')
+    if not any(not c.isspace() and unicodedata.category(c)[0] not in ('C','M','Z') for c in name):
+        row=db.execute('SELECT username FROM ignore_global_users WHERE user_id=?',(uid,)).fetchone()
+        name=('@'+row[0]) if row and row[0] else str(uid)
     return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
 
 def remember_ignore_user(chat,user):
@@ -3290,7 +3295,7 @@ async def ignore_gate(handler,m,data):
         if pending: db.commit()
     if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if not await ignore_has_admin_rights(m):
-            await m.answer('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
+            await m.reply('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
             return
         if command in ('!ігнор','!ігнори'):
             labels=[]
@@ -3304,10 +3309,10 @@ async def ignore_gate(handler,m,data):
                     labels.append(ignore_profile_link(profile[0],profile[1]))
                 else:
                     labels.append('<a href="https://t.me/'+html.escape(pending_name,quote=True)+'">'+html.escape(pending_name)+'</a>')
-            if not labels: await m.answer('Список ігнорування порожній.')
+            if not labels: await m.reply('Список ігнорування порожній.')
             else:
                 for i in range(0,len(labels),20):
-                    await m.answer('🚫 Список ігнорування:\n'+'\n'.join(labels[i:i+20]),parse_mode='HTML')
+                    await m.reply('🚫 Список ігнорування:\n'+'\n'.join(labels[i:i+20]),parse_mode='HTML')
             return
         reply=m.reply_to_message
         target=reply.from_user if reply and not reply.sender_chat else None
@@ -3343,7 +3348,7 @@ async def ignore_gate(handler,m,data):
                     removed=db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,name)).rowcount
                     db.commit()
                     if removed:
-                        await m.answer('Ігнор знято.')
+                        await m.reply('Ігнор знято.')
                         return
                 row=db.execute('SELECT user_id FROM ignore_global_users WHERE username=?',(name,)).fetchall()
                 uid=row[0][0] if len(row)==1 else None
@@ -3355,7 +3360,7 @@ async def ignore_gate(handler,m,data):
                         uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
                     except Exception: pass
             if uid is None:
-                await m.answer('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
+                await m.reply('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
                 return
             try:
                 target=(await bot.get_chat_member(m.chat.id,uid)).user
@@ -3366,18 +3371,18 @@ async def ignore_gate(handler,m,data):
                     entries.pop(uid,None)
                     ignore_reverse.get((m.chat.id,uid),set()).discard(user.id)
                     if not entries: ignore_cache.pop((m.chat.id,user.id),None)
-                    await m.answer('Ігнор знято.')
+                    await m.reply('Ігнор знято.')
                     return
-                await m.answer('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
+                await m.reply('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
                 return
             if argument.startswith('@') and (target.username or '').casefold()!=argument[1:].casefold():
-                await m.answer('Username змінився. Використай reply або Telegram ID.')
+                await m.reply('Username змінився. Використай reply або Telegram ID.')
                 return
         if target and target.is_bot:
-            await m.answer('🚫 Бота неможливо додати в ігнор.')
+            await m.reply('🚫 Бота неможливо додати в ігнор.')
             return
         if not target or target.id==user.id:
-            await m.answer('Відповідай на повідомлення іншого користувача.')
+            await m.reply('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
             remember_ignore_user(m.chat.id,target)
@@ -3388,7 +3393,7 @@ async def ignore_gate(handler,m,data):
             if target.username:
                 ignore_seen_usernames.setdefault(m.chat.id,{})[target.username.casefold()]=target.id
             if target.id in ignore_cache.get((m.chat.id,user.id),{}) or db.execute('SELECT 1 FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,target.id)).fetchone():
-                await m.answer('🚫 Ви вже ігноруєте цього користувача.')
+                await m.reply('🚫 Ви вже ігноруєте цього користувача.')
                 return
             if target.username:
                 db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,target.username.casefold()))
@@ -3399,7 +3404,7 @@ async def ignore_gate(handler,m,data):
             ignore_cache.setdefault((m.chat.id,user.id),{})[target.id]=(label,username)
             ignore_reverse.setdefault((m.chat.id,target.id),set()).add(user.id)
             ignore_display_names[(m.chat.id,target.id)]=target.full_name
-            await m.answer('🚫 '+ignore_profile_link(target.id,target.full_name)+' додано до ігнору.',parse_mode='HTML')
+            await m.reply('🚫 '+ignore_profile_link(target.id,target.full_name)+' додано до ігнору.',parse_mode='HTML')
         else:
             db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,target.id))
             db.commit()
@@ -3407,7 +3412,7 @@ async def ignore_gate(handler,m,data):
             ignore_reverse.get((m.chat.id,target.id),set()).discard(user.id)
             if not entries: ignore_cache.pop((m.chat.id,user.id),None)
             ignore_display_names.pop((m.chat.id,target.id),None)
-            await m.answer('Ігнор знято: '+ignore_profile_link(target.id,target.full_name),parse_mode='HTML')
+            await m.reply('Ігнор знято: '+ignore_profile_link(target.id,target.full_name),parse_mode='HTML')
         return
     if entries:
         username=(user.username or '').casefold()
