@@ -6422,7 +6422,7 @@ async def owner_music_search(m:Message):
             artist=entry.get('artist') or entry.get('uploader') or ''
             duration=entry.get('duration')
             url=entry.get('webpage_url') or entry.get('url') or ''
-            if not title or not re.match(r'^https://soundcloud\.com/[^/]+/[^/]+',url): continue
+            if not title or not re.fullmatch(r'https://(?:soundcloud\.com/[^/?#]+/[^/?#]+|api\.soundcloud\.com/tracks/(?:soundcloud%3Atracks%3A)?[0-9]+)',url,re.I): continue
             if isinstance(duration,(int,float)) and duration<30: continue
             candidate=(str(title),artist,url)
             if not any(c[2]==url for c in candidates): candidates.append(candidate)
@@ -6441,13 +6441,17 @@ async def owner_music_search(m:Message):
                         logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
                         return None
                     info=json.loads(out)
-                    if info.get('downloadable') is not True: return None
                     if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower(): return None
                     duration=info.get('duration')
                     if not isinstance(duration,(int,float)) or duration<30: return None
                     formats=info.get('formats') or []
+                    original=any(f.get('format_id')=='download' and f.get('url') and not f.get('has_drm') for f in formats)
+                    if not original and info.get('downloadable') is not True:
+                        logging.info('Music probe: download permission not confirmed for %s',url)
+                        return None
                     if not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
-                    return (str(info.get('track') or title),str(info.get('artist') or artist),url)
+                    canonical=info.get('webpage_url') or url
+                    return (str(info.get('track') or title),str(info.get('artist') or artist),canonical)
                 except (OSError,ValueError,asyncio.TimeoutError) as exc:
                     logging.warning('Music probe failed %s: %s',url,diag_safe(exc))
                     return None
@@ -6458,7 +6462,7 @@ async def owner_music_search(m:Message):
         async with music_search_gate:
             checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
         candidates=[candidate for candidate in checked if candidate is not None][:10]
-        if not candidates: return await status.edit_text('Знайдено відповідні композиції, але не вдалося підтвердити доступність аудіо. Можливі обмеження джерела або тимчасова помилка.',parse_mode=None)
+        if not candidates: return await status.edit_text('SoundCloud: знайдено композиції, але не підтверджено доступність дозволеного завантаження. Причина може бути в DRM, дозволах або помилці джерела.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
         now=time.monotonic()
