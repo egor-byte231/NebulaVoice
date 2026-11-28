@@ -13,18 +13,21 @@ class RuntimeSettings:
         self.db = db
         role = os.getenv("NEBULA_RUNTIME", "azure").lower()
         self.DEFAULTS = type(self).DEFAULTS if role == "azure" else {"audio": (1, 2), "text": (2, 4)}
-        db.execute("CREATE TABLE IF NOT EXISTS azure_slots (kind TEXT PRIMARY KEY, slots INTEGER NOT NULL)")
+        self.table = "azure_slots" if role == "azure" else "backup_slots_" + role
+        if role not in ("azure", "fadehost", "wispbyte"):
+            raise ValueError("Invalid runtime role")
+        db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (kind TEXT PRIMARY KEY, slots INTEGER NOT NULL)")
         for kind, (default, _) in self.DEFAULTS.items():
-            db.execute("INSERT OR IGNORE INTO azure_slots VALUES (?, ?)", (kind, default))
+            db.execute(f"INSERT OR IGNORE INTO {self.table} VALUES (?, ?)", (kind, default))
         db.commit()
 
     def get(self, kind):
-        return min(self.DEFAULTS[kind][1], self.db.execute("SELECT slots FROM azure_slots WHERE kind=?", (kind,)).fetchone()[0])
+        return min(self.DEFAULTS[kind][1], self.db.execute(f"SELECT slots FROM {self.table} WHERE kind=?", (kind,)).fetchone()[0])
 
     def set(self, kind, slots):
         if kind not in self.DEFAULTS or type(slots) is not int or not 1 <= slots <= self.DEFAULTS[kind][1]:
             raise ValueError("Invalid Azure slot limit")
-        self.db.execute("UPDATE azure_slots SET slots=? WHERE kind=?", (slots, kind))
+        self.db.execute(f"UPDATE {self.table} SET slots=? WHERE kind=?", (slots, kind))
         self.db.commit()
 
 class SlotGate:
