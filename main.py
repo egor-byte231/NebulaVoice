@@ -5404,6 +5404,18 @@ def question_save(values):
     start,end,limit,lo,hi=values
     with db:
         db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',values)
+        if before[3:]!=(lo,hi):
+            now=time.time()
+            for chat,deadline in db.execute('SELECT chat,next_at FROM icebreaker_settings WHERE enabled=1').fetchall():
+                if deadline<=now:
+                    continue
+                last=db.execute('SELECT MAX(p.sent_at) FROM icebreaker_posts p WHERE p.chat=? AND NOT EXISTS (SELECT 1 FROM icebreaker_turns t WHERE t.chat=p.chat AND t.message_id=p.message_id)',(chat,)).fetchone()[0]
+                if last is None:
+                    # Legacy or not-yet-sent timer: retain the existing deadline.
+                    continue
+                next_at=last+random.randint(lo*60,hi*60)
+                db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(next_at,chat))
+
 
 async def question_settings_action(c):
     global question_pending
@@ -5484,8 +5496,7 @@ async def question_owner_settings(m:Message):
     except ValueError:
         return await m.answer('Формат: /questions_night 00:00 07:00; /questions_night_limit 2 (0–1440); /questions_interval 30 90 (1–1440 хв, мінімум ≤ максимум).')
     if cmd!='/questions_settings':
-        with db:
-            db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',(start,end,limit,lo,hi))
+        question_save((start,end,limit,lo,hi))
     fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
     await m.answer('⚙️ Автоматичні запитання (Europe/Kyiv)\nНіч: '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nЛіміт за ніч на групу: {limit}\nІнтервал: {lo}–{hi} хв\n/questions_night 00:00 07:00\n/questions_night_limit 2\n/questions_interval 30 90')
 
