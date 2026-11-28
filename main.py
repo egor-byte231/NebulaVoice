@@ -6518,8 +6518,16 @@ async def d1_snapshot(session):
                 if not chunk: break
                 await d1_query(session,'INSERT INTO nebula_snapshot_chunks VALUES (?,?,?)',(generation,i,base64.b64encode(chunk).decode('ascii')))
                 i+=1
-    await d1_query(session,'INSERT INTO nebula_snapshot_head VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, chunks=excluded.chunks',(generation,i))
-    await d1_query(session,'DELETE FROM nebula_snapshot_chunks WHERE generation<>?',(generation,))
+    if os.getenv('NEBULA_LEASE_ENABLED','0')=='1':
+        owner=runtime_lease_owner
+        rows=await d1_query(session,'INSERT INTO nebula_snapshot_head SELECT 1,?,? WHERE EXISTS (SELECT 1 FROM runtime_lease WHERE id=1 AND owner=? AND expires>unixepoch()) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,chunks=excluded.chunks RETURNING generation',(generation,i,owner))
+        if not rows:
+            await d1_query(session,'DELETE FROM nebula_snapshot_chunks WHERE generation=?',(generation,))
+            raise RuntimeError('Snapshot publication rejected: lease lost')
+    else:
+        await d1_query(session,'INSERT INTO nebula_snapshot_head VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, chunks=excluded.chunks',(generation,i))
+    # Do not delete another writer's in-progress generation.
+
 
 async def overview_backfill(session):
     # Private interactions have an unambiguous scope in the legacy daily ledger.
@@ -6837,7 +6845,10 @@ async def main():
         try:
             if cloud_ready: await d1_snapshot(session)
         finally: await session.close()
+runtime_lease_owner=None
+
 async def azure_entrypoint():
+    global runtime_lease_owner
     # Enable only after every backup host uses the same lease protocol.
     role=os.getenv('NEBULA_RUNTIME','azure').lower()
     if role not in ('azure','fadehost','wispbyte'):
@@ -6859,6 +6870,7 @@ async def azure_entrypoint():
                 logging.exception('Lease acquisition failed')
                 await asyncio.sleep(5)
                 continue
+            runtime_lease_owner=lease.owner
             task=asyncio.create_task(main())
             lost_lease=False
             async def lost():
@@ -6878,6 +6890,7 @@ async def azure_entrypoint():
                     await lease.release()
                 except Exception:
                     logging.warning('Lease release failed; waiting for expiry')
+            runtime_lease_owner=None
             await asyncio.sleep(5)
 
 if __name__=='__main__': asyncio.run(azure_entrypoint())
