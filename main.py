@@ -70,6 +70,10 @@ def ensure_group_overview():
 ensure_group_overview()
 
 def overview_add(m,voices=0,circles=0,requests=0):
+    if voices or circles:
+        db.execute('CREATE TABLE IF NOT EXISTS overview_audio_seen (chat INTEGER,message_id INTEGER,PRIMARY KEY(chat,message_id))')
+        inserted=db.execute('INSERT OR IGNORE INTO overview_audio_seen VALUES (?,?)',(m.chat.id,m.message_id)).rowcount
+        if not inserted: return
     if m.chat.type in ('group','supergroup'):
         ensure_group_overview()
         day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
@@ -216,7 +220,7 @@ def report():
     def panel(items):
         return '<pre>'+html.escape('\n'.join(f'{label:<14} {str(value):>12}' for label,value in items))+'</pre>'
     total=[sum(r[i] for r in rows.values()) for i in range(4)]
-    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('Транскрипцій за весь час (облік повідомлень)',db.execute('SELECT COALESCE(SUM(voices+circles),0) FROM overview_daily').fetchone()[0]),('Успішних обробок сьогодні',total[2]),('Спроб сьогодні',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
+    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('Транскрипцій за весь час (облік результатів)',db.execute("SELECT COUNT(*) FROM (SELECT DISTINCT chat,message_id FROM runtime_results WHERE kind IN ('audio','video'))").fetchone()[0]),('Успішних обробок сьогодні',total[2]),('Спроб сьогодні',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
     lines.extend(['']+user_stats_lines())
     for k in ORDER:
         a,b,c,d=rows.get(k,(0,0,0,0))
@@ -3774,7 +3778,7 @@ async def run_audio_load_inner(m,config,progress):
                             await asyncio.wait_for(transcribe(k,p),min(80,max(0.1,deadline-time.monotonic())))
                             usage(k,success=1)
                             winner=NAMES[k]
-                            overview_add(m,voices=int(bool(m.voice)),circles=int(bool(m.video_note)))
+                            # Load tests count only toward provider usage.
                             attempts.append(winner+': OK')
                             break
                         except RateLimited as e:
