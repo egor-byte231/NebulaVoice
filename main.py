@@ -717,7 +717,12 @@ async def ignore_gate(handler,m,data):
                 try: name=(await bot.get_chat_member(m.chat.id,uid)).user.full_name
                 except Exception: name=ignore_display_names.get((m.chat.id,uid),label.lstrip('@'))
                 labels.append(ignore_profile_link(uid,name))
-            labels.extend(html.escape('@'+row[0]) for row in db.execute('SELECT username FROM ignore_pending WHERE chat=? AND owner=?',(m.chat.id,user.id)))
+            for (pending_name,) in db.execute('SELECT username FROM ignore_pending WHERE chat=? AND owner=?',(m.chat.id,user.id)):
+                profile=db.execute('SELECT user_id,display_name FROM ignore_group_users WHERE chat=? AND username=?',(m.chat.id,pending_name)).fetchone()
+                if profile:
+                    labels.append(ignore_profile_link(profile[0],profile[1]))
+                else:
+                    labels.append('<a href="https://t.me/'+html.escape(pending_name,quote=True)+'">'+html.escape(pending_name)+'</a>')
             if not labels: await m.answer('Список ігнорування порожній.')
             else:
                 for i in range(0,len(labels),20):
@@ -784,7 +789,7 @@ async def ignore_gate(handler,m,data):
                         return
                     db.execute('INSERT OR REPLACE INTO ignore_pending VALUES (?,?,?,?)',(m.chat.id,user.id,name,(user.username or '').casefold()))
                     db.commit()
-                    await m.answer('🚫 '+argument+' додано до ігнору.',parse_mode=None)
+                    await m.answer('🚫 <a href="https://t.me/'+html.escape(name,quote=True)+'">'+html.escape(argument.lstrip('@'))+'</a> додано до ігнору.',parse_mode='HTML')
                     return
                 await m.answer('Не вдалося знайти користувача. Використай reply або Telegram ID.')
                 return
