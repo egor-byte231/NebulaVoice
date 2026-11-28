@@ -636,10 +636,7 @@ async def remove_ignore_notice(notice):
 async def ignore_has_admin_rights(m):
     try:
         member=await bot.get_chat_member(m.chat.id,bot.id)
-        if member.status!='administrator': return False
-        rights=['can_manage_chat','can_delete_messages','can_manage_video_chats','can_restrict_members','can_promote_members','can_change_info','can_invite_users','can_pin_messages','can_post_stories','can_edit_stories','can_delete_stories']
-        if getattr(m.chat,'is_forum',False): rights.append('can_manage_topics')
-        return all(getattr(member,right,False) for right in rights)
+        return member.status=='administrator' and bool(getattr(member,'can_delete_messages',False))
     except Exception:
         return False
 
@@ -652,7 +649,7 @@ async def ignore_gate(handler,m,data):
     if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if user.id!=OWNER: return
         if not await ignore_has_admin_rights(m):
-            await m.answer('⚠️ Для роботи ігнору надайте NebulaVoice усі доступні права адміністратора групи.')
+            await m.answer('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
             return
         if command in ('!ігнор','!ігнори'):
             labels=[f'{label} ({uid})' for uid,(label,_) in entries.items()]
