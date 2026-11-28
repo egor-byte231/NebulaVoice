@@ -4129,11 +4129,11 @@ async def audio_has_speech(path):
         return None
 
 azure_video_slots=asyncio.Semaphore(8)
-async def azure_video(m,status,url):
+async def azure_video(m,status,url,force_audio=False):
     if not enabled(): return await mark_disabled(status)
     from urllib.parse import urlsplit
     from aiogram.types import FSInputFile, ReplyParameters
-    music=any((urlsplit(url).hostname or '').lower()==h or (urlsplit(url).hostname or '').lower().endswith('.'+h) for h in ('audiomack.com','soundcloud.com','music.youtube.com','bandcamp.com'))
+    music=force_audio or any((urlsplit(url).hostname or '').lower()==h or (urlsplit(url).hostname or '').lower().endswith('.'+h) for h in ('audiomack.com','soundcloud.com','music.youtube.com','bandcamp.com'))
     async with azure_video_slots:
         try:
             with tempfile.TemporaryDirectory() as folder:
@@ -6361,32 +6361,39 @@ async def owner_music_search(m:Message):
     query=(m.text or '').strip().split(maxsplit=1)
     if len(query)<2: return await m.reply('Напиши: найти назва пісні')
     term=query[1][:200]
-    status=await m.reply('🔎 Шукаю музику в Audiomack…')
+    status=await m.reply('🔎 Шукаю музику в YouTube та SoundCloud…')
     try:
         from urllib.parse import urlsplit
+        downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
+        if not Path(downloader).is_file(): downloader='yt-dlp'
+        async def search_provider(prefix):
+            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','12','--',prefix+'5:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+            try:
+                out,err=await asyncio.wait_for(proc.communicate(),35)
+                if proc.returncode: raise RuntimeError(diag_safe(err.decode(errors='replace')))
+                return json.loads(out).get('entries') or []
+            finally:
+                if proc.returncode is None: proc.kill(); await proc.wait()
         async with music_search_gate:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as client:
-                async with client.get('https://api.paxsenix.org/audiomack/search',params={'q':term,'type':'song','page':1}) as response:
-                    response.raise_for_status()
-                    payload=await response.json()
+            results=await asyncio.gather(search_provider('ytsearch'),search_provider('scsearch'),return_exceptions=True)
         candidates=[]
-        def walk(value,depth=0):
-            if depth>8 or len(candidates)>=5: return
-            if isinstance(value,list):
-                for item in value: walk(item,depth+1)
-            elif isinstance(value,dict):
-                title=value.get('title') or value.get('name')
-                artist=value.get('artist') or value.get('artistName') or value.get('artist_name') or ''
-                if isinstance(artist,dict): artist=artist.get('name','')
-                url=value.get('url') or value.get('link') or value.get('permalink') or value.get('permalink_url')
-                if isinstance(url,str) and isinstance(title,str):
-                    p=urlsplit(url)
-                    if p.scheme=='https' and p.hostname in ('audiomack.com','www.audiomack.com','m.audiomack.com') and not p.username and not p.password and p.port in (None,443) and re.fullmatch(r'/[^/]+/song/[^/]+/?',p.path):
-                        if not any(x[2]==url for x in candidates): candidates.append((title,str(artist),url))
-                for item in value.values():
-                    if isinstance(item,(dict,list)): walk(item,depth+1)
-        walk(payload)
-        if not candidates: return await status.edit_text('Не знайдено композицій або пошуковий сервіс змінив формат відповіді.',parse_mode=None)
+        for index,result in enumerate(results):
+            if isinstance(result,BaseException):
+                logging.warning('Music search provider %s: %s',index,diag_safe(result))
+                continue
+            for entry in result:
+                if not isinstance(entry,dict): continue
+                title=entry.get('title')
+                artist=entry.get('artist') or entry.get('uploader') or entry.get('channel') or ''
+                duration=entry.get('duration')
+                if not title or (isinstance(duration,(int,float)) and not 30<=duration<=300): continue
+                url=entry.get('webpage_url') or entry.get('url') or ''
+                if index==0 and re.fullmatch(r'[A-Za-z0-9_-]{11}',str(entry.get('id',''))):
+                    url='https://www.youtube.com/watch?v='+entry['id']
+                p=urlsplit(url)
+                if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','music.youtube.com','soundcloud.com','www.soundcloud.com') or p.username or p.password or p.port not in (None,443): continue
+                if not any(x[2]==url for x in candidates): candidates.append((str(title),str(artist),url))
+        if not candidates: return await status.edit_text('Не знайдено композицій або пошукові джерела недоступні.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
         now=time.monotonic()
@@ -6414,7 +6421,7 @@ async def owner_music_pick(c:CallbackQuery):
     music_search_pending.pop(token,None)
     await c.answer()
     await c.message.edit_text('⏳ Завантажую музику…',reply_markup=None)
-    await azure_video(item[3],c.message,item[4][int(choice)][2])
+    await azure_video(item[3],c.message,item[4][int(choice)][2],force_audio=True)
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
