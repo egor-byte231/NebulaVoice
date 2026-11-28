@@ -3180,10 +3180,10 @@ ignore_cache = {}
 ignore_reverse = {}
 
 # Local ignore state is authoritative, including intentionally empty lists.
-ignore_local_tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations')")}
+ignore_local_tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations','icebreaker_settings','question_schedule','icebreaker_migrations','icebreaker_history','icebreaker_user_history','icebreaker_posts','icebreaker_turns','group_roster')")}
 
 def preserve_ignore_before_restore(source):
-    for table in ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations'):
+    for table in ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations','icebreaker_settings','question_schedule','icebreaker_migrations','icebreaker_history','icebreaker_user_history','icebreaker_posts','icebreaker_turns','group_roster'):
         if table not in ignore_local_tables:
             continue
         schema=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()[0]
@@ -5404,9 +5404,6 @@ def question_save(values):
     start,end,limit,lo,hi=values
     with db:
         db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',values)
-        if before[3:]!=(lo,hi) or before[:3]!=(start,end,limit):
-            for (chat,) in db.execute('SELECT chat FROM icebreaker_settings WHERE enabled=1').fetchall():
-                db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+random.randint(lo*60,hi*60),chat))
 
 async def question_settings_action(c):
     global question_pending
@@ -5489,8 +5486,6 @@ async def question_owner_settings(m:Message):
     if cmd!='/questions_settings':
         with db:
             db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',(start,end,limit,lo,hi))
-            for (chat,) in db.execute('SELECT chat FROM icebreaker_settings WHERE enabled=1').fetchall():
-                db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+random.randint(lo*60,hi*60),chat))
     fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
     await m.answer('⚙️ Автоматичні запитання (Europe/Kyiv)\nНіч: '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nЛіміт за ніч на групу: {limit}\nІнтервал: {lo}–{hi} хв\n/questions_night 00:00 07:00\n/questions_night_limit 2\n/questions_interval 30 90')
 
@@ -5499,7 +5494,7 @@ async def icebreaker_control(m:Message):
     if not await group_admin(m): return
     icebreaker_schema()
     on=int(m.text.split()[0].split('@')[0]=='/questions_on')
-    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=excluded.next_at',(m.chat.id,on,time.time()+question_delay()))
+    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(m.chat.id,on,time.time()+question_delay()))
     db.commit()
     await m.reply('💬 Питання для активності увімкнено.' if on else '💬 Питання для активності вимкнено.')
 
@@ -5528,8 +5523,7 @@ async def icebreaker_monitor():
     group_roster_schema()
     db.execute('CREATE TABLE IF NOT EXISTS icebreaker_migrations (name TEXT PRIMARY KEY)')
     with db:
-        if db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',('immediate_question_v1',)).rowcount:
-            db.execute('UPDATE icebreaker_settings SET next_at=0 WHERE enabled=1')
+        db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',('immediate_question_v1',))
     while True:
         now=time.time()
         for chat,last_question in db.execute('SELECT chat,last_question FROM icebreaker_settings WHERE enabled=1 AND next_at<=?',(now,)).fetchall():
@@ -5548,12 +5542,12 @@ async def icebreaker_monitor():
                 night_count=db.execute('SELECT COUNT(*) FROM icebreaker_posts p WHERE p.chat=? AND p.sent_at>=? AND p.sent_at<? AND NOT EXISTS (SELECT 1 FROM icebreaker_turns t WHERE t.chat=p.chat AND t.message_id=p.message_id)',(chat,night_start,night_end)).fetchone()[0]
                 if night_count>=night_limit:
                     with db:
-                        db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(night_end+question_delay(),chat))
+                        db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(night_end,chat))
                     continue
-            members={uid:entry for uid,entry in icebreaker_members.get(chat,{}).items() if now-entry[1]<=900}
+            members={uid:(name,last_seen) for uid,name,last_seen in db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()}
             recent_order=[r[0] for r in db.execute('SELECT user_id FROM icebreaker_user_history WHERE chat=? ORDER BY id DESC LIMIT 20',(chat,))]
             if not members:
-                members={uid:(name,last_seen) for uid,name,last_seen in db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()}
+                members=dict(icebreaker_members.get(chat,{}))
             recent_users=set(recent_order)
             candidates=[(uid,entry) for uid,entry in members.items() if uid not in recent_users]
             # Small active pools rotate by least recently selected, rather than stall.
@@ -6490,7 +6484,7 @@ async def d1_initialize(session):
                 source.backup(db)
             finally: source.close()
         ensure_owner_ignore()
-        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations'))
+        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations','icebreaker_settings','question_schedule','icebreaker_migrations','icebreaker_history','icebreaker_user_history','icebreaker_posts','icebreaker_turns','group_roster'))
         # Restoring a legacy snapshot can remove Azure-only schema.
         db.commit()
         ensure_text_performance()
