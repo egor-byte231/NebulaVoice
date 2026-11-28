@@ -3029,7 +3029,7 @@ async def deliver_transcript(m,status,result):
 audio_cloud_retry=0
 audio_local_active=0
 def audio_platform():
-    return 'Azure VPS'
+    return {'azure':'Azure VPS','fadehost':'FadeHost','wispbyte':'WispByte'}.get(os.getenv('NEBULA_RUNTIME','azure').lower(),'Backup')
 def audio_slot_limit():
     return azure_settings.get('audio')
 async def cloud_audio(k,path):
@@ -6816,7 +6816,7 @@ async def main():
     db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
     db.commit()
     logging.info('Cloud text Worker readiness: %s',await cloud_text_probe())
-    tasks=[asyncio.create_task(worker(i)) for i in range(40)]
+    tasks=[asyncio.create_task(worker(i)) for i in range(40 if os.getenv('NEBULA_RUNTIME','azure').lower()=='azure' else 4)]
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     if cloud_ready: tasks.append(asyncio.create_task(d1_monitor(session)))
@@ -6841,7 +6841,7 @@ async def azure_entrypoint():
         return await main()
     from azure_failover import RuntimeLease
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-        lease=RuntimeLease(d1_query,session,'azure')
+        lease=RuntimeLease(d1_query,session,os.getenv('NEBULA_RUNTIME','azure').lower())
         await lease.initialize()
         while not await lease.acquire():
             await asyncio.sleep(5)
