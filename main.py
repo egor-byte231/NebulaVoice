@@ -6394,51 +6394,97 @@ async def owner_music_search(m:Message):
     try:
         downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
         if not Path(downloader).is_file(): downloader='yt-dlp'
-        async with music_search_gate:
-            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--dump-single-json','--socket-timeout','10','--', 'scsearch20:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-            try:
-                out,err=await asyncio.wait_for(proc.communicate(),35)
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-            if proc.returncode: rows=[]
-            else: rows=json.loads(out).get('entries') or []
         from difflib import SequenceMatcher
+        def latin(value):
+            mapping=dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґ', ['a','b','v','g','d','e','e','zh','z','i','i','k','l','m','n','o','p','r','s','t','u','f','kh','ts','ch','sh','shch','','y','','e','yu','ya','i','i','ye','g']))
+            value=re.sub(r'\b(?:мияги|міягі)\b','miyagi',value.casefold())
+            return ''.join(mapping.get(c,c) for c in value)
         def words(value):
-            return re.findall(r'\w+',value.casefold().replace('ё','е'))
+            return re.findall(r'\w+',latin(value))
         query_words=words(term)
+        unwanted=re.compile(r'\b(?:cover|remix|karaoke|instrumental|sped up|slowed|nightcore|minus|кавер|ремикс|ремікс|минус|мінус|караоке|пародия|пародія)\b',re.I)
         def relevance(candidate):
             title,artist,url=candidate
+            if unwanted.search(title) and not unwanted.search(term): return 0
             tokens=words(title+' '+artist)
             scores=[max((SequenceMatcher(None,q,w).ratio() if len(q)>3 else float(q==w) for w in tokens),default=0) for q in query_words]
             if not scores or min(scores)<0.74: return 0
             return sum(scores)/len(scores)
-
+        async def show_candidates(candidates):
+            import secrets
+            token=secrets.token_hex(8)
+            now=time.monotonic()
+            for key,item in list(music_search_pending.items()):
+                if item[0]<now: music_search_pending.pop(key,None)
+            music_search_pending[token]=(now+300,m.chat.id,status.message_id,m,candidates)
+            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=(str(i+1)+'. '+artist+' — '+title)[:60],callback_data=f'nbmusic:{token}:{i}')] for i,(title,artist,url) in enumerate(candidates)]+[[InlineKeyboardButton(text='Скасувати',callback_data=f'nbmusic:{token}:cancel')]])
+            await status.edit_text('🎵 Обери композицію. Завантажуй лише треки, на які маєш дозвіл.',reply_markup=keyboard,parse_mode=None)
+        db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
+        db.commit()
+        cached=[(t or '',a or '',u) for u,t,a in db.execute('SELECT url,title,artist FROM music_file_cache WHERE bot_id=?',(bot.id,)).fetchall()]
+        cached=sorted((c for c in cached if relevance(c)>=0.95),key=relevance,reverse=True)[:10]
+        if cached:
+            logging.info('Music cache hit: %s',len(cached))
+            return await show_candidates(cached)
         async def catalog(name,url,params,headers=None):
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
                     async with session.get(url,params=params,headers=headers) as response:
-                        response.raise_for_status()
-                        return await response.json()
+                        logging.info('Music catalog %s HTTP %s',name,response.status)
+                        if response.status!=200: return {}
+                        data=await response.json(content_type=None)
+                        if not isinstance(data,dict): return {}
+                        meta=data.get('headers') or {}
+                        logging.info('Music catalog %s count=%s api_status=%s error_code=%s',name,len(data.get('data') or data.get('results') or data.get('recordings') or []),meta.get('status'),meta.get('code'))
+                        return data
             except Exception as exc:
                 logging.warning('Music catalog %s: %s',name,type(exc).__name__)
                 return {}
+        variants=list(dict.fromkeys([term,latin(term)]))
         async def youtube_catalog():
             try:
                 from ytmusicapi import YTMusic
-                return await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=10)),15)
-            except Exception:
+                return await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(variants[-1],filter='songs',limit=10)),15)
+            except Exception as exc:
+                logging.warning('Music catalog YouTube: %s',type(exc).__name__)
                 return []
-        db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
-        db.commit()
-        cached=[(t or '',a or '',u) for u,t,a in db.execute('SELECT url,title,artist FROM music_file_cache WHERE bot_id=?',(bot.id,)).fetchall()]
-        cached=sorted((c for c in cached if relevance(c)>0),key=relevance,reverse=True)[:10]
+        yt,dz,mb=await asyncio.gather(youtube_catalog(),catalog('Deezer','https://api.deezer.com/search',{'q':variants[-1],'limit':10}),catalog('MusicBrainz','https://musicbrainz.org/ws/2/recording',{'query':re.sub(r'[^\w\s]',' ',variants[-1]),'fmt':'json','limit':10},{'User-Agent':'Nebulla/1.0 (https://t.me/Nebulavcbot)','Accept':'application/json'}))
+        metadata=[]
+        for t in yt:
+            metadata.append((str(t.get('title') or ''),' '.join(str(x.get('name') or '') for x in t.get('artists',[])),''))
+        for t in dz.get('data',[]):
+            metadata.append((str(t.get('title') or ''),str((t.get('artist') or {}).get('name') or ''),''))
+        for t in mb.get('recordings',[]):
+            metadata.append((str(t.get('title') or ''),' '.join(str(x.get('name') or '') for x in t.get('artist-credit',[])),''))
+        metadata=sorted((c for c in metadata if relevance(c)>=0.85),key=relevance,reverse=True)
+        for title,artist,_ in metadata[:2]:
+            if title and artist: variants.append(artist+' '+title)
+        variants=list(dict.fromkeys(variants))[:4]
         jamendo_key=os.getenv('JAMENDO_CLIENT_ID','')
         audius_key=os.getenv('AUDIUS_API_KEY','')
-        async def empty_catalog(): return {}
-        yt,dz,mb,au,ja=await asyncio.gather(youtube_catalog(),catalog('Deezer','https://api.deezer.com/search',{'q':term,'limit':10}),catalog('MusicBrainz','https://musicbrainz.org/ws/2/recording',{'query':term,'fmt':'json','limit':10},{'User-Agent':'Nebulla/1.0 (https://t.me/Nebulavcbot)'}),catalog('Audius','https://api.audius.co/v1/tracks/search',{'query':term},{'x-api-key':audius_key}) if audius_key else empty_catalog(),catalog('Jamendo','https://api.jamendo.com/v3.0/tracks/',{'client_id':jamendo_key,'format':'json','search':term,'limit':20,'include':'licenses','audioformat':'mp32'}) if jamendo_key else empty_catalog())
-        logging.info('Music catalogs: YouTube=%s Deezer=%s MusicBrainz=%s Audius=%s Jamendo=%s',len(yt),len(dz.get('data',[])),len(mb.get('recordings',[])),len(au.get('data',[])),len(ja.get('results',[])))
+        logging.info('Music credentials configured: Audius=%s Jamendo=%s; query variants=%s',bool(audius_key),bool(jamendo_key),len(variants))
+        async def soundcloud_search(q):
+            async with music_search_gate:
+                proc=None
+                try:
+                    proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--dump-single-json','--socket-timeout','10','--','scsearch20:'+q,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+                    out,err=await asyncio.wait_for(proc.communicate(),35)
+                    return json.loads(out).get('entries') or [] if proc.returncode==0 else []
+                except Exception as exc:
+                    logging.warning('Music SoundCloud search: %s',type(exc).__name__)
+                    return []
+                finally:
+                    if proc is not None and proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+        async def sources(q):
+            async def empty(): return {}
+            return await asyncio.gather(soundcloud_search(q),catalog('Audius','https://api.audius.co/v1/tracks/search',{'query':q},{'x-api-key':audius_key}) if audius_key else empty(),catalog('Jamendo','https://api.jamendo.com/v3.0/tracks/',{'client_id':jamendo_key,'format':'json','search':q,'limit':20,'include':'licenses','audioformat':'mp32'}) if jamendo_key else empty())
+        batches=await asyncio.gather(*(sources(q) for q in variants))
+        rows=[t for sc,au,ja in batches for t in sc]
+        au={'data':[t for sc,au,ja in batches for t in au.get('data',[])]}
+        ja={'results':[t for sc,au,ja in batches for t in ja.get('results',[])]}
+        logging.info('Music catalogs: YouTube=%s Deezer=%s MusicBrainz=%s Audius=%s Jamendo=%s SoundCloud=%s',len(yt),len(dz.get('data',[])),len(mb.get('recordings',[])),len(au['data']),len(ja['results']),len(rows))
         direct=[]
         for track in ja.get('results',[]):
             license_url=str(track.get('license_ccurl') or '')
@@ -6491,7 +6537,8 @@ async def owner_music_search(m:Message):
                         return None
                     if not original and not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
                     canonical=info.get('webpage_url') or url
-                    return (str(info.get('track') or title),str(info.get('artist') or artist),canonical)
+                    result=(str(info.get('track') or title),str(info.get('artist') or artist),canonical)
+                    return result if relevance(result)>0 else None
                 except (OSError,ValueError,asyncio.TimeoutError) as exc:
                     logging.warning('Music probe failed %s: %s',url,diag_safe(exc))
                     return None
@@ -6503,14 +6550,7 @@ async def owner_music_search(m:Message):
             checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
         candidates=list(dict.fromkeys(cached+direct+[candidate for candidate in checked if candidate is not None]))[:10]
         if not candidates: return await status.edit_text('Знайдено композиції, але не підтверджено доступність дозволеного завантаження. Причина може бути в DRM, дозволах або помилці джерела.',parse_mode=None)
-        import secrets
-        token=secrets.token_hex(8)
-        now=time.monotonic()
-        for key,item in list(music_search_pending.items()):
-            if item[0]<now: music_search_pending.pop(key,None)
-        music_search_pending[token]=(now+300,m.chat.id,status.message_id,m,candidates)
-        keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=(str(i+1)+'. '+artist+' — '+title)[:60],callback_data=f'nbmusic:{token}:{i}')] for i,(title,artist,url) in enumerate(candidates)]+[[InlineKeyboardButton(text='Скасувати',callback_data=f'nbmusic:{token}:cancel')]])
-        await status.edit_text('🎵 Обери композицію. Завантажуй лише треки, на які маєш дозвіл.',reply_markup=keyboard,parse_mode=None)
+        return await show_candidates(candidates)
     except Exception as exc:
         logging.warning('Music search failed: %s',diag_safe(exc))
         await status.edit_text('⚠️ Помилка пошуку: '+str(diag_safe(exc))[:500],parse_mode=None)
