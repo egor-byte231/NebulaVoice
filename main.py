@@ -4174,7 +4174,7 @@ async def azure_video(m,status,url,force_audio=False,music_title=None,music_arti
                         break
                     except (RuntimeError, asyncio.TimeoutError) as exc:
                         logging.warning('Media download attempt %s/3: %s',attempt+1,diag_safe(exc))
-                        if attempt==2: raise
+                        if 'drm protected' in str(exc).lower() or attempt==2: raise
                         for partial in Path(folder).glob('media.*'):
                             if partial.is_file(): partial.unlink()
                         await asyncio.sleep(2**attempt)
@@ -4202,6 +4202,8 @@ async def azure_video(m,status,url,force_audio=False,music_title=None,music_arti
                 except Exception: pass
         except Exception as e:
             logging.warning('Azure media failed: %s',diag_safe(e))
+            if 'drm protected' in str(e).lower():
+                return await status.edit_text('⚠️ Цей запис захищений DRM. Обери іншу доступну композицію.')
             return await status.edit_text('⚠️ Не вдалося завантажити медіа.')
 
 async def process_voice_inner(m,status,failures,selected,local_media=None,local_duration=None):
