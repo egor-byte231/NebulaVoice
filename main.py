@@ -3297,6 +3297,9 @@ async def ignore_gate(handler,m,data):
                     if name.endswith('bot'):
                         await m.answer('🚫 Бота неможливо додати в ігнор.')
                         return
+                    if db.execute('SELECT 1 FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,name)).fetchone():
+                        await m.answer('🚫 Ви вже ігноруєте цього користувача.')
+                        return
                     db.execute('INSERT OR REPLACE INTO ignore_pending VALUES (?,?,?,?)',(m.chat.id,user.id,name,(user.username or '').casefold()))
                     db.commit()
                     await m.answer('🚫 '+argument+' додано до ігнору.',parse_mode=None)
@@ -3326,6 +3329,11 @@ async def ignore_gate(handler,m,data):
             await m.answer('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
+            if target.id in ignore_cache.get((m.chat.id,user.id),{}) or db.execute('SELECT 1 FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,target.id)).fetchone():
+                await m.answer('🚫 Ви вже ігноруєте цього користувача.')
+                return
+            if target.username:
+                db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,target.username.casefold()))
             label='@'+target.username if target.username else target.full_name
             username=(user.username or '').casefold()
             db.execute('INSERT OR REPLACE INTO owner_ignore VALUES (?,?,?,?,?)',(m.chat.id,user.id,target.id,label,username))
