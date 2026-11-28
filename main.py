@@ -216,13 +216,13 @@ def report():
     def panel(items):
         return '<pre>'+html.escape('\n'.join(f'{label:<14} {str(value):>12}' for label,value in items))+'</pre>'
     total=[sum(r[i] for r in rows.values()) for i in range(4)]
-    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('Транскрипцій',total[2]),('Спроб',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
+    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('За весь час',lifetime_audio_count()),('Успішних обробок сьогодні',total[2]),('Спроб сьогодні',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
     lines.extend(['']+user_stats_lines())
     for k in ORDER:
         a,b,c,d=rows.get(k,(0,0,0,0))
         remaining=max(0,int(blocked('quota:'+k)-time.time()))
         state='🔴 Ліміт API' if remaining else '🟡 Обробка' if k in active_providers else '🟡 Пауза' if blocked(k)>time.time() else '🟢 Готовий'
-        items=[('Транскрипцій',c),('Спроб',a),('Аудіо',duration(b))]
+        items=[('Успішних обробок сьогодні',c),('Спроб сьогодні',a),('Аудіо',duration(b))]
         if k=='assemblyai':
             total=db.execute('SELECT COALESCE(SUM(seconds),0) FROM usage_daily WHERE provider=?',(k,)).fetchone()[0]
             items.extend([('Аудіо за весь час',duration(total)),('Квота','Одноразовий баланс; див. Dashboard')])
@@ -6589,9 +6589,12 @@ async def daily_now(m:Message):
     await local_query(history_session,'INSERT INTO daily_reports VALUES (?,?)',(report_id,body))
     await rich_stats_send(m,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
 
-async def lifetime_audio_total():
+def lifetime_audio_count():
     row=db.execute('SELECT COUNT(*),COALESCE(MAX(id),134) FROM transcript_numbers WHERE chat!=0').fetchone()
     return max(134+int(row[0]),int(row[1]))
+
+async def lifetime_audio_total():
+    return lifetime_audio_count()
 
 async def initialize_report_baseline():
     with db:
