@@ -3224,7 +3224,6 @@ async def ignore_has_admin_rights(m):
 
 ignore_seen_usernames={}
 ignore_known_profiles={}
-ignore_mtproto_lock=asyncio.Lock()
 
 ignore_display_names={}
 
@@ -3331,35 +3330,11 @@ async def ignore_gate(handler,m,data):
                         admins=await bot.get_chat_administrators(m.chat.id)
                         uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
                     except Exception: pass
-            verified_target=None
-            if argument.startswith('@') and os.environ.get('IGNORE_API_ID') and os.environ.get('IGNORE_API_HASH'):
-                try:
-                    from telethon import TelegramClient
-                    from telethon.sessions import StringSession
-                    from telethon.tl.functions.contacts import ResolveUsernameRequest
-                    from telethon.tl.types import User as MTUser
-                    from telethon.errors import UsernameInvalidError, UsernameNotOccupiedError
-                    from types import SimpleNamespace
-                    async with ignore_mtproto_lock:
-                        client=TelegramClient(StringSession(),int(os.environ['IGNORE_API_ID']),os.environ['IGNORE_API_HASH'])
-                        try:
-                            await asyncio.wait_for(client.start(bot_token=os.environ['BOT_TOKEN']),15)
-                            result=await asyncio.wait_for(client(ResolveUsernameRequest(argument[1:])),10)
-                            resolved=next((u for u in result.users if isinstance(u,MTUser) and u.id==getattr(result.peer,'user_id',None)),None)
-                            uid=resolved.id if resolved else None
-                            if resolved:
-                                verified_target=SimpleNamespace(id=uid,username=argument[1:],is_bot=bool(resolved.bot),full_name=' '.join(filter(None,[resolved.first_name,resolved.last_name])) or argument[1:])
-                        finally:
-                            await client.disconnect()
-                except (UsernameInvalidError,UsernameNotOccupiedError):
-                    uid=None
-                except Exception:
-                    logging.warning('Ignore: bot MTProto username resolution unavailable')
             if uid is None:
-                await m.answer('🚫 Не вдалося знайти користувача.')
+                await m.answer('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
                 return
             try:
-                target=verified_target or (await bot.get_chat_member(m.chat.id,uid)).user
+                target=(await bot.get_chat_member(m.chat.id,uid)).user
             except Exception:
                 if command=='-ігнор' and uid in entries:
                     db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,uid))
@@ -3369,7 +3344,7 @@ async def ignore_gate(handler,m,data):
                     if not entries: ignore_cache.pop((m.chat.id,user.id),None)
                     await m.answer('Ігнор знято.')
                     return
-                await m.answer('Не вдалося перевірити користувача в групі.')
+                await m.answer('🚫 Користувача не знайдено. Спробуйте відповісти командою '+command+' на його повідомлення.')
                 return
             if argument.startswith('@') and (target.username or '').casefold()!=argument[1:].casefold():
                 await m.answer('Username змінився. Використай reply або Telegram ID.')
@@ -3381,6 +3356,12 @@ async def ignore_gate(handler,m,data):
             await m.answer('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
+            profile=((target.username or '').casefold(),target.full_name)
+            db.execute('INSERT INTO ignore_group_users VALUES (?,?,?,?) ON CONFLICT(chat,user_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name',(m.chat.id,target.id,*profile))
+            db.commit()
+            ignore_known_profiles[(m.chat.id,target.id)]=profile
+            if target.username:
+                ignore_seen_usernames.setdefault(m.chat.id,{})[target.username.casefold()]=target.id
             if target.id in ignore_cache.get((m.chat.id,user.id),{}) or db.execute('SELECT 1 FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,user.id,target.id)).fetchone():
                 await m.answer('🚫 Ви вже ігноруєте цього користувача.')
                 return
