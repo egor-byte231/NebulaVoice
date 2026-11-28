@@ -619,6 +619,100 @@ async def testing_gate(handler,event,data):
             return
     return await handler(event,data)
 
+
+# Owner-only personal ignore, scoped to each group.
+db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
+db.commit()
+ignore_cache = {}
+for chat, target, label, username in db.execute('SELECT chat,target,label,owner_username FROM owner_ignore WHERE owner=?',(OWNER,)):
+    ignore_cache.setdefault(chat,{})[target]=(label,username or '')
+ignore_tasks=set()
+
+async def remove_ignore_notice(notice):
+    await asyncio.sleep(15)
+    try: await notice.delete()
+    except Exception: pass
+
+async def ignore_gate(handler,m,data):
+    if not isinstance(m,Message) or m.chat.type not in ('group','supergroup') or not m.from_user or m.sender_chat:
+        return await handler(m,data)
+    user=m.from_user
+    command=(m.text or '').strip().casefold()
+    entries=ignore_cache.get(m.chat.id,{})
+    if command in ('+ігнор','-ігнор','!ігнор'):
+        if user.id!=OWNER: return
+        if command=='!ігнор':
+            labels=[f'{label} ({uid})' for uid,(label,_) in entries.items()]
+            if not labels: await m.answer('Список ігнорування порожній.')
+            else:
+                for i in range(0,len(labels),20):
+                    await m.answer('🚫 Список ігнорування:\n'+'\n'.join(labels[i:i+20]),parse_mode=None)
+            return
+        reply=m.reply_to_message
+        target=reply.from_user if reply and not reply.sender_chat else None
+        if not target or target.is_bot or target.id==OWNER:
+            await m.answer('Відповідай на повідомлення іншого користувача.')
+            return
+        if command=='+ігнор':
+            try:
+                member=await bot.get_chat_member(m.chat.id,target.id)
+            except Exception:
+                await m.answer('Не вдалося перевірити статус користувача.')
+                return
+            if member.status in ('administrator','creator'):
+                await m.answer('Адміністраторів групи не можна додати в ігнор.')
+                return
+            label='@'+target.username if target.username else target.full_name
+            username=(user.username or '').casefold()
+            db.execute('INSERT OR REPLACE INTO owner_ignore VALUES (?,?,?,?,?)',(m.chat.id,OWNER,target.id,label,username))
+            db.commit()
+            ignore_cache.setdefault(m.chat.id,{})[target.id]=(label,username)
+            await m.answer('🚫 '+label+' додано до ігнору.',parse_mode=None)
+        else:
+            db.execute('DELETE FROM owner_ignore WHERE chat=? AND owner=? AND target=?',(m.chat.id,OWNER,target.id))
+            db.commit()
+            entries.pop(target.id,None)
+            if not entries: ignore_cache.pop(m.chat.id,None)
+            await m.answer('Ігнор знято.')
+        return
+    if user.id==OWNER and entries:
+        username=(user.username or '').casefold()
+        if any(old!=username for _,old in entries.values()):
+            db.execute('UPDATE owner_ignore SET owner_username=? WHERE chat=? AND owner=?',(username,m.chat.id,OWNER))
+            db.commit()
+            for uid,(label,_) in list(entries.items()): entries[uid]=(label,username)
+    if user.id not in entries: return await handler(m,data)
+    _,username=entries[user.id]
+    reply=m.reply_to_message
+    addressed=bool(reply and not reply.sender_chat and reply.from_user and reply.from_user.id==OWNER)
+    source=m.text or m.caption or ''
+    for entity in (m.entities or m.caption_entities or []):
+        if entity.type=='text_mention' and entity.user and entity.user.id==OWNER: addressed=True
+        if entity.type=='mention' and username and entity.extract_from(source).casefold()=='@'+username: addressed=True
+    if not addressed: return await handler(m,data)
+    # Verify live membership before moderation (admins are exempt).
+    try:
+        member=await bot.get_chat_member(m.chat.id,user.id)
+        if member.status in ('administrator','creator'): return await handler(m,data)
+    except Exception:
+        return await handler(m,data)
+    deleted=False
+    try:
+        deleted=bool(await m.delete())
+    except Exception:
+        logging.warning('Ignore: unable to delete message in chat %s',m.chat.id)
+    sender='@'+user.username if user.username else user.full_name
+    owner_link='<a href="tg://user?id='+str(OWNER)+'">'+html.escape('@'+username if username else 'Власник')+'</a>'
+    try:
+        notice=await m.answer('🚫 '+html.escape(sender)+', '+owner_link+' ігнорує ваші повідомлення.'+('' if deleted else '\n⚠️ Не вдалося видалити повідомлення.'),parse_mode='HTML')
+        task=asyncio.create_task(remove_ignore_notice(notice))
+        ignore_tasks.add(task)
+        task.add_done_callback(ignore_tasks.discard)
+    except Exception:
+        logging.warning('Ignore: unable to send notice in chat %s',m.chat.id)
+
+dp.message.outer_middleware(ignore_gate)
+
 dp.message.outer_middleware(testing_gate)
 dp.callback_query.outer_middleware(testing_gate)
 dp.pre_checkout_query.outer_middleware(testing_gate)
