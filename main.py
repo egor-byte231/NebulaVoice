@@ -621,11 +621,16 @@ async def testing_gate(handler,event,data):
 
 
 # Owner-only personal ignore, scoped to each group.
-db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
-db.commit()
 ignore_cache = {}
-for chat, target, label, username in db.execute('SELECT chat,target,label,owner_username FROM owner_ignore WHERE owner=?',(OWNER,)):
-    ignore_cache.setdefault(chat,{})[target]=(label,username or '')
+
+def ensure_owner_ignore():
+    db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
+    db.commit()
+    ignore_cache.clear()
+    for chat, target, label, username in db.execute('SELECT chat,target,label,owner_username FROM owner_ignore WHERE owner=?',(OWNER,)):
+        ignore_cache.setdefault(chat,{})[target]=(label,username or '')
+
+ensure_owner_ignore()
 ignore_tasks=set()
 
 async def remove_ignore_notice(notice):
@@ -1955,6 +1960,7 @@ async def d1_initialize(session):
                 if source.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise RuntimeError('D1 snapshot corrupt')
                 source.backup(db)
             finally: source.close()
+        ensure_owner_ignore()
         db.execute('CREATE TABLE IF NOT EXISTS overview_users (day TEXT, scope TEXT, user_id INTEGER, PRIMARY KEY(day,scope,user_id))')
         db.execute('CREATE TABLE IF NOT EXISTS overview_activity (day TEXT, kind TEXT, user_id INTEGER, PRIMARY KEY(day,kind,user_id))')
         db.commit()
