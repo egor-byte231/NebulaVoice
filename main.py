@@ -625,6 +625,8 @@ ignore_cache = {}
 ignore_reverse = {}
 
 def ensure_owner_ignore():
+    db.execute('CREATE TABLE IF NOT EXISTS ignore_pending (chat INTEGER, owner INTEGER, username TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,username))')
+    db.execute('CREATE INDEX IF NOT EXISTS ignore_pending_lookup ON ignore_pending(chat,username)')
     db.execute('CREATE TABLE IF NOT EXISTS ignore_group_users (chat INTEGER, user_id INTEGER, username TEXT, display_name TEXT, PRIMARY KEY(chat,user_id))')
     db.execute('CREATE INDEX IF NOT EXISTS ignore_group_username ON ignore_group_users(chat,username)')
     db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
@@ -679,6 +681,17 @@ async def ignore_gate(handler,m,data):
         seen=ignore_seen_usernames.setdefault(m.chat.id,{})
         if len(seen)>=10000 and user.username.casefold() not in seen: seen.pop(next(iter(seen)))
         seen[user.username.casefold()]=user.id
+    if user.username and not user.is_bot:
+        name=user.username.casefold()
+        pending=db.execute('SELECT owner,owner_username FROM ignore_pending WHERE chat=? AND username=?',(m.chat.id,name)).fetchall()
+        for owner,owner_username in pending:
+            if owner!=user.id:
+                label='@'+user.username
+                db.execute('INSERT OR IGNORE INTO owner_ignore VALUES (?,?,?,?,?)',(m.chat.id,owner,user.id,label,owner_username))
+                ignore_cache.setdefault((m.chat.id,owner),{}).setdefault(user.id,(label,owner_username))
+                ignore_reverse.setdefault((m.chat.id,user.id),set()).add(owner)
+            db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,owner,name))
+        if pending: db.commit()
     if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if not await ignore_has_admin_rights(m):
             await m.answer('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
@@ -689,6 +702,7 @@ async def ignore_gate(handler,m,data):
                 try: name=(await bot.get_chat_member(m.chat.id,uid)).user.full_name
                 except Exception: name=ignore_display_names.get((m.chat.id,uid),label.lstrip('@'))
                 labels.append(ignore_profile_link(uid,name))
+            labels.extend('⏳ '+html.escape('@'+row[0])+' (очікує підтвердження)' for row in db.execute('SELECT username FROM ignore_pending WHERE chat=? AND owner=?',(m.chat.id,user.id)))
             if not labels: await m.answer('Список ігнорування порожній.')
             else:
                 for i in range(0,len(labels),20):
@@ -702,6 +716,12 @@ async def ignore_gate(handler,m,data):
                 uid=int(argument)
             elif re.fullmatch(r'@[A-Za-z0-9_]{1,32}',argument):
                 name=argument[1:].casefold()
+                if command=='-ігнор':
+                    removed=db.execute('DELETE FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,name)).rowcount
+                    db.commit()
+                    if removed:
+                        await m.answer('Відкладений ігнор знято.')
+                        return
                 uid=ignore_seen_usernames.get(m.chat.id,{}).get(name)
                 if uid is None:
                     row=db.execute('SELECT user_id FROM ignore_group_users WHERE chat=? AND username=?',(m.chat.id,name)).fetchone()
@@ -714,6 +734,18 @@ async def ignore_gate(handler,m,data):
                         uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
                     except Exception: pass
             if uid is None:
+                if command=='+ігнор' and re.fullmatch(r'@[A-Za-z0-9_]{1,32}',argument):
+                    name=argument[1:].casefold()
+                    if name==(user.username or '').casefold():
+                        await m.answer('Себе неможливо додати в ігнор.')
+                        return
+                    if name.endswith('bot'):
+                        await m.answer('🚫 Бота неможливо додати в ігнор.')
+                        return
+                    db.execute('INSERT OR REPLACE INTO ignore_pending VALUES (?,?,?,?)',(m.chat.id,user.id,name,(user.username or '').casefold()))
+                    db.commit()
+                    await m.answer('⏳ '+argument+' додано до відкладеного ігнору. Він активується після підтвердження ID користувача.',parse_mode=None)
+                    return
                 await m.answer('Не вдалося знайти користувача. Використай reply або Telegram ID.')
                 return
             try:
