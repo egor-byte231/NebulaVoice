@@ -19,11 +19,11 @@ from aiogram.types import ChatMemberUpdated, Message, CallbackQuery, InlineKeybo
 from dotenv import load_dotenv
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
-MODELS={'groq1':('groq',1,'whisper-large-v3'),'groq1t':('groq',1,'whisper-large-v3-turbo'),'groq2':('groq',2,'whisper-large-v3'),'groq2t':('groq',2,'whisper-large-v3-turbo'),'cf1':('cf',1,'@cf/openai/whisper-large-v3-turbo'),'cf2':('cf',2,'@cf/openai/whisper-large-v3-turbo'),'ovh':('ovh',1,'solaria-3')}
-NAMES={k:f"{ {'groq':'Groq','cf':'Cloudflare','gemini':'Gemini','ovh':'OVHcloud Gladia'}[p]} #{n} • {model.split('/')[-1]}" for k,(p,n,model) in MODELS.items()}
+MODELS={'assemblyai':('assemblyai',1,'universal-3-pro'),'groq1':('groq',1,'whisper-large-v3'),'groq1t':('groq',1,'whisper-large-v3-turbo'),'groq2':('groq',2,'whisper-large-v3'),'groq2t':('groq',2,'whisper-large-v3-turbo'),'cf1':('cf',1,'@cf/openai/whisper-large-v3-turbo'),'cf2':('cf',2,'@cf/openai/whisper-large-v3-turbo'),'ovh':('ovh',1,'solaria-3')}
+NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini':'Gemini','ovh':'OVHcloud Gladia'}[p]} #{n} • {model.split('/')[-1]}" for k,(p,n,model) in MODELS.items()}
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 bot.session.middleware(telegram_retry)
-ORDER=['groq1','groq2','groq1t','groq2t','cf1','cf2','ovh']
+ORDER=['groq1','assemblyai','groq2','groq1t','groq2t','cf1','cf2','ovh']
 db=sqlite3.connect('state.db')
 db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
 db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
@@ -135,6 +135,7 @@ def usage(k,seconds=0,attempt=0,success=0,limited=0):
     db.execute('INSERT INTO usage_daily VALUES (?,?,?,?,?,?) ON CONFLICT(day,provider) DO UPDATE SET attempts=attempts+excluded.attempts, seconds=seconds+excluded.seconds, successes=successes+excluded.successes, limited=limited+excluded.limited',(day,k,attempt,seconds,success,limited))
     db.commit()
 async def quota_alert(k,rate_error=False):
+    if k=='assemblyai': return
     if k=='ovh' and not rate_error: return
     day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     row=db.execute('SELECT seconds FROM usage_daily WHERE day=? AND provider=?',(day,k)).fetchone()
@@ -191,6 +192,11 @@ def report():
         primary={'groq2':'groq1','groq2t':'groq1t','cf2':'cf1'}.get(k)
         state='🔴 Ліміт API' if remaining else '🟡 Обробка' if k in active_providers else '⚪ Резерв' if primary and blocked('quota:'+primary)<=time.time() else '🟡 Пауза' if blocked(k)>time.time() else '🟢 Готовий'
         items=[('Транскрипцій',c),('Спроб',a),('Аудіо',duration(b))]
+        if k=='assemblyai':
+            total=db.execute('SELECT COALESCE(SUM(seconds),0) FROM usage_daily WHERE provider=?',(k,)).fetchone()[0]
+            items.extend([('Аудіо за весь час',duration(total)),('Квота','Одноразовий баланс; див. Dashboard')])
+            lines.extend(['',f'<b>{html.escape(NAMES[k])}</b> · {state}',panel(items)])
+            continue
         if k.startswith('groq'):
             limit=28800
             used=b
@@ -516,6 +522,7 @@ async def cloud_audio(k,path):
                 audio_cloud_retry=time.monotonic()+30
                 return None
 async def transcribe(k,path):
+    if k=='assemblyai': return await transcribe_local(k,path)
     d=audio_diag.get(); a={'model':NAMES[k],'busy':0,'platform':'Cloudflare'}
     if d: d['attempts'].append(a)
     try:
@@ -538,6 +545,21 @@ async def transcribe_local(k,path):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
         if provider=='ovh':
             j=await ovh_transcribe(s,path)
+        elif provider=='assemblyai':
+            headers={'authorization':need('ASSEMBLYAI_API_KEY')}
+            base='https://api.assemblyai.com/v2'
+            uploaded=await request(s,base+'/upload',headers,data=data)
+            job=await request(s,base+'/transcript',headers,json={'audio_url':uploaded['upload_url'],'speech_models':[model],'language_detection':True,'filter_profanity':False})
+            deadline=time.monotonic()+90
+            while job.get('status') not in ('completed','error'):
+                if time.monotonic()>=deadline: raise TimeoutError('AssemblyAI timeout')
+                await asyncio.sleep(1)
+                async with s.get(base+'/transcript/'+job['id'],headers=headers) as response:
+                    if response.status==429: raise RateLimited(60,'AssemblyAI HTTP 429')
+                    if response.status>=400: raise ValueError(f'AssemblyAI HTTP {response.status}')
+                    job=await response.json()
+            if job.get('status')!='completed': raise ValueError('AssemblyAI transcription failed')
+            j={'text':job.get('text'),'language':job.get('language_code')}
         elif provider=='groq':
             f=aiohttp.FormData(); f.add_field('file',data,filename=path.name,content_type='audio/ogg' if path.suffix=='.ogg' else 'audio/wav'); f.add_field('model',model); f.add_field('temperature','0'); f.add_field('prompt',ASR_PROMPT); f.add_field('response_format','verbose_json')
             j=await request(s,'https://api.groq.com/openai/v1/audio/transcriptions',{'Authorization':'Bearer '+need(f'GROQ_API_KEY_{n}')},data=f)
@@ -1559,6 +1581,7 @@ async def quota_reset_monitor():
         try:
             day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             for k in ORDER:
+                if k=='assemblyai': continue
                 if k=='ovh':
                     row=db.execute("SELECT period FROM quota_alerts WHERE provider=? AND threshold=-1 AND period LIKE '%:429' ORDER BY period DESC LIMIT 1",(k,)).fetchone()
                     if not row: continue
