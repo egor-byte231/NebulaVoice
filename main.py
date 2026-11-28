@@ -3868,6 +3868,8 @@ async def load_action(c):
         if load_task and not load_task.done(): return await c.message.answer('Тест уже триває.')
         if load_config['mode']=='selected' and not load_config['routes']: return await c.message.answer('Вибери модель.')
         config={**load_config,'routes':sorted(load_config['routes'])}
+        if os.getenv('NEBULA_RUNTIME','azure').lower()!='azure' and config['count']>10:
+            return await c.message.answer('На резервному сервері максимум 10 запитів за тест.')
         if config['kind']=='audio':
             audio_load_wait=config
             return await c.message.answer('Надішли голосове або кружечок для тесту.')
@@ -5902,7 +5904,9 @@ def context_size(question,replied,history):
 
 async def generate_text(m,question,context='',group=False,history_context='',diagnostic=None,icebreaker=False):
     if diagnostic is None: diagnostic={'attempts':[]}
-    
+    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
+    if await d1_query(history_session,"SELECT 1 FROM runtime_results WHERE chat=? AND message_id=? AND kind='text'",(m.chat.id,m.message_id)):
+        return
     chat=m.chat.id
     count_match=re.search(r'Службові метадані контексту: доступно збережених попередніх повідомлень після фільтрації: (\d+); передано в цьому запиті: (\d+);',context)
     if count_match: diagnostic['context_messages']=int(count_match.group(2))
