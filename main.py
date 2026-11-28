@@ -444,6 +444,8 @@ async def help_navigation(c:CallbackQuery):
 
 @dp.message(Command('start'))
 async def start(m:Message):
+    global question_pending
+    if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
     if m.chat.type in ('group','supergroup') and len(parts)==2 and parts[1].startswith('quiet_'):
@@ -649,6 +651,10 @@ async def diag_select(c:CallbackQuery):
     diag_mode=c.data.split(':')[1]
     await c.answer()
     await c.message.answer('Введи номер транскрипції:' if diag_mode=='audio' else 'Введи номер текстового запиту:',reply_markup=diag_keyboard(diag_mode))
+
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: question_pending is not None and question_pending[1]>time.monotonic() and not m.text.startswith('/'))
+async def question_input_handler(m:Message):
+    await question_input(m)
 
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text.regexp(r'^#?[0-9]{1,18}$'),lambda m: diag_mode is not None)
 async def diag_number(m:Message):
@@ -5096,40 +5102,64 @@ def question_schedule():
     db.commit()
     return db.execute('SELECT night_start,night_end,night_limit,min_interval,max_interval FROM question_schedule WHERE id=1').fetchone()
 
-async def question_settings_action(c):
-    icebreaker_schema()
+question_pending=None
+
+def question_settings_view():
     start,end,limit,lo,hi=question_schedule()
+    fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
+    rows=[[InlineKeyboardButton(text=label,callback_data='owner:questions:'+field)] for field,label in [('interval',f'⏱ Інтервал: {lo}–{hi} хв'),('lo',f'Мінімум: {lo} хв'),('hi',f'Максимум: {hi} хв'),('start',f'Початок ночі: {fmt(start)}'),('end',f'Кінець ночі: {fmt(end)}'),('limit',f'Запитань за ніч: {limit}')]]
+    rows.extend([[InlineKeyboardButton(text='🔄 За замовчуванням',callback_data='owner:questions:default')],[InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:questions:back')]])
+    body=f'🌙 Графік запитань\n\nІнтервал: {lo}–{hi} хв\nНіч (Київ): '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nМаксимум за ніч на групу: {limit}\n\nНатисни параметр і введи власне значення.'
+    return body,InlineKeyboardMarkup(inline_keyboard=rows)
+
+def question_save(values):
+    icebreaker_schema()
+    before=question_schedule()
+    start,end,limit,lo,hi=values
+    with db:
+        db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',values)
+        if before[3:]!=(lo,hi) or before[:3]!=(start,end,limit):
+            for (chat,) in db.execute('SELECT chat FROM icebreaker_settings WHERE enabled=1').fetchall():
+                db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+random.randint(lo*60,hi*60),chat))
+
+async def question_settings_action(c):
+    global question_pending
+    question_pending=None
     action=c.data.split(':')[2:]
-    before=(start,end,limit,lo,hi)
     if action==['back']:
         return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
-    if len(action)==2:
-        field,delta=action
-        if field in ('lo','hi','limit','start','end') and delta in ('-1','1'):
-            d=int(delta)
-            if field=='lo': lo=max(1,min(hi,lo+d*5))
-            elif field=='hi': hi=max(lo,min(1440,hi+d*5))
-            elif field=='limit': limit=max(0,min(1440,limit+d))
-            elif field=='start': start=(start+d*30)%1440
-            elif field=='end': end=(end+d*30)%1440
-    elif action==['default']: start,end,limit,lo,hi=0,420,2,30,90
-    if before!=(start,end,limit,lo,hi):
-        with db:
-            db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',(start,end,limit,lo,hi))
-            if before[3:]!=(lo,hi):
-                for (chat,) in db.execute('SELECT chat FROM icebreaker_settings WHERE enabled=1').fetchall():
-                    db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+random.randint(lo*60,hi*60),chat))
-    fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
-    rows=[]
-    for field,label,step in [('lo',f'Мін. {lo} хв',5),('hi',f'Макс. {hi} хв',5),('start',f'Початок {fmt(start)}',30),('end',f'Кінець {fmt(end)}',30),('limit',f'За ніч: {limit}',1)]:
-        rows.append([InlineKeyboardButton(text=f'−{step} · {label}',callback_data=f'owner:questions:{field}:-1'),InlineKeyboardButton(text=f'+{step}',callback_data=f'owner:questions:{field}:1')])
-    rows.append([InlineKeyboardButton(text='🔄 За замовчуванням',callback_data='owner:questions:default')])
-    rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:questions:back')])
-    body=f'🌙 Графік запитань\n\nІнтервал: {lo}–{hi} хв\nНіч (Київ): '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nМаксимум за ніч на групу: {limit}\n\nЗміни зберігаються одразу. Однакові години вимикають нічний режим.'
-    try:
-        await c.message.edit_text(body,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    prompts={'interval':'Введи мінімум і максимум через пробіл, наприклад 30 90.','lo':'Введи мінімальний інтервал у хвилинах.','hi':'Введи максимальний інтервал у хвилинах.','start':'Введи початок ночі у форматі 00:00.','end':'Введи кінець ночі у форматі 07:00.','limit':'Введи максимальну кількість запитань за ніч (0 — тиша).'}
+    if len(action)==1 and action[0] in prompts:
+        question_pending=(action[0],time.monotonic()+300)
+        return await c.message.edit_text(prompts[action[0]],reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Скасувати',callback_data='owner:questions')]]))
+    if action==['default']: question_save((0,420,2,30,90))
+    body,keyboard=question_settings_view()
+    try: await c.message.edit_text(body,reply_markup=keyboard)
     except TelegramBadRequest as e:
         if 'message is not modified' not in str(e).lower(): raise
+
+async def question_input(m):
+    global question_pending
+    field,_=question_pending
+    start,end,limit,lo,hi=question_schedule()
+    try:
+        v=m.text.strip()
+        if field=='interval': lo,hi=map(int,v.split())
+        elif field=='lo': lo=int(v)
+        elif field=='hi': hi=int(v)
+        elif field=='limit': limit=int(v)
+        else:
+            if not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',v): raise ValueError()
+            h,mi=map(int,v.split(':'))
+            if field=='start': start=h*60+mi
+            else: end=h*60+mi
+        if not (1<=lo<=hi<=1440 and 0<=limit<=1440): raise ValueError()
+    except ValueError:
+        return await m.answer('Некоректне значення. Інтервал 1–1440 хв, мінімум не більший за максимум; ліміт 0–1440. Спробуй ще раз.')
+    question_save((start,end,limit,lo,hi))
+    question_pending=None
+    body,keyboard=question_settings_view()
+    await m.answer('✅ Збережено\n\n'+body,reply_markup=keyboard)
 
 def question_delay():
     _,_,_,lo,hi=question_schedule()
