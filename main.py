@@ -710,7 +710,29 @@ async def ignore_gate(handler,m,data):
             return
         reply=m.reply_to_message
         target=reply.from_user if reply and not reply.sender_chat else None
+        linked_user=None
+        linked_id=None
+        linked_username=None
         if argument:
+            for entity in m.entities or []:
+                if entity.offset < len(parts[0]): continue
+                if entity.type=='text_mention' and entity.user:
+                    linked_user=entity.user
+                    break
+                if entity.type=='text_link' and entity.url:
+                    match=re.fullmatch(r'tg://user\?id=([0-9]{1,16})',entity.url)
+                    if match:
+                        linked_id=int(match.group(1))
+                        break
+                    match=re.fullmatch(r'https?://(?:www\.)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{1,32})/?',entity.url)
+                    if match:
+                        linked_username='@'+match.group(1)
+                        break
+        if linked_user:
+            target=linked_user
+        elif argument:
+            if linked_id is not None: argument=str(linked_id)
+            elif linked_username: argument=linked_username
             uid=None
             if re.fullmatch(r'[0-9]{1,16}',argument):
                 uid=int(argument)
