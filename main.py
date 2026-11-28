@@ -4097,6 +4097,9 @@ async def owner_action(c:CallbackQuery):
     await c.message.edit_reply_markup(reply_markup=owner_menu())
 
 async def process_voice(m,status):
+    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
+    if await d1_query(history_session,'SELECT 1 FROM runtime_results WHERE chat=? AND message_id=? AND kind=?',(m.chat.id,m.message_id,'audio' if m.voice else 'video')):
+        return
     failures=[]
     selected=[]
     d=audio_diag_pending.pop((m.chat.id,m.message_id),None)
@@ -4361,6 +4364,8 @@ async def audio_queue_remove(m):
             logging.warning('Audio queue completion persistence failed: %s',type(e).__name__)
             if attempt<2: await asyncio.sleep(2)
 async def audio_queue_restore():
+    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
+    await d1_query(history_session,"DELETE FROM audio_queue_jobs WHERE EXISTS (SELECT 1 FROM runtime_results r WHERE r.chat=audio_queue_jobs.chat AND r.message_id=audio_queue_jobs.message_id AND r.kind IN ('audio','video'))")
     rows=await d1_query(history_session,'SELECT source,status FROM audio_queue_jobs ORDER BY queued')
     for row in rows:
         m=Message.model_validate_json(row['source'],context={'bot':bot})
