@@ -3306,7 +3306,7 @@ async def run_load_test(message,config):
                         reasons[i]='API '+name
                         day=text_day()
                         reserve=984
-                        text_charge(day,name,reserve,1)
+                        text_charge(day,name,reserve,1,category='test')
                         tokens+=reserve
                         row=stats[name]
                         sent=time.monotonic()
@@ -3321,7 +3321,7 @@ async def run_load_test(message,config):
                                 data=await response.json()
                             actual=(data.get('usage') or {}).get('total_tokens')
                             if isinstance(actual,int) and actual>=0:
-                                text_charge(day,name,actual-reserve)
+                                text_charge(day,name,actual-reserve,category='test')
                                 tokens+=actual-reserve
                             choice=data['choices'][0]
                             answer=choice['message'].get('content')
@@ -4270,7 +4270,24 @@ def text_day():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 def text_used():
     return db.execute('SELECT COALESCE(SUM(tokens),0) FROM text_usage WHERE day=?',(text_day(),)).fetchone()[0]
-def text_charge(day,name,tokens,attempts=0):
+def ensure_text_breakdown():
+    db.execute('CREATE TABLE IF NOT EXISTS text_breakdown (day TEXT, category TEXT, tokens INTEGER NOT NULL, PRIMARY KEY(day,category))')
+
+def text_breakdown_add(day,category,tokens):
+    ensure_text_breakdown()
+    db.execute('INSERT INTO text_breakdown VALUES (?,?,?) ON CONFLICT(day,category) DO UPDATE SET tokens=tokens+excluded.tokens',(day,category,tokens))
+
+def text_charge(day,name,tokens,attempts=0,category=None,system_tokens=0):
+    if category:
+        try:
+            if category=='user':
+                system_tokens=max(0,min(tokens,system_tokens))
+                text_breakdown_add(day,'system',system_tokens)
+                text_breakdown_add(day,'user',tokens-system_tokens)
+            else:
+                text_breakdown_add(day,category,tokens)
+        except Exception:
+            logging.exception('Text breakdown write failed')
     if tokens: daily_stat_add('text_tokens',tokens)
     db.execute('INSERT INTO text_usage VALUES (?,?,?,?) ON CONFLICT(day,route) DO UPDATE SET tokens=tokens+excluded.tokens,attempts=attempts+excluded.attempts',(day,name,tokens,attempts))
     db.commit()
@@ -4614,7 +4631,11 @@ def text_report():
     rows=list(db.execute('SELECT route,tokens,attempts FROM text_usage WHERE day=? ORDER BY route',(day,)))
     groups=db.execute('SELECT COUNT(*) FROM text_groups').fetchone()[0]
     charged=db.execute('SELECT COALESCE(SUM(tokens),0) FROM text_group_usage WHERE day=?',(day,)).fetchone()[0]
-    lines=['🤖 <b>Статистика текстового ШІ</b>',f'📅 {day} (UTC)','', '🖥 <b>Azure VPS — текстові відповіді</b>',f'Активні слоти: {azure_text_gate.active}/{azure_settings.get("text")}',f'Черга: {azure_text_gate.waiting}', '', '<b>Добовий облік API (включно з тестами)</b>',f'Токени: {sum(x[1] for x in rows)} | Спроби: {sum(x[2] for x in rows)}',f'Токени чатів: {charged} | Групи: {groups}','Групи Free/Prem: 40k / 100k','ЛС Free/Prem: 10k / 40k','']
+    lines=['🤖 <b>Статистика текстового ШІ</b>',f'📅 {day} (UTC)','', '🖥 <b>Azure VPS — текстові відповіді</b>',f'Активні слоти: {azure_text_gate.active}/{azure_settings.get("text")}',f'Черга: {azure_text_gate.waiting}', '', '<b>Добовий облік API (включно з тестами)</b>',f'Токени: {sum(x[1] for x in rows)} | Спроби: {sum(x[2] for x in rows)}',f'Токени чатів: {charged} | Групи: {groups}','Групи Free/Prem: 60k / 100k','ЛС Free/Prem: 15k / 40k','']
+    ensure_text_breakdown()
+    breakdown=dict(db.execute('SELECT category,tokens FROM text_breakdown WHERE day=?',(day,)))
+    total=sum(x[1] for x in rows)
+    lines.extend(['<b>Розподіл токенів API</b>',f'Запити користувачів (з історією): {breakdown.get("user",0)}',f'Системні промпти та словник (оцінка): {breakdown.get("system",0)}',f'Незалежна перевірка: {breakdown.get("review",0)}',f'Повторні генерації: {breakdown.get("retry",0)}',f'Тести навантаження: {breakdown.get("test",0)}',f'Без категорії (старий облік): {total-sum(breakdown.values())}',f'Списано з денних лімітів: {charged}',''])
     lines.extend(user_stats_lines())
     lines.append(f'Локальний Qwen: {local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}')
     usage_by_route={name:(t,a) for name,t,a in rows}
@@ -5440,7 +5461,7 @@ async def review_icebreaker(question, context, answer, generator_model, routes, 
                     data=await response.json()
             actual=(data.get('usage') or {}).get('total_tokens')
             entry['tokens']=actual
-            if isinstance(actual,int) and actual>=0: text_charge(day,name,actual)
+            if isinstance(actual,int) and actual>=0: text_charge(day,name,actual,category='review')
             verdict=data['choices'][0]['message']['content'].strip().upper()
             entry['status']='review '+verdict[:40]
             if verdict in ('PASS','FAIL'): return verdict
@@ -5539,6 +5560,8 @@ async def generate_text(m,question,context='',group=False,history_context='',dia
                 db.execute('INSERT OR IGNORE INTO text_group_alerts VALUES (?,?)',(day,chat))
                 db.commit()
             return await send_quota_notice(m,chat)
+        generation_category='retry' if diagnostic.get('generation_attempts',0) else 'user'
+        diagnostic['generation_attempts']=diagnostic.get('generation_attempts',0)+1
         attempt={'model':name+' • '+model,'tokens':None,'status':'attempted'}
         diagnostic['attempts'].append(attempt)
         text_charge(day,name,0,1)
@@ -5576,7 +5599,14 @@ async def generate_text(m,question,context='',group=False,history_context='',dia
             actual=(data.get('usage') or {}).get('total_tokens')
             attempt['tokens']=actual
             if isinstance(actual,int) and actual>=0:
-                text_charge(day,name,actual)
+                sent_messages=local_messages if local else messages
+                system_size=sum(len(x['content'].encode('utf-8')) for x in sent_messages if x['role']=='system')
+                user_size=sum(len(x['content'].encode('utf-8')) for x in sent_messages)
+                usage=data.get('usage') or {}
+                prompt=usage.get('prompt_tokens',usage.get('input_tokens'))
+                if not isinstance(prompt,int): prompt=max(0,actual-(len(str((data.get('choices') or [{}])[0].get('message',{}).get('content','')).encode('utf-8'))+3)//4)
+                system_est=round(min(actual,max(0,prompt))*system_size/max(1,user_size))
+                text_charge(day,name,actual,category=generation_category,system_tokens=system_est)
             choice=data['choices'][0]
             if choice.get('finish_reason') in ('length','max_tokens'):
                 logging.info('Text AI %s: truncated response, trying another route',name)
@@ -6121,6 +6151,7 @@ async def d1_initialize(session):
         # Restoring a legacy snapshot can remove Azure-only schema.
         db.commit()
         ensure_text_performance()
+        ensure_text_breakdown()
         history_capture_schema()
         RuntimeSettings(db)
         ensure_local_qwen_control()
