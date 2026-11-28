@@ -3903,12 +3903,12 @@ async def azure_slots_action(c, kind):
     parts=c.data.split(':')
     if len(parts)==3 and parts[2].isdigit():
         n=int(parts[2])
-        if not 1<=n<=RuntimeSettings.DEFAULTS[kind][1]:
+        if not 1<=n<=azure_settings.DEFAULTS[kind][1]:
             return await c.answer('Недопустимий ліміт',show_alert=True)
         if kind=='text': await azure_text_gate.resize(n)
         else: azure_settings.set(kind,n)
     current=azure_settings.get(kind)
-    maximum=RuntimeSettings.DEFAULTS[kind][1]
+    maximum=azure_settings.DEFAULTS[kind][1]
     prefix='owner:slots' if kind=='text' else 'owner:audiohost'
     rows=[]
     for start in range(1,maximum+1,5):
@@ -3916,7 +3916,7 @@ async def azure_slots_action(c, kind):
     rows.append([InlineKeyboardButton(text='Назад',callback_data='owner:back')])
     active=azure_text_gate.active if kind=='text' else len(active_jobs)
     waiting_count=azure_text_gate.waiting if kind=='text' else waiting.qsize()
-    body=f'Azure VPS — {kind}\nСлоти: {current}/{maximum}\nАктивні: {active}\nЧерга: {waiting_count}'
+    body=f'{audio_platform()} — {kind}\nСлоти: {current}/{maximum}\nАктивні: {active}\nЧерга: {waiting_count}'
     body+='\n\n'+azure_resource_stats()
     try: await c.message.edit_text(body,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     except Exception as e:
@@ -4147,7 +4147,7 @@ async def audio_has_speech(path):
         logging.warning('Speech detection unavailable',exc_info=True)
         return None
 
-azure_video_slots=asyncio.Semaphore(8)
+azure_video_slots=asyncio.Semaphore(8 if os.getenv('NEBULA_RUNTIME','azure').lower()=='azure' else 1)
 async def azure_video(m,status,url):
     if not enabled(): return await mark_disabled(status)
     from urllib.parse import urlsplit
@@ -6816,7 +6816,7 @@ async def main():
     db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
     db.commit()
     logging.info('Cloud text Worker readiness: %s',await cloud_text_probe())
-    tasks=[asyncio.create_task(worker(i)) for i in range(40 if os.getenv('NEBULA_RUNTIME','azure').lower()=='azure' else 4)]
+    tasks=[asyncio.create_task(worker(i)) for i in range(azure_settings.DEFAULTS['audio'][1])]
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     if cloud_ready: tasks.append(asyncio.create_task(d1_monitor(session)))
