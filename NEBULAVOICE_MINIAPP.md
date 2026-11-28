@@ -1,4 +1,4 @@
-# NebulaVoice Mini App
+# Nebulla Mini App
 
 ## Підключення на Azure VPS
 
