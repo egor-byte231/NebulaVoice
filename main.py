@@ -6848,21 +6848,34 @@ async def azure_entrypoint():
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
         lease=RuntimeLease(d1_query,session,role)
         await lease.initialize()
-        while not await lease.acquire():
-            await asyncio.sleep(5)
-        task=asyncio.create_task(main())
-        async def lost():
-            logging.error('Runtime lease lost; stopping %s',role)
-            task.cancel()
-        monitor=asyncio.create_task(lease.monitor(lost))
-        try:
-            await task
-        finally:
-            monitor.cancel()
-            await asyncio.gather(monitor,return_exceptions=True)
+        while True:
             try:
-                await lease.release()
+                if not await lease.acquire():
+                    await asyncio.sleep(5)
+                    continue
             except Exception:
-                logging.warning('Lease release failed; waiting for expiry')
+                logging.exception('Lease acquisition failed')
+                await asyncio.sleep(5)
+                continue
+            task=asyncio.create_task(main())
+            lost_lease=False
+            async def lost():
+                nonlocal lost_lease
+                lost_lease=True
+                logging.error('Runtime lease lost; stopping %s',role)
+                task.cancel()
+            monitor=asyncio.create_task(lease.monitor(lost))
+            try:
+                await task
+            except asyncio.CancelledError:
+                if not lost_lease: raise
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor,return_exceptions=True)
+                try:
+                    await lease.release()
+                except Exception:
+                    logging.warning('Lease release failed; waiting for expiry')
+            await asyncio.sleep(5)
 
 if __name__=='__main__': asyncio.run(azure_entrypoint())
