@@ -280,36 +280,13 @@ async def record_server_result(m,kind):
     role=os.getenv('NEBULA_RUNTIME','azure').lower()
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-            await d1_query(session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
-            await d1_query(session,'INSERT OR IGNORE INTO runtime_results VALUES (?,?,?,?,unixepoch())',(m.chat.id,m.message_id,kind,role))
+            await local_query(session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
+            await local_query(session,'INSERT OR IGNORE INTO runtime_results VALUES (?,?,?,?,unixepoch())',(m.chat.id,m.message_id,kind,role))
     except Exception:
         logging.warning('Runtime result counter unavailable')
 
 async def server_status_text():
-    names={'azure':'Azure VPS','fadehost':'FadeHost','wispbyte':'WispByte'}
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-            rows=await d1_query(session,'SELECT role, expires-unixepoch() AS remaining FROM runtime_lease WHERE id=1 AND expires>unixepoch()')
-        if not rows:
-            return '⚠️ Немає чинного блокування. Активний сервер не підтверджено.'
-        role=rows[0]['role']
-        lines=['🖥 Стан серверів']
-        for key,name in names.items():
-            lines.append(('🟢 '+name+' — власник блокування' if key==role else '⚪ '+name+' — не власник блокування'))
-        lines.append('Блокування дійсне ще '+str(rows[0]['remaining'])+' с')
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-                stats=await d1_query(session,'SELECT role,kind,COUNT(*) AS n FROM runtime_results GROUP BY role,kind')
-            lines.append('Доставлені результати (з початку обліку):')
-            for key,name in names.items():
-                counts={r['kind']:r['n'] for r in stats if r['role']==key}
-                lines.append(name+': аудіо '+str(counts.get('audio',0))+', відео '+str(counts.get('video',0))+', текст '+str(counts.get('text',0)))
-        except Exception:
-            lines.append('Статистика ще недоступна.')
-        lines.append('Це статус блокування, а не перевірка всіх API.')
-        return '\n'.join(lines)
-    except Exception:
-        return '⚠️ Не вдалося підтвердити активний сервер.'
+    return '🟢 Azure VPS — локальний режим SQLite. Резервні сервери не координуються.'
 
 @dp.message(Command('server'),F.chat.type=='private',F.from_user.id==OWNER)
 async def server_status(m:Message):
@@ -685,14 +662,14 @@ async def diag_number(m:Message):
 
 async def audio_diag_command(m:Message,number):
     diag_table()
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
-    rows=await d1_query(history_session,'SELECT data FROM transcript_diagnostics WHERE number=?',(number,))
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+    rows=await local_query(history_session,'SELECT data FROM transcript_diagnostics WHERE number=?',(number,))
     row=(rows[0]['data'],) if rows else db.execute('SELECT data FROM audio_diagnostics WHERE id=?',(number,)).fetchone() if number<=134 else None
     if not row: return await m.answer('Транскрипцію не знайдено.',reply_markup=diag_keyboard('audio'))
     d=json.loads(row[0])
     lines=[f"🔎 Транскрипція #{d.get('number',d['id'])}",f"Стан: {d.get('state','очікування')}",f"Позиція при вході в чергу: {d.get('queue','—')}",f"Активних обробників при вході: {d.get('active_at_enqueue','—')}",f"Час обробки: {d.get('processing','—')} с",f"Очікування: {d.get('wait','—')} с",f"Платформа транскрипції: {d.get('platform') or ('Cloudflare (за даними слота)' if any(a.get('slot') is not None for a in d.get('attempts',[])) else 'Не зафіксовано')}",f"Обраний ШІ: {d.get('selected') or '—'}",f"Джерело: {d.get('source','—')}"]
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
-    totals=await d1_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE NOT (chat=0 AND message_id=0)')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
+    totals=await local_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE NOT (chat=0 AND message_id=0)')
     total=134+int(totals[0]['total'])
     lines.insert(1,f'Усього оброблено транскрипцій (за обліком): {total}')
     attempts=d.get('attempts',[])
@@ -2996,14 +2973,14 @@ async def deliver_transcript(m,status,result):
             history_count(m.chat.id,'skipped_no_speech')
     chunks=[result[i:i+3700] for i in range(0,len(result),3700)]
     if chunks:
-        await d1_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
-        await d1_query(history_session,'INSERT OR IGNORE INTO transcript_numbers(id,chat,message_id) VALUES (134,0,0)')
-        rows=await d1_query(history_session,'INSERT INTO transcript_numbers(chat,message_id) VALUES (?,?) ON CONFLICT(chat,message_id) DO UPDATE SET chat=excluded.chat RETURNING id',(m.chat.id,m.message_id))
+        await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
+        await local_query(history_session,'INSERT OR IGNORE INTO transcript_numbers(id,chat,message_id) VALUES (134,0,0)')
+        rows=await local_query(history_session,'INSERT INTO transcript_numbers(chat,message_id) VALUES (?,?) ON CONFLICT(chat,message_id) DO UPDATE SET chat=excluded.chat RETURNING id',(m.chat.id,m.message_id))
         number=rows[0]['id']
         d=audio_diag.get()
         if d: d['number']=number; diag_save(d)
-        await d1_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
-        if d: await d1_query(history_session,'INSERT OR REPLACE INTO transcript_diagnostics VALUES (?,?)',(number,json.dumps(d,ensure_ascii=False)))
+        await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+        if d: await local_query(history_session,'INSERT OR REPLACE INTO transcript_diagnostics VALUES (?,?)',(number,json.dumps(d,ensure_ascii=False)))
     keyboard=miniapp.keyboard(m)
     for i,chunk in enumerate(chunks):
         body='<blockquote expandable>'+html.escape(chunk)+'</blockquote>'
@@ -3172,7 +3149,7 @@ async def voice(m:Message):
     cur=db.execute('INSERT INTO audio_diagnostics(data) VALUES (?)',('{}',)); d['id']=cur.lastrowid; diag_save(d)
     audio_diag_pending[(m.chat.id,m.message_id)]=d
     try:
-        await d1_query(history_session,'INSERT INTO audio_queue_jobs (chat,message_id,source,status,queued) VALUES (?,?,?,?,?) ON CONFLICT(chat,message_id) DO NOTHING',(m.chat.id,m.message_id,m.model_dump_json(exclude_none=True),status.model_dump_json(exclude_none=True),time.time()))
+        await local_query(history_session,'INSERT INTO audio_queue_jobs (chat,message_id,source,status,queued) VALUES (?,?,?,?,?) ON CONFLICT(chat,message_id) DO NOTHING',(m.chat.id,m.message_id,m.model_dump_json(exclude_none=True),status.model_dump_json(exclude_none=True),time.time()))
     except Exception as e:
         audio_diag_pending.pop((m.chat.id,m.message_id),None)
         logging.warning('Audio queue persistence failed: %s',type(e).__name__)
@@ -3840,7 +3817,7 @@ async def run_audio_load_inner(m,config,progress):
             chunk=''
         chunk+=line+'\n'
     if chunk: await m.answer(chunk,parse_mode=None)
-    try: await asyncio.wait_for(d1_snapshot(history_session),10)
+    try: await asyncio.wait_for(local_snapshot(history_session),10)
     except Exception: logging.warning('Audio test snapshot failed')
 
 async def load_action(c):
@@ -4074,7 +4051,7 @@ async def owner_action(c:CallbackQuery):
         with db:
             db.execute('INSERT INTO text_group_usage VALUES (?,?,?) ON CONFLICT(day,chat) DO UPDATE SET tokens=excluded.tokens',(day,OWNER,pending))
             db.execute('DELETE FROM text_group_alerts WHERE day=? AND chat=?',(day,OWNER))
-        await d1_snapshot(history_session)
+        await local_snapshot(history_session)
         return await c.message.edit_text('✅ Особистий добовий ліміт скинуто. Незавершені запити залишаються врахованими.',reply_markup=owner_menu())
     if c.data=='owner:testing':
         global audio_load_wait,load_count_wait
@@ -4083,7 +4060,7 @@ async def owner_action(c:CallbackQuery):
         testing_enabled()
         db.execute('UPDATE testing_mode SET enabled=1-enabled WHERE id=1')
         db.commit()
-        await d1_snapshot(history_session)
+        await local_snapshot(history_session)
         return await c.message.edit_reply_markup(reply_markup=owner_menu())
     if c.data=='owner:development':
         db.execute('UPDATE development_mode SET enabled=1-enabled WHERE id=1')
@@ -4111,7 +4088,7 @@ async def process_voice(m,status):
             d['platform']=audio_platform(); d['processing']=round(time.monotonic()-started,3)
             d['errors']=[where+': '+type(error).__name__+': '+diag_safe(error) for where,error in failures]
             d['state']='результат обрано' if selected else d.get('outcome','не завершено'); diag_save(d)
-            if d.get('number'): await d1_query(history_session,'INSERT OR REPLACE INTO transcript_diagnostics VALUES (?,?)',(d['number'],json.dumps(d,ensure_ascii=False)))
+            if d.get('number'): await local_query(history_session,'INSERT OR REPLACE INTO transcript_diagnostics VALUES (?,?)',(d['number'],json.dumps(d,ensure_ascii=False)))
         audio_diag.reset(token)
         if failures:
             chat=m.chat
@@ -4355,13 +4332,13 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
 async def audio_queue_remove(m):
     for attempt in range(3):
         try:
-            await d1_query(history_session,'DELETE FROM audio_queue_jobs WHERE chat=? AND message_id=?',(m.chat.id,m.message_id))
+            await local_query(history_session,'DELETE FROM audio_queue_jobs WHERE chat=? AND message_id=?',(m.chat.id,m.message_id))
             return
         except Exception as e:
             logging.warning('Audio queue completion persistence failed: %s',type(e).__name__)
             if attempt<2: await asyncio.sleep(2)
 async def audio_queue_restore():
-    rows=await d1_query(history_session,'SELECT source,status FROM audio_queue_jobs ORDER BY queued')
+    rows=await local_query(history_session,'SELECT source,status FROM audio_queue_jobs ORDER BY queued')
     for row in rows:
         m=Message.model_validate_json(row['source'],context={'bot':bot})
         status=Message.model_validate_json(row['status'],context={'bot':bot})
@@ -4817,7 +4794,7 @@ async def import_group_history():
 async def import_group_history_once():
     ensure_group_overview()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-        rows=await d1_query(session,"SELECT chat,date(completed,'unixepoch') AS day,SUM(CASE WHEN kind='audio' THEN 1 ELSE 0 END) AS voices,SUM(CASE WHEN kind='video' THEN 1 ELSE 0 END) AS circles,SUM(CASE WHEN kind='text' THEN 1 ELSE 0 END) AS requests FROM runtime_results WHERE chat<0 AND kind IN ('audio','video','text') GROUP BY chat,date(completed,'unixepoch')")
+        rows=await local_query(session,"SELECT chat,date(completed,'unixepoch') AS day,SUM(CASE WHEN kind='audio' THEN 1 ELSE 0 END) AS voices,SUM(CASE WHEN kind='video' THEN 1 ELSE 0 END) AS circles,SUM(CASE WHEN kind='text' THEN 1 ELSE 0 END) AS requests FROM runtime_results WHERE chat<0 AND kind IN ('audio','video','text') GROUP BY chat,date(completed,'unixepoch')")
     with db:
         for row in rows:
             if not row.get('day'): continue
@@ -4840,7 +4817,7 @@ async def groups_report(message,page=0,edit=False):
     candidates.update(r[0] for r in db.execute('SELECT DISTINCT chat FROM text_group_usage WHERE chat<0'))
     candidates.update(r[0] for r in db.execute('SELECT DISTINCT chat FROM group_overview_daily WHERE chat<0'))
     try:
-        candidates.update(r['chat'] for r in await asyncio.wait_for(d1_query(history_session,'SELECT DISTINCT chat FROM runtime_results WHERE chat<0'),5))
+        candidates.update(r['chat'] for r in await asyncio.wait_for(local_query(history_session,'SELECT DISTINCT chat FROM runtime_results WHERE chat<0'),5))
     except Exception:
         pass
     candidates.difference_update(chat for chat,present in membership.items() if not present)
@@ -5038,7 +5015,7 @@ def mini_daily_limit(chat):
     return private_limit(chat) if chat>0 else group_limit(chat)
 
 async def mini_query(sql,params=()):
-    return await d1_query(history_session,sql,params)
+    return await local_query(history_session,sql,params)
 
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 miniapp.audience_open=overview_webapp
@@ -5146,8 +5123,8 @@ async def remember_group(chat,line,message_id, sent_at):
     if not group_enabled(chat): return
     async with history_lock:
         if not group_enabled(chat): return
-        await d1_query(history_session,'INSERT OR IGNORE INTO chat_history VALUES (?,?,?,?)',(chat,message_id,sent_at,line[:1000]))
-        await d1_query(history_session,'DELETE FROM chat_history WHERE chat=? AND message_id NOT IN (SELECT message_id FROM chat_history WHERE chat=? ORDER BY message_id DESC LIMIT 50)',(chat,chat))
+        await local_query(history_session,'INSERT OR IGNORE INTO chat_history VALUES (?,?,?,?)',(chat,message_id,sent_at,line[:1000]))
+        await local_query(history_session,'DELETE FROM chat_history WHERE chat=? AND message_id NOT IN (SELECT message_id FROM chat_history WHERE chat=? ORDER BY message_id DESC LIMIT 50)',(chat,chat))
         return True
 
 async def read_history(chat,before=None,diagnostic=None):
@@ -5156,7 +5133,7 @@ async def read_history(chat,before=None,diagnostic=None):
     if before is not None:
         sql+=' AND message_id<?'
         params+=(before,)
-    rows=await d1_query(history_session,sql.replace('SELECT line FROM','SELECT message_id, line, sent_at FROM')+' ORDER BY message_id DESC LIMIT 50',params)
+    rows=await local_query(history_session,sql.replace('SELECT line FROM','SELECT message_id, line, sent_at FROM')+' ORDER BY message_id DESC LIMIT 50',params)
     if diagnostic is not None:
         diagnostic['history_stored_count']=len(rows)
         if rows:
@@ -5662,7 +5639,7 @@ async def group_ai_control(m:Message):
         db.execute('DELETE FROM text_groups WHERE chat=?',(chat,))
         db.commit()
         async with history_lock:
-            await d1_query(history_session,'DELETE FROM chat_history WHERE chat=?',(chat,))
+            await local_query(history_session,'DELETE FROM chat_history WHERE chat=?',(chat,))
         await m.answer('ШІ вимкнено, історію очищено.')
     else:
         history=await read_history(chat)
@@ -5689,17 +5666,17 @@ def needs_history(question,history=(),replied=False):
     return False
 
 async def text_diag_begin(m):
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
     total=int(db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0])
-    await d1_query(history_session,'INSERT OR IGNORE INTO text_diagnostics(number,chat,message_id,data) VALUES (?,?,?,?)',(max(0,total-1),0,0,'{}'))
-    await d1_query(history_session,'INSERT OR IGNORE INTO text_diagnostics(chat,message_id,data) VALUES (?,?,?)',(m.chat.id,m.message_id,'{}'))
-    rows=await d1_query(history_session,'SELECT number FROM text_diagnostics WHERE chat=? AND message_id=?',(m.chat.id,m.message_id))
+    await local_query(history_session,'INSERT OR IGNORE INTO text_diagnostics(number,chat,message_id,data) VALUES (?,?,?,?)',(max(0,total-1),0,0,'{}'))
+    await local_query(history_session,'INSERT OR IGNORE INTO text_diagnostics(chat,message_id,data) VALUES (?,?,?)',(m.chat.id,m.message_id,'{}'))
+    rows=await local_query(history_session,'SELECT number FROM text_diagnostics WHERE chat=? AND message_id=?',(m.chat.id,m.message_id))
     return rows[0]['number']
 
 async def text_diag_show(m,number):
     total=db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0]
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
-    rows=await d1_query(history_session,'SELECT data FROM text_diagnostics WHERE number=? AND chat<>0',(number,))
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
+    rows=await local_query(history_session,'SELECT data FROM text_diagnostics WHERE number=? AND chat<>0',(number,))
     body=f'🔎 Текстовий запит #{number}\nУсього запитів: {total}'
     if rows:
         d=json.loads(rows[0]['data'])
@@ -6270,7 +6247,7 @@ async def submit_cloud_text(m,question,group,replied,reply):
     db.execute('INSERT INTO cloud_pending VALUES (?,?,?,?)',(job_id,chat,day,budget))
     db.commit()
     try:
-        await d1_query(history_session,'INSERT INTO cloud_reservations VALUES (?,?,?,?)',(job_id,chat,day,budget))
+        await local_query(history_session,'INSERT INTO cloud_reservations VALUES (?,?,?,?)',(job_id,chat,day,budget))
         payload={'chat':chat,'message':status.message_id,'source':m.message_id,'question':question[:4000],
                  'budget':budget,'forcedRoute':test_route('text',m),'development':development_enabled(),'diagnostic':False,
                  'contextNeeded':False,
@@ -6286,7 +6263,7 @@ async def submit_cloud_text(m,question,group,replied,reply):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post('https://nebulavoice-ai.maxvyn09.workers.dev/',json=payload,headers={'Authorization':'Bearer '+os.environ['WORKER_SECRET']},allow_redirects=False) as response:
                 if response.status in (400,401,403,404,405,413,422,503):
-                    await d1_query(history_session,'DELETE FROM cloud_reservations WHERE id=?',(job_id,))
+                    await local_query(history_session,'DELETE FROM cloud_reservations WHERE id=?',(job_id,))
                     with db:
                         if db.execute('DELETE FROM cloud_pending WHERE id=?',(job_id,)).rowcount:
                             db.execute('UPDATE text_group_usage SET tokens=MAX(0,tokens-?) WHERE day=? AND chat=?',(budget,day,chat))
@@ -6299,7 +6276,7 @@ async def submit_cloud_text(m,question,group,replied,reply):
         await status.edit_text('Не вдалося підтвердити прийняття запиту. Спробуй пізніше.')
 
 async def cloud_restore_reservations():
-    rows=await d1_query(history_session,'SELECT id,chat,day,budget FROM cloud_reservations WHERE day=?',(text_day(),))
+    rows=await local_query(history_session,'SELECT id,chat,day,budget FROM cloud_reservations WHERE day=?',(text_day(),))
     for row in rows:
         with db:
             if db.execute('SELECT 1 FROM cloud_completed WHERE id=?',(row['id'],)).fetchone(): continue
@@ -6308,10 +6285,10 @@ async def cloud_restore_reservations():
                 db.execute('INSERT INTO text_group_usage VALUES (?,?,?) ON CONFLICT(day,chat) DO UPDATE SET tokens=tokens+excluded.tokens',(row['day'],row['chat'],row['budget']))
 
 async def reconcile_load_stats():
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS load_results (run TEXT, idx INTEGER, started INTEGER, ended INTEGER, queued INTEGER, route TEXT, tokens INTEGER, attempts TEXT, ok INTEGER, PRIMARY KEY(run,idx))')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS load_results (run TEXT, idx INTEGER, started INTEGER, ended INTEGER, queued INTEGER, route TEXT, tokens INTEGER, attempts TEXT, ok INTEGER, PRIMARY KEY(run,idx))')
     db.execute('CREATE TABLE IF NOT EXISTS load_accounted (run TEXT, idx INTEGER, PRIMARY KEY(run,idx))')
     db.commit()
-    rows=await d1_query(history_session,'SELECT run,idx,queued,tokens,attempts FROM load_results')
+    rows=await local_query(history_session,'SELECT run,idx,queued,tokens,attempts FROM load_results')
     for row in rows:
         day=datetime.datetime.fromtimestamp(row['queued']/1000,datetime.timezone.utc).date().isoformat()
         with db:
@@ -6327,7 +6304,7 @@ async def cloud_reconcile():
             await reconcile_load_stats()
             pending=db.execute('SELECT id,chat,day,budget FROM cloud_pending').fetchall()
             for job_id,chat,day,budget in pending:
-                rows=await d1_query(history_session,'SELECT tokens,routes FROM worker_results_v2 WHERE id=?',(job_id,))
+                rows=await local_query(history_session,'SELECT tokens,routes FROM worker_results_v2 WHERE id=?',(job_id,))
                 if not rows: continue
                 actual=max(0,int(rows[0]['tokens']))
                 with db:
@@ -6336,8 +6313,8 @@ async def cloud_reconcile():
                         db.execute('INSERT INTO text_usage VALUES (?,?,?,?) ON CONFLICT(day,route) DO UPDATE SET tokens=tokens+excluded.tokens,attempts=attempts+excluded.attempts',(day,name,usage['tokens'],usage['attempts']))
                     db.execute('INSERT OR IGNORE INTO cloud_completed VALUES (?)',(job_id,))
                     db.execute('DELETE FROM cloud_pending WHERE id=?',(job_id,))
-                await d1_snapshot(history_session)
-                await d1_query(history_session,'DELETE FROM cloud_reservations WHERE id=?',(job_id,))
+                await local_snapshot(history_session)
+                await local_query(history_session,'DELETE FROM cloud_reservations WHERE id=?',(job_id,))
         except Exception as e:
             logging.warning('Cloud reconciliation: %s',type(e).__name__)
         await asyncio.sleep(15)
@@ -6483,119 +6460,65 @@ async def text_message(m:Message):
     finally:
         diagnostic['elapsed_seconds']=round(time.monotonic()-diag_started,3)
         if diag_id is not None:
-            try: await d1_query(history_session,'UPDATE text_diagnostics SET data=? WHERE number=?',(json.dumps(diagnostic,ensure_ascii=False),diag_id))
+            try: await local_query(history_session,'UPDATE text_diagnostics SET data=? WHERE number=?',(json.dumps(diagnostic,ensure_ascii=False),diag_id))
             except Exception: logging.warning('Text diagnostic save failed')
         group_busy.discard(job)
         await slot_context.__aexit__(None,None,None)
 
-async def d1_query(session,sql,params=()):
-    account=os.getenv('CF_D1_ACCOUNT_ID') or os.getenv('CF_ACCOUNT_ID_1')
-    token=next((os.getenv(k,'').strip() for k in ('CF_D1_API_TOKEN','CF_D1_TOKEN','D1_API_TOKEN','CLOUDFLARE_D1_API_TOKEN') if os.getenv(k,'').strip()),'')
-    if not token: raise RuntimeError('Missing D1 API token environment variable')
-    if not account: raise RuntimeError('Missing Cloudflare account ID')
-    database=os.getenv('CF_D1_DATABASE_ID','1b287158-f5ab-4261-a4f3-539e015f434b')
-    url=f'https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database}/query'
-    async with session.post(url,headers={'Authorization':'Bearer '+token},json={'sql':sql,'params':list(params)},allow_redirects=False) as response:
-        data=await response.json()
-        if response.status!=200 or not data.get('success') or not all(r.get('success') for r in data.get('result',[])):
-            raise RuntimeError('D1 query failed: HTTP '+str(response.status))
-        return data['result'][0].get('results',[])
+async def local_query(session,sql,params=()):
+    with db:
+        cursor=db.execute(sql,tuple(params))
+        if cursor.description:
+            names=[column[0] for column in cursor.description]
+            return [dict(zip(names,row)) for row in cursor.fetchall()]
+        return []
 
-async def d1_snapshot(session):
-    import secrets
-    generation=secrets.token_hex(16)
-    with tempfile.TemporaryDirectory() as folder:
-        path=Path(folder)/'snapshot.db'
-        target=sqlite3.connect(path)
-        try: db.backup(target)
-        finally: target.close()
-        with path.open('rb') as stream:
-            i=0
-            while True:
-                chunk=stream.read(60000)
-                if not chunk: break
-                await d1_query(session,'INSERT INTO nebula_snapshot_chunks VALUES (?,?,?)',(generation,i,base64.b64encode(chunk).decode('ascii')))
-                i+=1
-    await d1_query(session,'INSERT INTO nebula_snapshot_head VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, chunks=excluded.chunks',(generation,i))
-    await d1_query(session,'DELETE FROM nebula_snapshot_chunks WHERE generation<>?',(generation,))
+async def local_snapshot(session):
+    folder=Path('local_backups')
+    folder.mkdir(mode=0o700,exist_ok=True)
+    target=sqlite3.connect(folder/'state.tmp.db')
+    try:
+        db.backup(target)
+    finally:
+        target.close()
+    (folder/'state.tmp.db').replace(folder/'state.latest.db')
 
 async def overview_backfill(session):
     # Private interactions have an unambiguous scope in the legacy daily ledger.
     with db:
         db.execute("INSERT OR IGNORE INTO overview_activity SELECT day,'pm',user_id FROM overview_users WHERE scope='private'")
-    tables=await d1_query(session,"SELECT name FROM sqlite_master WHERE type='table' AND name='mini_events'")
+    tables=await local_query(session,"SELECT name FROM sqlite_master WHERE type='table' AND name='mini_events'")
     if tables:
         # Only recorded bot results, not ordinary group conversation.
-        rows=await d1_query(session,"SELECT DISTINCT date(at,'unixepoch') AS day, CASE WHEN chat>0 THEN 'pm' WHEN kind='text' THEN 'group_direct' ELSE 'automatic' END AS kind, author AS user_id FROM mini_events WHERE author>0 AND chat<>0 AND kind IN ('text','audio') AND date(at,'unixepoch') IS NOT NULL")
+        rows=await local_query(session,"SELECT DISTINCT date(at,'unixepoch') AS day, CASE WHEN chat>0 THEN 'pm' WHEN kind='text' THEN 'group_direct' ELSE 'automatic' END AS kind, author AS user_id FROM mini_events WHERE author>0 AND chat<>0 AND kind IN ('text','audio') AND date(at,'unixepoch') IS NOT NULL")
         with db:
             db.executemany('INSERT OR IGNORE INTO overview_activity VALUES (?,?,?)',[(r['day'],r['kind'],r['user_id']) for r in rows])
     logging.info('Audience historical backfill complete')
 
-async def d1_initialize(session):
-    await d1_query(session,'CREATE TABLE IF NOT EXISTS audio_queue_jobs (chat INTEGER,message_id INTEGER,source TEXT NOT NULL,status TEXT NOT NULL,queued REAL NOT NULL,PRIMARY KEY(chat,message_id))')
-    await d1_query(session,'CREATE TABLE IF NOT EXISTS cloud_reservations (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
-    await d1_query(session,'CREATE TABLE IF NOT EXISTS chat_history (chat INTEGER, message_id INTEGER, sent_at REAL, line TEXT, PRIMARY KEY(chat,message_id))')
-    await d1_query(session,'CREATE TABLE IF NOT EXISTS nebula_snapshot_chunks (generation TEXT, part INTEGER, data TEXT, PRIMARY KEY(generation,part))')
-    await d1_query(session,'CREATE TABLE IF NOT EXISTS nebula_snapshot_head (id INTEGER PRIMARY KEY, generation TEXT, chunks INTEGER)')
-    rows=await d1_query(session,'SELECT generation,chunks FROM nebula_snapshot_head WHERE id=1')
-    if rows:
-        head=rows[0]
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'restore.db'
-            with path.open('wb') as stream:
-                for i in range(head['chunks']):
-                    parts=await d1_query(session,'SELECT data FROM nebula_snapshot_chunks WHERE generation=? AND part=?',(head['generation'],i))
-                    if len(parts)!=1: raise RuntimeError('D1 snapshot incomplete')
-                    stream.write(base64.b64decode(parts[0]['data'],validate=True))
-            source=sqlite3.connect(path)
+async def local_initialize(session):
+    await local_query(session,'CREATE TABLE IF NOT EXISTS audio_queue_jobs (chat INTEGER,message_id INTEGER,source TEXT NOT NULL,status TEXT NOT NULL,queued REAL NOT NULL,PRIMARY KEY(chat,message_id))')
+    await local_query(session,'CREATE TABLE IF NOT EXISTS cloud_reservations (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
+    await local_query(session,'CREATE TABLE IF NOT EXISTS chat_history (chat INTEGER, message_id INTEGER, sent_at REAL, line TEXT, PRIMARY KEY(chat,message_id))')
+    await local_query(session,'CREATE TABLE IF NOT EXISTS runtime_results (chat INTEGER, message_id INTEGER, kind TEXT, role TEXT, completed INTEGER, PRIMARY KEY(chat,message_id,kind))')
+    await local_query(session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
+    await local_query(session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+    with db:
+        for (raw,) in db.execute('SELECT data FROM audio_diagnostics').fetchall():
             try:
-                if source.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise RuntimeError('D1 snapshot corrupt')
-                preserve_ignore_before_restore(source)
-                source.backup(db)
-            finally: source.close()
-        ensure_owner_ignore()
-        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations','icebreaker_settings','question_schedule','icebreaker_migrations','icebreaker_history','icebreaker_user_history','icebreaker_posts','icebreaker_turns','group_roster'))
-        # Restoring a legacy snapshot can remove Azure-only schema.
-        db.commit()
-        ensure_text_performance()
-        ensure_text_breakdown()
-        history_capture_schema()
-        RuntimeSettings(db)
-        ensure_local_qwen_control()
-        db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
-        db.execute('CREATE TABLE IF NOT EXISTS cooldowns (provider TEXT PRIMARY KEY, until REAL)')
-        db.execute('CREATE TABLE IF NOT EXISTS control (id INTEGER PRIMARY KEY, enabled INTEGER)')
-        db.execute('CREATE TABLE IF NOT EXISTS development_mode (id INTEGER PRIMARY KEY, enabled INTEGER)')
-        db.execute('CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, provider TEXT, attempts INTEGER, seconds INTEGER, successes INTEGER, limited INTEGER, PRIMARY KEY(day,provider))')
-        db.execute('CREATE TABLE IF NOT EXISTS quota_headers (provider TEXT PRIMARY KEY, info TEXT)')
-        db.execute('CREATE TABLE IF NOT EXISTS ovh_requests (at REAL)')
-        db.execute('CREATE TABLE IF NOT EXISTS quota_alerts (period TEXT, provider TEXT, threshold INTEGER, PRIMARY KEY(period,provider,threshold))')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_daily (day TEXT, scope TEXT, voices INTEGER NOT NULL DEFAULT 0, circles INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,scope))')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_start (id INTEGER PRIMARY KEY, day TEXT)')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_users (day TEXT, scope TEXT, user_id INTEGER, PRIMARY KEY(day,scope,user_id))')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_activity (day TEXT, kind TEXT, user_id INTEGER, PRIMARY KEY(day,kind,user_id))')
-        db.execute('CREATE TABLE IF NOT EXISTS text_usage (day TEXT, route TEXT, tokens INTEGER, attempts INTEGER, PRIMARY KEY(day,route))')
-        db.execute('CREATE TABLE IF NOT EXISTS text_groups (chat INTEGER PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_disabled (chat INTEGER PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_premium (chat INTEGER PRIMARY KEY, until REAL)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_payments (charge TEXT PRIMARY KEY, chat INTEGER, buyer INTEGER)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_orders (payload TEXT PRIMARY KEY, chat INTEGER, buyer INTEGER, created REAL)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_notices (chat INTEGER PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS text_group_usage (day TEXT, chat INTEGER, tokens INTEGER, PRIMARY KEY(day,chat))')
-        db.execute('CREATE TABLE IF NOT EXISTS text_group_alerts (day TEXT, chat INTEGER, PRIMARY KEY(day,chat))')
-        db.execute('CREATE TABLE IF NOT EXISTS classifier_daily (day TEXT PRIMARY KEY, attempts INTEGER, ok INTEGER, needed INTEGER, tokens INTEGER, ms INTEGER, bypass INTEGER)')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_users (day TEXT, scope TEXT, user_id INTEGER, PRIMARY KEY(day,scope,user_id))')
-        db.execute('CREATE TABLE IF NOT EXISTS overview_activity (day TEXT, kind TEXT, user_id INTEGER, PRIMARY KEY(day,kind,user_id))')
-        db.commit()
+                item=json.loads(raw)
+                number=int(item.get('number') or 0)
+                if number>0:
+                    db.execute('INSERT OR IGNORE INTO transcript_diagnostics VALUES (?,?)',(number,raw))
+            except (ValueError,TypeError,AttributeError):
+                continue
+        maximum=db.execute('SELECT COALESCE(MAX(number),134) FROM transcript_diagnostics').fetchone()[0]
+        db.execute('INSERT OR IGNORE INTO transcript_numbers(id,chat,message_id) VALUES (?,0,0)',(max(134,maximum),))
     await overview_backfill(session)
-    await d1_snapshot(session)
-    logging.info('Cloudflare D1 snapshot initialized')
 
-async def d1_monitor(session):
+async def local_backup_monitor(session):
     while True:
         await asyncio.sleep(60)
-        try: await d1_snapshot(session)
+        try: await local_snapshot(session)
         except Exception as e: logging.error('D1 snapshot failed: %s',type(e).__name__)
 
 
@@ -6631,49 +6554,49 @@ async def send_recovered_report(automatic=False):
     tokens=db.execute('SELECT COALESCE(SUM(tokens),0) FROM text_usage WHERE day=?',(day,)).fetchone()[0]
     body=daily_report_body(day,dict(voices=v,circles=c,requests=q,audio_seconds=seconds,text_tokens=tokens)).replace('00:00–23:00 за Києвом','Архівний облік за UTC (не точний київський період)').replace('Дані з початку нового обліку;','Відновлений звіт зі старих таблиць;')
     report_id=day+'-recovered'
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
-    await d1_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(report_id,body))
-    rows=await d1_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(report_id,))
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
+    await local_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(report_id,body))
+    rows=await local_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(report_id,))
     if automatic:
-        await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_recovery_sent (id INTEGER PRIMARY KEY)')
-        if await d1_query(history_session,'SELECT id FROM daily_recovery_sent WHERE id=3'): return
+        await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_recovery_sent (id INTEGER PRIMARY KEY)')
+        if await local_query(history_session,'SELECT id FROM daily_recovery_sent WHERE id=3'): return
     await rich_stats_send(OWNER,rows[0]['body'],parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
-    if automatic: await d1_query(history_session,'INSERT OR IGNORE INTO daily_recovery_sent VALUES (3)')
+    if automatic: await local_query(history_session,'INSERT OR IGNORE INTO daily_recovery_sent VALUES (3)')
 
 @dp.message(Command('daily_now'),F.chat.type=='private',F.from_user.id==OWNER)
 async def daily_now(m:Message):
     now=daily_kyiv_now()
     day=now.date().isoformat()
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
     db.execute('CREATE TABLE IF NOT EXISTS daily_kyiv_stats (day TEXT,key TEXT,value REAL,PRIMARY KEY(day,key))')
     values=dict(db.execute('SELECT key,value FROM daily_kyiv_stats WHERE day=?',(day,)).fetchall())
     body=daily_report_body(day,values).replace('00:00–23:00','00:00–'+now.strftime('%H:%M'))
     report_id=day+'-manual-'+str(int(time.time()))
-    await d1_query(history_session,'INSERT INTO daily_reports VALUES (?,?)',(report_id,body))
+    await local_query(history_session,'INSERT INTO daily_reports VALUES (?,?)',(report_id,body))
     await rich_stats_send(m,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
 
 async def milestone_reports():
     totals=db.execute('SELECT COALESCE(SUM(circles),0),COALESCE(SUM(requests),0) FROM overview_daily').fetchone()
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS milestone_sent (kind TEXT, threshold INTEGER, PRIMARY KEY(kind,threshold))')
-    await d1_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
-    audio_rows=await d1_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE chat!=0')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS milestone_sent (kind TEXT, threshold INTEGER, PRIMARY KEY(kind,threshold))')
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
+    audio_rows=await local_query(history_session,'SELECT COUNT(*) AS total FROM transcript_numbers WHERE chat!=0')
     audio_total=134+int(audio_rows[0]['total'])
     for kind,total,label in (('audio_total',audio_total,'транскрипцій голосових повідомлень та відеокружечків'),('requests',totals[1],'запитів до текстового ШІ')):
         if total<100: continue
-        rows=await d1_query(history_session,'SELECT MAX(threshold) AS last FROM milestone_sent WHERE kind=?',(kind,))
+        rows=await local_query(history_session,'SELECT MAX(threshold) AS last FROM milestone_sent WHERE kind=?',(kind,))
         last=rows[0]['last']
         # On first run announce only the latest reached milestone.
         start=(int(total)//100)*100 if last is None else int(last)+100
         for threshold in range(start,int(total)+1,100):
             report_id=f'milestone-{kind}-{threshold}'
             body=f'🏆 <b>Нове досягнення Nebulla!</b>\n\nДосягнуто: <b>{threshold} {label}</b> за весь час.\nПоточний загальний показник: <b>{total}</b>'
-            await d1_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(report_id,body))
+            await local_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(report_id,body))
             await rich_stats_send(OWNER,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+report_id)]]))
-            await d1_query(history_session,'INSERT OR IGNORE INTO milestone_sent VALUES (?,?)',(kind,threshold))
+            await local_query(history_session,'INSERT OR IGNORE INTO milestone_sent VALUES (?,?)',(kind,threshold))
 
 async def daily_report_monitor():
     try:
@@ -6686,15 +6609,15 @@ async def daily_report_monitor():
             now=daily_kyiv_now()
             day=now.date().isoformat()
             if now.hour==23:
-                await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
-                await d1_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
-                rows=await d1_query(history_session,'SELECT day FROM daily_reports WHERE day=?',(day,))
+                await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_reports (day TEXT PRIMARY KEY, body TEXT NOT NULL)')
+                await local_query(history_session,'CREATE TABLE IF NOT EXISTS daily_publications (day TEXT,chat INTEGER,PRIMARY KEY(day,chat))')
+                rows=await local_query(history_session,'SELECT day FROM daily_reports WHERE day=?',(day,))
                 if not rows:
                     db.execute('CREATE TABLE IF NOT EXISTS daily_kyiv_stats (day TEXT,key TEXT,value REAL,PRIMARY KEY(day,key))')
                     values=dict(db.execute('SELECT key,value FROM daily_kyiv_stats WHERE day=?',(day,)).fetchall())
                     body=daily_report_body(day,values)
                     await rich_stats_send(OWNER,body,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Опублікувати в групах',callback_data='daily_publish:'+day)]]))
-                    await d1_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(day,body))
+                    await local_query(history_session,'INSERT OR IGNORE INTO daily_reports VALUES (?,?)',(day,body))
         except Exception as e:
             logging.warning('Daily report: %s',type(e).__name__)
         await asyncio.sleep(15)
@@ -6719,7 +6642,7 @@ daily_publish_lock=asyncio.Lock()
 async def daily_preview(c:CallbackQuery):
     await c.answer()
     day=c.data.split(':',1)[1]
-    rows=await d1_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(day,))
+    rows=await local_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(day,))
     if not rows: return await bot.send_message(OWNER,'Звіт не знайдено.')
     await bot.send_message(OWNER,'👀 Попередній перегляд публікації:')
     await bot.send_message(OWNER,daily_public_body(rows[0]['body']),parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✅ Підтвердити',callback_data='daily_confirm:'+day)],[InlineKeyboardButton(text='❌ Скасувати',callback_data='daily_cancel')]]))
@@ -6734,10 +6657,10 @@ async def daily_publish(c:CallbackQuery):
     await c.answer('Публікую статистику…')
     async with daily_publish_lock:
         day=c.data.split(':',1)[1]
-        rows=await d1_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(day,))
+        rows=await local_query(history_session,'SELECT body FROM daily_reports WHERE day=?',(day,))
         if not rows: return await bot.send_message(OWNER,'Звіт не знайдено.')
         groups={r[0] for r in db.execute('SELECT chat FROM text_groups WHERE chat<0')}
-        groups.update(r['chat'] for r in await d1_query(history_session,'SELECT DISTINCT chat FROM runtime_results WHERE chat<0'))
+        groups.update(r['chat'] for r in await local_query(history_session,'SELECT DISTINCT chat FROM runtime_results WHERE chat<0'))
         membership=dict(db.execute('SELECT chat,present FROM publication_membership'))
         groups.update(chat for chat,present in membership.items() if present)
         groups.difference_update(chat for chat,present in membership.items() if not present)
@@ -6758,7 +6681,7 @@ async def daily_publish(c:CallbackQuery):
             except Exception as e:
                 failed.append(str(chat)+' — '+type(e).__name__)
                 continue
-            if await d1_query(history_session,'SELECT chat FROM daily_publications WHERE day=? AND chat=?',(day,chat)):
+            if await local_query(history_session,'SELECT chat FROM daily_publications WHERE day=? AND chat=?',(day,chat)):
                 skipped+=1
                 continue
             name=str(chat)
@@ -6766,7 +6689,7 @@ async def daily_publish(c:CallbackQuery):
                 info=await bot.get_chat(chat)
                 name=info.title or name
                 await bot.send_message(chat,daily_public_body(rows[0]['body']),parse_mode='HTML')
-                await d1_query(history_session,'INSERT OR IGNORE INTO daily_publications VALUES (?,?)',(day,chat))
+                await local_query(history_session,'INSERT OR IGNORE INTO daily_publications VALUES (?,?)',(day,chat))
                 sent.append(name+' ('+str(chat)+')')
             except Exception as e:
                 failed.append(name+' — '+type(e).__name__)
@@ -6786,19 +6709,12 @@ async def diag_reset_middleware(handler,event,data):
 async def main():
     global history_session
     session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
-    logging.info('D1 environment: %s', {k: bool(os.getenv(k,'').strip()) for k in ('CF_D1_API_TOKEN','CF_D1_TOKEN','D1_API_TOKEN','CLOUDFLARE_D1_API_TOKEN','CF_D1_ACCOUNT_ID','CF_ACCOUNT_ID_1','CF_D1_DATABASE_ID')})
-    cloud_ready=False
     try:
-        while not cloud_ready:
-            try:
-                await d1_initialize(session)
-                cloud_ready=True
-            except Exception as e:
-                logging.error('D1 required; retry in 30 seconds: %s',str(e) if isinstance(e,RuntimeError) else type(e).__name__)
-                await asyncio.sleep(30)
+        await local_initialize(session)
     except BaseException:
         await session.close()
         raise
+    cloud_ready=True
     history_session=session
     global history_privacy
     try:
@@ -6815,11 +6731,11 @@ async def main():
     db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
     db.commit()
-    logging.info('Cloud text Worker readiness: %s',await cloud_text_probe())
+    logging.info('Local SQLite mode; cloud text worker disabled')
     tasks=[asyncio.create_task(worker(i)) for i in range(40)]
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
-    if cloud_ready: tasks.append(asyncio.create_task(d1_monitor(session)))
+    if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
     tasks.append(asyncio.create_task(quota_reset_monitor()))
     tasks.append(asyncio.create_task(daily_report_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
@@ -6833,31 +6749,12 @@ async def main():
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
         try:
-            if cloud_ready: await d1_snapshot(session)
+            if cloud_ready: await local_snapshot(session)
         finally: await session.close()
 async def azure_entrypoint():
-    # Enable only after every backup host uses the same lease protocol.
-    if os.getenv('NEBULA_LEASE_ENABLED','0')!='1':
-        return await main()
-    from azure_failover import RuntimeLease
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-        lease=RuntimeLease(d1_query,session,'azure')
-        await lease.initialize()
-        while not await lease.acquire():
-            await asyncio.sleep(5)
-        task=asyncio.create_task(main())
-        async def lost():
-            logging.error('Runtime lease lost; stopping Azure')
-            task.cancel()
-        monitor=asyncio.create_task(lease.monitor(lost))
-        try:
-            await task
-        finally:
-            monitor.cancel()
-            await asyncio.gather(monitor,return_exceptions=True)
-            try:
-                await lease.release()
-            except Exception:
-                logging.warning('Lease release failed; waiting for expiry')
+    import fcntl
+    with open('nebula-runtime.lock','a') as runtime_lock:
+        fcntl.flock(runtime_lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        await main()
 
 if __name__=='__main__': asyncio.run(azure_entrypoint())
