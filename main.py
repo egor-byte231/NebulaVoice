@@ -6837,17 +6837,22 @@ async def main():
         finally: await session.close()
 async def azure_entrypoint():
     # Enable only after every backup host uses the same lease protocol.
+    role=os.getenv('NEBULA_RUNTIME','azure').lower()
+    if role not in ('azure','fadehost','wispbyte'):
+        raise RuntimeError('Invalid NEBULA_RUNTIME')
     if os.getenv('NEBULA_LEASE_ENABLED','0')!='1':
+        if role!='azure':
+            raise RuntimeError('Backup polling requires NEBULA_LEASE_ENABLED=1 on every host')
         return await main()
     from azure_failover import RuntimeLease
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-        lease=RuntimeLease(d1_query,session,os.getenv('NEBULA_RUNTIME','azure').lower())
+        lease=RuntimeLease(d1_query,session,role)
         await lease.initialize()
         while not await lease.acquire():
             await asyncio.sleep(5)
         task=asyncio.create_task(main())
         async def lost():
-            logging.error('Runtime lease lost; stopping Azure')
+            logging.error('Runtime lease lost; stopping %s',role)
             task.cancel()
         monitor=asyncio.create_task(lease.monitor(lost))
         try:
