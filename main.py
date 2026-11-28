@@ -4308,28 +4308,10 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                     if not audio_profile_active[k]: active_providers.discard(k)
                 usage(k,success=1)
                 if not enabled(): return await mark_disabled(status)
-                tried_models.add(MODELS[k][2])
-                if candidate:
-                    old_text,old_quality,old_k=candidate
-                    def rank(q):
-                        return (not q[2], not q[0], q[1] is not None, q[1] if q[1] is not None else -10)
-                    agreement=difflib.SequenceMatcher(None,
-                        re.findall(r'\w+',old_text.casefold()),
-                        re.findall(r'\w+',result.casefold())).ratio()
-                    if rank(old_quality)>rank(quality):
-                        result,k,quality=old_text,old_k,old_quality
-                    selected.append(NAMES[k])
-                    if quality[0] or agreement<0.65:
-                        result='⚠️ Моделі не змогли надійно підтвердити транскрипцію. Можливі помилки.\n\n'+result
-                    return await deliver_transcript(m,status,result)
-                if quality[0]:
-                    candidate=(result,quality,k)
-                    continue
                 selected.append(NAMES[k])
+                if quality[0]:
+                    result='⚠️ Можливі помилки транскрипції.\n\n'+result
                 return await deliver_transcript(m,status,result)
-            if candidate:
-                selected.append(NAMES[candidate[2]])
-                return await deliver_transcript(m,status,warning+'\n\n'+candidate[0])
             if rejected:
                 return await finish_unclear('Мовлення не виявлено' if empty_count and not uncertain_count else warning)
             if not active_providers and all(blocked('quota:'+k)>time.time() for k in ORDER):
