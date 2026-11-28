@@ -1,4 +1,4 @@
-"""Azure-only runtime primitives; legacy deployment remains unchanged."""
+"""Shared runtime primitives with host-specific resource ceilings."""
 import asyncio
 import os
 import sqlite3
@@ -11,13 +11,15 @@ class RuntimeSettings:
     DEFAULTS = {"audio": (20, 40), "text": (20, 50)}
     def __init__(self, db: sqlite3.Connection):
         self.db = db
+        role = os.getenv("NEBULA_RUNTIME", "azure").lower()
+        self.DEFAULTS = type(self).DEFAULTS if role == "azure" else {"audio": (1, 2), "text": (2, 4)}
         db.execute("CREATE TABLE IF NOT EXISTS azure_slots (kind TEXT PRIMARY KEY, slots INTEGER NOT NULL)")
         for kind, (default, _) in self.DEFAULTS.items():
             db.execute("INSERT OR IGNORE INTO azure_slots VALUES (?, ?)", (kind, default))
         db.commit()
 
     def get(self, kind):
-        return self.db.execute("SELECT slots FROM azure_slots WHERE kind=?", (kind,)).fetchone()[0]
+        return min(self.DEFAULTS[kind][1], self.db.execute("SELECT slots FROM azure_slots WHERE kind=?", (kind,)).fetchone()[0])
 
     def set(self, kind, slots):
         if kind not in self.DEFAULTS or type(slots) is not int or not 1 <= slots <= self.DEFAULTS[kind][1]:
