@@ -6390,13 +6390,20 @@ async def owner_music_search(m:Message):
     query=(m.text or '').strip().split(maxsplit=1)
     if len(query)<2: return await m.reply('Напиши: найти назва пісні')
     term=query[1][:200]
-    status=await m.reply('🔎 Шукаю музику в YouTube Music…')
+    status=await m.reply('🔎 Шукаю музику в SoundCloud…')
     try:
         downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
         if not Path(downloader).is_file(): downloader='yt-dlp'
-        from ytmusicapi import YTMusic
         async with music_search_gate:
-            rows=await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(term,filter='songs',limit=20)),20)
+            proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--dump-single-json','--socket-timeout','10','--', 'scsearch20:'+term,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+            try:
+                out,err=await asyncio.wait_for(proc.communicate(),35)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            if proc.returncode: raise RuntimeError('SoundCloud search failed')
+            rows=json.loads(out).get('entries') or []
         from difflib import SequenceMatcher
         def words(value):
             return re.findall(r'\w+',value.casefold().replace('ё','е'))
@@ -6410,18 +6417,17 @@ async def owner_music_search(m:Message):
 
         candidates=[]
         for entry in rows:
-            if not isinstance(entry,dict) or entry.get('isAvailable') is False: continue
-            vid=entry.get('videoId')
-            title=entry.get('title')
-            artist=', '.join(str(v.get('name') or '') for v in entry.get('artists',[]) if isinstance(v,dict))
-            duration=entry.get('duration_seconds')
-            if not title or not re.fullmatch(r'[A-Za-z0-9_-]{11}',str(vid or '')): continue
-            if isinstance(duration,(int,float)) and not 30<=duration<=300: continue
-            url='https://www.youtube.com/watch?v='+vid
+            if not isinstance(entry,dict): continue
+            title=entry.get('track') or entry.get('title')
+            artist=entry.get('artist') or entry.get('uploader') or ''
+            duration=entry.get('duration')
+            url=entry.get('webpage_url') or entry.get('url') or ''
+            if not title or not re.match(r'^https://soundcloud\.com/[^/]+/[^/]+',url): continue
+            if isinstance(duration,(int,float)) and duration<30: continue
             candidate=(str(title),artist,url)
             if not any(c[2]==url for c in candidates): candidates.append(candidate)
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
-        if not candidates: return await status.edit_text('Не знайдено відповідних композицій у YouTube Music.',parse_mode=None)
+        if not candidates: return await status.edit_text('Не знайдено відповідних композицій у SoundCloud.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
         async def verify_track(candidate):
@@ -6435,9 +6441,10 @@ async def owner_music_search(m:Message):
                         logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
                         return None
                     info=json.loads(out)
+                    if info.get('downloadable') is not True: return None
                     if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower(): return None
                     duration=info.get('duration')
-                    if not isinstance(duration,(int,float)) or not 30<=duration<=300: return None
+                    if not isinstance(duration,(int,float)) or duration<30: return None
                     formats=info.get('formats') or []
                     if not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
                     return (str(info.get('track') or title),str(info.get('artist') or artist),url)
