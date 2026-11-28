@@ -6332,6 +6332,13 @@ async def text_message(m:Message):
 
     
     raw=m.text or ''
+    if group and raw.casefold() == 'бот':
+        from random import choice
+        return await m.reply(choice((
+            'Тут! 💜', 'На місці!', 'Працюю 💜', 'Я тут!',
+            "На зв'язку! 🫡", 'Слухаю тебе!', 'Хто кликав? 👀',
+            'Завжди онлайн! ⚡', 'Не сплю! 😎', 'Тут як тут! 🤖',
+        )))
     reply=m.reply_to_message
     icebreaker=None
     if group and reply and reply.from_user and reply.from_user.id==bot.id:
