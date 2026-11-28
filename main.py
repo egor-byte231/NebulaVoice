@@ -625,10 +625,10 @@ ignore_cache = {}
 ignore_reverse = {}
 
 # Local ignore state is authoritative, including intentionally empty lists.
-ignore_local_tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_ignore','ignore_pending','ignore_group_users')")}
+ignore_local_tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations')")}
 
 def preserve_ignore_before_restore(source):
-    for table in ('owner_ignore','ignore_pending','ignore_group_users'):
+    for table in ('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations'):
         if table not in ignore_local_tables:
             continue
         schema=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()[0]
@@ -644,6 +644,13 @@ def ensure_owner_ignore():
     db.execute('CREATE INDEX IF NOT EXISTS ignore_pending_lookup ON ignore_pending(chat,username)')
     db.execute('CREATE TABLE IF NOT EXISTS ignore_group_users (chat INTEGER, user_id INTEGER, username TEXT, display_name TEXT, PRIMARY KEY(chat,user_id))')
     db.execute('CREATE INDEX IF NOT EXISTS ignore_group_username ON ignore_group_users(chat,username)')
+    db.execute('CREATE TABLE IF NOT EXISTS ignore_global_users (user_id INTEGER PRIMARY KEY, username TEXT, display_name TEXT)')
+    db.execute('CREATE INDEX IF NOT EXISTS ignore_global_username ON ignore_global_users(username)')
+    db.execute('CREATE TABLE IF NOT EXISTS ignore_migrations (name TEXT PRIMARY KEY)')
+    if not db.execute("SELECT 1 FROM ignore_migrations WHERE name='global_users_v1'").fetchone():
+        db.execute('INSERT OR IGNORE INTO ignore_global_users SELECT user_id,username,display_name FROM ignore_group_users ORDER BY rowid DESC')
+        db.execute("INSERT INTO ignore_migrations VALUES ('global_users_v1')")
+
     db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
     db.commit()
     ignore_cache.clear()
@@ -675,7 +682,26 @@ ignore_display_names={}
 def ignore_profile_link(uid,name):
     return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
 
+def remember_ignore_user(chat,user):
+    if not user or user.is_bot: return
+    profile=((user.username or '').casefold(),user.full_name)
+    db.execute("UPDATE ignore_global_users SET username='' WHERE username=? AND user_id<>? AND username<>''",(profile[0],user.id))
+    db.execute('INSERT INTO ignore_global_users VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name',(user.id,*profile))
+    if chat is not None:
+        db.execute('INSERT INTO ignore_group_users VALUES (?,?,?,?) ON CONFLICT(chat,user_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name',(chat,user.id,*profile))
+    db.commit()
+
 async def ignore_gate(handler,m,data):
+    if isinstance(m,Message) and m.from_user and not m.sender_chat:
+        group=m.chat.id if m.chat.type in ('group','supergroup') else None
+        remember_ignore_user(group,m.from_user)
+        if m.reply_to_message and not m.reply_to_message.sender_chat:
+            remember_ignore_user(group,m.reply_to_message.from_user)
+        for member in m.new_chat_members or []:
+            remember_ignore_user(group,member)
+        for entity in (m.entities or m.caption_entities or []):
+            if entity.type=='text_mention' and entity.user:
+                remember_ignore_user(group,entity.user)
     if not isinstance(m,Message) or m.chat.type not in ('group','supergroup') or not m.from_user or m.sender_chat:
         return await handler(m,data)
     user=m.from_user
@@ -764,10 +790,8 @@ async def ignore_gate(handler,m,data):
                     if removed:
                         await m.answer('Ігнор знято.')
                         return
-                uid=ignore_seen_usernames.get(m.chat.id,{}).get(name)
-                if uid is None:
-                    row=db.execute('SELECT user_id FROM ignore_group_users WHERE chat=? AND username=?',(m.chat.id,name)).fetchone()
-                    if row: uid=row[0]
+                row=db.execute('SELECT user_id FROM ignore_global_users WHERE username=?',(name,)).fetchall()
+                uid=row[0][0] if len(row)==1 else None
                 if uid is None:
                     uid=next((key for key,(label,_) in entries.items() if label.casefold()==argument.casefold()),None)
                 if uid is None:
@@ -801,6 +825,7 @@ async def ignore_gate(handler,m,data):
             await m.answer('Відповідай на повідомлення іншого користувача.')
             return
         if command=='+ігнор':
+            remember_ignore_user(m.chat.id,target)
             profile=((target.username or '').casefold(),target.full_name)
             db.execute('INSERT INTO ignore_group_users VALUES (?,?,?,?) ON CONFLICT(chat,user_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name',(m.chat.id,target.id,*profile))
             db.commit()
@@ -2123,7 +2148,7 @@ async def d1_initialize(session):
                 source.backup(db)
             finally: source.close()
         ensure_owner_ignore()
-        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users'))
+        ignore_local_tables.update(('owner_ignore','ignore_pending','ignore_group_users','ignore_global_users','ignore_migrations'))
         db.execute('CREATE TABLE IF NOT EXISTS overview_users (day TEXT, scope TEXT, user_id INTEGER, PRIMARY KEY(day,scope,user_id))')
         db.execute('CREATE TABLE IF NOT EXISTS overview_activity (day TEXT, kind TEXT, user_id INTEGER, PRIMARY KEY(day,kind,user_id))')
         db.commit()
