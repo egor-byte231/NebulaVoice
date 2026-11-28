@@ -4137,7 +4137,7 @@ async def azure_video(m,status,url):
     async with azure_video_slots:
         try:
             with tempfile.TemporaryDirectory() as folder:
-                downloader=str(Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp') if music and (urlsplit(url).hostname or '').lower() in ('audiomack.com','www.audiomack.com') and (Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp').is_file() else str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
+                downloader=str(Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp') if music and (urlsplit(url).hostname or '').lower() in ('audiomack.com','www.audiomack.com','m.audiomack.com') and (Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp').is_file() else str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
                 if music:
                     args+=['-f','bestaudio/best','-x','--audio-format','mp3']
@@ -6351,6 +6351,70 @@ async def owner_command(m:Message):
     question_pending=None
     load_count_wait=False
     await m.answer('Панель власника',reply_markup=owner_menu())
+
+music_search_pending={}
+music_search_gate=asyncio.Semaphore(2)
+
+@dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
+async def owner_music_search(m:Message):
+    if not m.from_user or m.from_user.id!=OWNER: return
+    query=(m.text or '').strip().split(maxsplit=1)
+    if len(query)<2: return await m.reply('Напиши: найти назва пісні')
+    term=query[1][:200]
+    status=await m.reply('🔎 Шукаю музику в Audiomack…')
+    try:
+        from urllib.parse import urlsplit
+        async with music_search_gate:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as client:
+                async with client.get('https://api.paxsenix.org/audiomack/search',params={'q':term,'type':'song','page':1}) as response:
+                    response.raise_for_status()
+                    payload=await response.json()
+        candidates=[]
+        def walk(value,depth=0):
+            if depth>8 or len(candidates)>=5: return
+            if isinstance(value,list):
+                for item in value: walk(item,depth+1)
+            elif isinstance(value,dict):
+                title=value.get('title') or value.get('name')
+                artist=value.get('artist') or value.get('artistName') or value.get('artist_name') or ''
+                if isinstance(artist,dict): artist=artist.get('name','')
+                url=value.get('url') or value.get('link') or value.get('permalink') or value.get('permalink_url')
+                if isinstance(url,str) and isinstance(title,str):
+                    p=urlsplit(url)
+                    if p.scheme=='https' and p.hostname in ('audiomack.com','www.audiomack.com','m.audiomack.com') and not p.username and not p.password and p.port in (None,443) and re.fullmatch(r'/[^/]+/song/[^/]+/?',p.path):
+                        if not any(x[2]==url for x in candidates): candidates.append((title,str(artist),url))
+                for item in value.values():
+                    if isinstance(item,(dict,list)): walk(item,depth+1)
+        walk(payload)
+        if not candidates: return await status.edit_text('Не знайдено композицій або пошуковий сервіс змінив формат відповіді.',parse_mode=None)
+        import secrets
+        token=secrets.token_hex(8)
+        now=time.monotonic()
+        for key,item in list(music_search_pending.items()):
+            if item[0]<now: music_search_pending.pop(key,None)
+        music_search_pending[token]=(now+300,m.chat.id,status.message_id,m,candidates)
+        keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=(str(i+1)+'. '+artist+' — '+title)[:60],callback_data=f'nbmusic:{token}:{i}')] for i,(title,artist,url) in enumerate(candidates)]+[[InlineKeyboardButton(text='Скасувати',callback_data=f'nbmusic:{token}:cancel')]])
+        await status.edit_text('🎵 Обери композицію. Завантажуй лише треки, на які маєш дозвіл.',reply_markup=keyboard,parse_mode=None)
+    except Exception as exc:
+        logging.warning('Music search failed: %s',diag_safe(exc))
+        await status.edit_text('⚠️ Помилка пошуку: '+str(diag_safe(exc))[:500],parse_mode=None)
+
+@dp.callback_query(F.data.startswith('nbmusic:'))
+async def owner_music_pick(c:CallbackQuery):
+    if c.from_user.id!=OWNER: return await c.answer('Лише для власника',show_alert=True)
+    _,token,choice=c.data.split(':',2)
+    item=music_search_pending.get(token)
+    if not item or item[0]<time.monotonic() or not c.message or (c.message.chat.id,c.message.message_id)!=(item[1],item[2]):
+        return await c.answer('Пошук застарів',show_alert=True)
+    if choice=='cancel':
+        music_search_pending.pop(token,None)
+        await c.answer()
+        return await c.message.edit_text('Пошук скасовано.')
+    if not choice.isdigit() or int(choice)>=len(item[4]): return await c.answer('Невідомий результат')
+    music_search_pending.pop(token,None)
+    await c.answer()
+    await c.message.edit_text('⏳ Завантажую музику…',reply_markup=None)
+    await azure_video(item[3],c.message,item[4][int(choice)][2])
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
