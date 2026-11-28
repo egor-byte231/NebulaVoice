@@ -3180,6 +3180,8 @@ ignore_cache = {}
 ignore_reverse = {}
 
 def ensure_owner_ignore():
+    db.execute('CREATE TABLE IF NOT EXISTS ignore_group_users (chat INTEGER, user_id INTEGER, username TEXT, display_name TEXT, PRIMARY KEY(chat,user_id))')
+    db.execute('CREATE INDEX IF NOT EXISTS ignore_group_username ON ignore_group_users(chat,username)')
     db.execute('CREATE TABLE IF NOT EXISTS owner_ignore (chat INTEGER, owner INTEGER, target INTEGER, label TEXT, owner_username TEXT, PRIMARY KEY(chat,owner,target))')
     db.commit()
     ignore_cache.clear()
@@ -3204,6 +3206,7 @@ async def ignore_has_admin_rights(m):
         return False
 
 ignore_seen_usernames={}
+ignore_known_profiles={}
 
 ignore_display_names={}
 
@@ -3220,6 +3223,13 @@ async def ignore_gate(handler,m,data):
     command=parts[0].casefold() if parts else ''
     argument=parts[1].strip() if len(parts)>1 else ''
     entries=ignore_cache.get((m.chat.id,user.id),{})
+    identity=(m.chat.id,user.id)
+    profile=((user.username or '').casefold(),user.full_name)
+    if ignore_known_profiles.get(identity)!=profile:
+        db.execute('INSERT INTO ignore_group_users VALUES (?,?,?,?) ON CONFLICT(chat,user_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name',(m.chat.id,user.id,*profile))
+        db.commit()
+        if len(ignore_known_profiles)>=100000: ignore_known_profiles.pop(next(iter(ignore_known_profiles)))
+        ignore_known_profiles[identity]=profile
     if user.username:
         seen=ignore_seen_usernames.setdefault(m.chat.id,{})
         if len(seen)>=10000 and user.username.casefold() not in seen: seen.pop(next(iter(seen)))
@@ -3248,6 +3258,9 @@ async def ignore_gate(handler,m,data):
             elif re.fullmatch(r'@[A-Za-z0-9_]{1,32}',argument):
                 name=argument[1:].casefold()
                 uid=ignore_seen_usernames.get(m.chat.id,{}).get(name)
+                if uid is None:
+                    row=db.execute('SELECT user_id FROM ignore_group_users WHERE chat=? AND username=?',(m.chat.id,name)).fetchone()
+                    if row: uid=row[0]
                 if uid is None:
                     uid=next((key for key,(label,_) in entries.items() if label.casefold()==argument.casefold()),None)
                 if uid is None:
