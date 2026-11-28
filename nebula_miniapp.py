@@ -1,4 +1,4 @@
-"""Telegram entry point and persistent storage for the NebulaVoice Mini App."""
+"""Telegram entry point and persistent storage for the Nebulla Mini App."""
 import asyncio
 import hashlib
 import html
@@ -99,7 +99,7 @@ class MiniApp:
         chat = message.chat.id
         context = f'g{abs(chat)}' if chat < 0 else 'private'
         return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text='🚀 NebulaVoice Mini App', url=self.link(context))
+            InlineKeyboardButton(text='🚀 Nebulla Mini App', url=self.link(context))
         ]])
 
     def authenticate(self, data):
