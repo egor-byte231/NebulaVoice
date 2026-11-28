@@ -6421,7 +6421,9 @@ async def owner_music_search(m:Message):
             return sum(scores)/len(scores)
 
         candidates=[]
-        for index,result in enumerate(results):
+        # Prefer music catalog metadata over generic video channel names.
+        for index in (2,0,1):
+            result=results[index]
             if isinstance(result,BaseException):
                 logging.warning('Music search provider %s: %s',index,diag_safe(result))
                 continue
@@ -6436,7 +6438,10 @@ async def owner_music_search(m:Message):
                     url='https://www.youtube.com/watch?v='+entry['id']
                 p=urlsplit(url)
                 if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','music.youtube.com','soundcloud.com','www.soundcloud.com') or p.username or p.password or p.port not in (None,443): continue
-                if not any(x[2]==url for x in candidates): candidates.append((str(title),str(artist),url))
+                candidate=(str(title),str(artist),url)
+                existing=next((i for i,x in enumerate(candidates) if x[2]==url),None)
+                if existing is None: candidates.append(candidate)
+                elif relevance(candidate)>relevance(candidates[existing]): candidates[existing]=candidate
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
         if not candidates: return await status.edit_text('Не знайдено відповідних композицій або пошукові джерела недоступні.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
@@ -6468,7 +6473,7 @@ async def owner_music_search(m:Message):
         async with music_search_gate:
             checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
         candidates=[candidate for candidate in checked if candidate is not None][:10]
-        if not candidates: return await status.edit_text('Не знайдено доступних композицій без DRM. Спробуй іншу назву.',parse_mode=None)
+        if not candidates: return await status.edit_text('Знайдено відповідні композиції, але не вдалося підтвердити доступність аудіо. Можливі обмеження джерела або тимчасова помилка.',parse_mode=None)
         import secrets
         token=secrets.token_hex(8)
         now=time.monotonic()
