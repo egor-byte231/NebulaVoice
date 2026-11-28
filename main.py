@@ -5620,6 +5620,10 @@ async def icebreaker_monitor():
                         await bot.send_message(OWNER,notice,parse_mode='HTML')
                     except Exception:
                         logging.exception('Owner question notification failed: chat=%s',chat)
+            except TelegramForbiddenError:
+                with db:
+                    db.execute('UPDATE icebreaker_settings SET enabled=0 WHERE chat=?',(chat,))
+                logging.warning('Group questions disabled: bot has no access to chat=%s',chat)
             except Exception: logging.exception('Group question failed: chat=%s',chat)
         await asyncio.sleep(30)
 
@@ -6336,7 +6340,15 @@ async def cloud_text_probe():
         return False
 
 
-@dp.message(F.text,F.chat.type.in_({'group','supergroup','private'}))
+@dp.message(Command('owner','cancel'),F.chat.type=='private',F.from_user.id==OWNER)
+async def owner_command(m:Message):
+    global diag_mode, question_pending, load_count_wait
+    diag_mode=None
+    question_pending=None
+    load_count_wait=False
+    await m.answer('Панель власника',reply_markup=owner_menu())
+
+@dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
     global load_count_wait
     if testing_enabled() and m.from_user and m.from_user.id==OWNER and m.chat.type=='private' and load_count_wait:
