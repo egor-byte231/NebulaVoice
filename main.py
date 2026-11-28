@@ -220,7 +220,7 @@ def report():
     def panel(items):
         return '<pre>'+html.escape('\n'.join(f'{label:<14} {str(value):>12}' for label,value in items))+'</pre>'
     total=[sum(r[i] for r in rows.values()) for i in range(4)]
-    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('Транскрипцій за весь час (облік результатів)',db.execute("SELECT COUNT(*) FROM (SELECT DISTINCT chat,message_id FROM runtime_results WHERE kind IN ('audio','video'))").fetchone()[0]),('Успішних обробок сьогодні',total[2]),('Спроб сьогодні',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
+    lines=['📊 <b>Статистика Nebulla</b>',f'📅 {day} (UTC)', '🟢 Транскрипція увімкнена' if enabled() else '🔴 Транскрипція вимкнена','', '<b>Загальна статистика</b>',panel([('Транскрипцій за весь час (облік результатів)',lifetime_audio_count()),('Успішних обробок сьогодні',total[2]),('Спроб сьогодні',total[0]),('Аудіо у спробах',duration(total[1])),('У черзі',f'{waiting.qsize()} / 50'),('Активні',f'{len(active_jobs)} / {azure_settings.get("audio")}')])]
     lines.extend(['']+user_stats_lines())
     for k in ORDER:
         a,b,c,d=rows.get(k,(0,0,0,0))
@@ -6530,6 +6530,10 @@ async def local_initialize(session):
         maximum=db.execute('SELECT COALESCE(MAX(number),134) FROM transcript_diagnostics').fetchone()[0]
         db.execute('INSERT OR IGNORE INTO transcript_numbers(id,chat,message_id) VALUES (?,0,0)',(max(134,maximum),))
     await overview_backfill(session)
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS lifetime_audio_baseline (id INTEGER PRIMARY KEY, initial_raw INTEGER NOT NULL, target INTEGER NOT NULL)')
+        if not db.execute('SELECT 1 FROM lifetime_audio_baseline WHERE id=1').fetchone():
+            db.execute('INSERT INTO lifetime_audio_baseline VALUES (1,?,838)',(lifetime_audio_count(),))
 
 async def local_backup_monitor(session):
     while True:
@@ -6595,7 +6599,10 @@ async def daily_now(m:Message):
 
 def lifetime_audio_count():
     row=db.execute('SELECT COUNT(*),COALESCE(MAX(id),134) FROM transcript_numbers WHERE chat!=0').fetchone()
-    return max(134+int(row[0]),int(row[1]))
+    raw=max(134+int(row[0]),int(row[1]))
+    db.execute('CREATE TABLE IF NOT EXISTS lifetime_audio_baseline (id INTEGER PRIMARY KEY, initial_raw INTEGER NOT NULL, target INTEGER NOT NULL)')
+    baseline=db.execute('SELECT initial_raw,target FROM lifetime_audio_baseline WHERE id=1').fetchone()
+    return max(0,int(baseline[1])+raw-int(baseline[0])) if baseline else raw
 
 async def lifetime_audio_total():
     return lifetime_audio_count()
