@@ -3330,23 +3330,28 @@ async def ignore_gate(handler,m,data):
                         admins=await bot.get_chat_administrators(m.chat.id)
                         uid=next((a.user.id for a in admins if (a.user.username or '').casefold()==name),None)
                     except Exception: pass
+            if uid is None and argument.startswith('@') and command=='+ігнор':
+                try:
+                    from telethon import TelegramClient
+                    from telethon.sessions import StringSession
+                    session=os.environ.get('IGNORE_TELETHON_SESSION')
+                    if session:
+                        client=TelegramClient(StringSession(session),int(os.environ['IGNORE_API_ID']),os.environ['IGNORE_API_HASH'])
+                        try:
+                            await asyncio.wait_for(client.connect(),10)
+                            resolved=await asyncio.wait_for(client.get_entity(argument),10)
+                            from telethon.tl.types import User as MTUser
+                            if isinstance(resolved,MTUser):
+                                if resolved.bot:
+                                    await m.answer('🚫 Бота неможливо додати в ігнор.')
+                                    return
+                                uid=resolved.id
+                        finally:
+                            await client.disconnect()
+                except Exception:
+                    logging.warning('Ignore: username resolution unavailable')
             if uid is None:
-                if command=='+ігнор' and re.fullmatch(r'@[A-Za-z0-9_]{1,32}',argument):
-                    name=argument[1:].casefold()
-                    if name==(user.username or '').casefold():
-                        await m.answer('Себе неможливо додати в ігнор.')
-                        return
-                    if name.endswith('bot'):
-                        await m.answer('🚫 Бота неможливо додати в ігнор.')
-                        return
-                    if db.execute('SELECT 1 FROM ignore_pending WHERE chat=? AND owner=? AND username=?',(m.chat.id,user.id,name)).fetchone():
-                        await m.answer('🚫 Ви вже ігноруєте цього користувача.')
-                        return
-                    db.execute('INSERT OR REPLACE INTO ignore_pending VALUES (?,?,?,?)',(m.chat.id,user.id,name,(user.username or '').casefold()))
-                    db.commit()
-                    await m.answer('🚫 <a href="https://t.me/'+html.escape(name,quote=True)+'">'+html.escape(argument.lstrip('@'))+'</a> додано до ігнору.',parse_mode='HTML')
-                    return
-                await m.answer('Не вдалося знайти користувача. Використай reply або Telegram ID.')
+                await m.answer('🚫 Не вдалося знайти користувача.')
                 return
             try:
                 target=(await bot.get_chat_member(m.chat.id,uid)).user
