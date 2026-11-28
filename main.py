@@ -512,8 +512,8 @@ async def request(s,url,headers,**kw):
                     message+='\nGoogle не повернув доступний JSON-опис помилки'
             raise ValueError(message)
         return await r.json(content_type=None)
-ASR_VOCABULARY = "нині, сє, ся, пішки, шо, нє, тіпа, шось, шоб, чо, кароче, походу, всерівно"
-ASR_PROMPT = "Дослівно: українська, русский, суржик, перемикання мов у реченні. Зберігати вимову, діалекти, сленг, матюки й граматичні помилки. Без перекладу, нормалізації та вигадування. Слова лише якщо почуті: " + ASR_VOCABULARY + "."
+ASR_VOCABULARY = "нині, сє, пішки, шо, нє, тіпа, шоб"
+ASR_PROMPT = "Українська, русский, суржик. Дослівно, без перекладу, виправлень і вигадок. Можливі слова: " + ASR_VOCABULARY + "."
 GROQ_ASR_PROMPT = ASR_PROMPT
 GEMINI_PROMPT = "Transcribe verbatim in the original spoken languages. Preserve Ukrainian, Russian, Surzhyk, code-switching, slang, profanity and grammatical mistakes. Do not translate, censor, normalize or invent words. Return only the transcript."
 async def ovh_transcribe(s,path):
@@ -565,6 +565,7 @@ class RejectedTranscript(ValueError):
 LEGACY_PROMPTS = (
     ASR_PROMPT,
     ASR_VOCABULARY,
+    "Дослівно: українська, русский, суржик, перемикання мов у реченні. Зберігати вимову, діалекти, сленг, матюки й граматичні помилки. Без перекладу, нормалізації та вигадування. Слова лише якщо почуті: нині, сє, ся, пішки, шо, нє, тіпа, шось, шоб, чо, кароче, походу, всерівно.",
     "Розмовна українська, русский язык, суржик, сленг, матюки. Дослівна транскрипція без перекладу.",
     "Українська мова, регіональні говори, суржик, русский язык. Природна розмовна вимова, скорочення, сленг і нецензурна лексика. Запис мовлення мовою оригіналу, без перекладу та літературного переписування.",
     "Дослівний запис розмови українською, російською або змішаною мовою. Зберігай оригінальні слова, сленг і перемикання мов без перекладу та цензури.",
@@ -626,13 +627,16 @@ def confidence(j):
     # Latin-script output containing transliterated East Slavic profanity
     # is a reason to seek a second model, not to reject genuine Czech.
     suspicious=language_check(j) or bool(re.search(r'\b(?:bláď|bljať|blyat|bljad|blatj|suka|nahuj|nachuj)\b',text,re.I) and not re.search(r'[А-Яа-яІіЇїЄєҐґ]',text))
-    # Mixed-language speech is valid, but a Russian label with Ukrainian
-    # lexical markers warrants an independent acoustic check.
-    mixed_ru=lang in ('ru','rus','russian') and bool(re.search(r'[іїєґ]|\b(?:пішки|сходах|поверху|світла|коли|було|спускалася)\b',text,re.I))
+    # Mixed Ukrainian/Russian is not itself an error. Flag only strong
+    # local repetition patterns; never rewrite or reject dialect grammar.
+    words=re.findall(r"\w+",text.casefold())
+    repeated=any(words[i]==words[i+1]==words[i+2]==words[i+3] for i in range(len(words)-3))
+    repeated_phrase=any(words[i:i+3]==words[i+3:i+6]==words[i+6:i+9] for i in range(len(words)-8))
+    incoherent=repeated or repeated_phrase
     native_conf=j.get('assemblyai_confidence')
     if isinstance(native_conf,(int,float)):
-        return (native_conf<0.85 or suspicious, None, suspicious)
-    return (bad or suspicious or mixed_ru or not scores, sum(scores)/len(scores) if scores else None, suspicious)
+        return (native_conf<0.85 or suspicious or incoherent, None, suspicious)
+    return (bad or suspicious or incoherent or not scores, sum(scores)/len(scores) if scores else None, suspicious)
 DISCLAIMER='Бот перебуває на стадії розробки. Можливі помилки, перепрошуємо.'
 import contextvars
 audio_diag=contextvars.ContextVar('audio_diag',default=None)
@@ -3751,7 +3755,8 @@ async def safe_audio_load(m,config):
 async def run_audio_load_inner(m,config,progress):
     item=m.voice or m.video_note
     routes=config['routes'] if config['mode']=='selected' else list(ORDER)
-    if (item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration)>15: routes=[k for k in routes if k!='ovh']
+    audio_seconds=(item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration)/0.65+1
+    if audio_seconds>15: routes=[k for k in routes if k!='ovh']
     if not routes: return await progress.edit_text('Немає сумісних моделей.',reply_markup=None)
     if (item.file_size or 0)>10*1024*1024: return await m.reply('Файл завеликий.')
     start=time.monotonic()
@@ -3764,7 +3769,7 @@ async def run_audio_load_inner(m,config,progress):
         src=Path(d)/'source'
         p=Path(d)/'normalized.ogg'
         await asyncio.wait_for(bot.download(item,destination=src),30)
-        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
+        proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1,apad=pad_dur=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
         try:
             code=await asyncio.wait_for(proc.wait(),30)
         except (asyncio.TimeoutError,asyncio.CancelledError):
@@ -3788,7 +3793,7 @@ async def run_audio_load_inner(m,config,progress):
                             continue
                         active_providers.add(k)
                         try:
-                            usage(k,seconds=(item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration),attempt=1)
+                            usage(k,seconds=audio_seconds,attempt=1)
                             await asyncio.wait_for(transcribe(k,p),min(80,max(0.1,deadline-time.monotonic())))
                             usage(k,success=1)
                             winner=NAMES[k]
@@ -4205,10 +4210,10 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
         original=p
         if await audio_has_speech(p) is False:
             return await deliver_transcript(m,status,'Мовлення не виявлено')
-        audio_seconds=item.duration
+        audio_seconds=item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration
         if local_media is not None or m.video_note or m.voice:
             out=Path(d)/'normalized.ogg'
-            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
+            proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-vn','-af','highpass=f=60,atempo=0.65,acompressor=threshold=0.10:ratio=3:attack=10:release=150,volume=10dB,alimiter=limit=0.95:level=0:latency=1,apad=pad_dur=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(out),stderr=asyncio.subprocess.DEVNULL)
             try:
                 code=await asyncio.wait_for(proc.wait(),30)
             finally:
@@ -4218,7 +4223,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                 if local_media is not None or m.video_note: raise ValueError('Не вдалося витягти аудіо')
             else:
                 p=out
-                audio_seconds=item.duration/0.65
+                audio_seconds=(item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration)/0.65+1
         forced=test_route('audio',m)
         if forced:
             if forced=='ovh' and (time.monotonic()<ovh_cooldown_until or audio_profile_active.get('ovh',0)): return await status.edit_text('OVH: очікування 30 секунд або активний запит')
