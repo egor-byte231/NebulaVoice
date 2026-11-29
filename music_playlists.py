@@ -8,7 +8,7 @@ from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_err
 
 COMMAND = re.compile(r'^/myplaylist(?:@\w+)?\s*$', re.IGNORECASE)
 SEARCH = re.compile(r'^найти\s+(.+)$', re.IGNORECASE | re.DOTALL)
-PAGE_SIZE = 8
+PAGE_SIZE = 5
 
 
 def button(text, action):
@@ -103,6 +103,22 @@ def install_playlists(dp, db, owner_id):
             return
         if not 1 <= len(value) <= 160:
             return await prompt(message, (action, playlist_id), 'Введи виконавця й назву пісні, до 160 символів.')
+        query_key = value.casefold()
+        existing = db.execute(
+            'SELECT 1 FROM music_playlist_tracks WHERE playlist_id = ? AND query_key = ?',
+            (playlist_id, query_key),
+        ).fetchone()
+        if existing:
+            await message.answer('Ця пісня вже є в плейлисті.')
+            return await show_playlist(message, playlist_id)
+        try:
+            outcome, _ = await search_music(message, value, db, owner_id)
+        except Exception as error:
+            await report_music_error(message, owner_id, [music_error_detail(error)])
+            await message.answer(MUSIC_UNAVAILABLE)
+            return await show_playlist(message, playlist_id)
+        if outcome != 'sent':
+            return await show_playlist(message, playlist_id)
         if add_track(playlist_id, value):
             await message.answer('Пісню додано.')
         else:
