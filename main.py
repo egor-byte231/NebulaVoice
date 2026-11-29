@@ -7089,7 +7089,24 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
     m=InlineAIMessage(event)
     try:
         if kind=='music':
-            await bot.edit_message_text(inline_message_id=event.inline_message_id,text='🎵 '+query+' — відкрий бота для пошуку.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити пошук',switch_inline_query_current_chat='найти '+query)]]))
+            from music_search import search_music
+            from aiogram.types import InputMediaAudio
+            class MusicStatus:
+                async def edit_text(self,text,**kwargs):
+                    await m.reply(text,**kwargs)
+                async def delete(self): pass
+            class MusicMessage:
+                bot=bot
+                chat=SimpleNamespace(id=event.from_user.id,type='private',username=None)
+                message_id=m.message_id
+                async def reply(self,text,**kwargs):
+                    await m.reply(text,**kwargs)
+                    return MusicStatus()
+                async def reply_audio(self,audio,**kwargs):
+                    sent=await bot.send_audio(OWNER,audio,**kwargs)
+                    await bot.edit_message_media(inline_message_id=event.inline_message_id,media=InputMediaAudio(media=sent.audio.file_id,caption=kwargs.get('caption'),parse_mode=kwargs.get('parse_mode')),reply_markup=None)
+                    return sent
+            await search_music(MusicMessage(),query,db=db,owner_id=OWNER)
             return
         overview_add(m,requests=1)
         async with text_slots.slot():
