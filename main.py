@@ -7115,6 +7115,7 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
             return
         overview_add(m,requests=1)
         async with text_slots.slot():
+            await m.reply('Запит: '+html.escape(query)+'\n\n✍️ Друкую...',parse_mode='HTML')
             await generate_text(m,query,diagnostic={'attempts':[],'platform':'Azure VPS inline'})
     except Exception:
         logging.exception('Inline request failed')
