@@ -211,9 +211,70 @@ async def send_youtube_mp3(message: Message, query: str, key):
         return sent
 
 
-def music_cache_path(key, extension):
+def music_cache_folder(bot_id):
     root = Path(os.getenv('MUSIC_CACHE_DIR') or Path.home() / '.local/state/nebulavoice/music')
-    return root.expanduser() / str(key[0]) / (key[1] + extension)
+    return root.expanduser() / str(bot_id)
+
+
+def music_cache_path(key, extension):
+    return music_cache_folder(key[0]) / (key[1] + extension)
+
+
+MUSIC_CACHE_ALERTS_GB = (1, 5, 10, 15, 20)
+BYTES_PER_GB = 1_000_000_000
+
+
+def music_cache_size(bot_id):
+    folder = music_cache_folder(bot_id)
+    try:
+        entries = os.scandir(folder)
+    except FileNotFoundError:
+        return 0
+    with entries:
+        total = 0
+        for entry in entries:
+            if not entry.name.endswith(('.mp3', '.m4a')):
+                continue
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    total += entry.stat(follow_symlinks=False).st_size
+            except FileNotFoundError:
+                continue
+        return total
+
+
+async def send_music_cache_alerts(db, bot, owner_id, size_bytes):
+    if size_bytes < MUSIC_CACHE_ALERTS_GB[0] * BYTES_PER_GB:
+        return
+    db.execute('''CREATE TABLE IF NOT EXISTS music_cache_alerts (
+        bot_id INTEGER NOT NULL, threshold_gb INTEGER NOT NULL,
+        PRIMARY KEY (bot_id, threshold_gb)
+    )''')
+    sent = {row[0] for row in db.execute(
+        'SELECT threshold_gb FROM music_cache_alerts WHERE bot_id = ?', (bot.id,),
+    )}
+    for threshold in MUSIC_CACHE_ALERTS_GB:
+        if size_bytes < threshold * BYTES_PER_GB:
+            break
+        if threshold in sent:
+            continue
+        await bot.send_message(
+            owner_id,
+            f'💾 Кеш музики на VPS досяг {threshold} ГБ.\n'
+            f'Поточний розмір — {size_bytes / BYTES_PER_GB:.2f} ГБ.',
+        )
+        with db:
+            db.execute('INSERT OR IGNORE INTO music_cache_alerts VALUES (?, ?)', (bot.id, threshold))
+
+
+async def music_cache_alert_monitor(db, bot, owner_id):
+    while True:
+        try:
+            size_bytes = await asyncio.to_thread(music_cache_size, bot.id)
+            await send_music_cache_alerts(db, bot, owner_id, size_bytes)
+        except (OSError, sqlite3.Error, TelegramAPIError, asyncio.TimeoutError) as error:
+            logging.warning('Could not check music cache alerts (%s)', type(error).__name__)
+        await asyncio.sleep(60)
 
 
 async def save_music_file(message, key, sent, source=None):
