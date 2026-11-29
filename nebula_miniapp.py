@@ -149,16 +149,23 @@ class MiniApp:
     async def group_member(self, chat, user_id):
         try:
             return await self.bot.get_chat_member(chat, user_id)
-        except (TelegramBadRequest, TelegramForbiddenError):
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
+            reason = re.sub(r'https?://\S+', '[URL]', error.message)
+            logging.warning('Mini App group membership API rejected chat=%s: %s: %s',
+                            chat, type(error).__name__, ' '.join(reason.split())[:240])
             return None
 
     async def is_group_member(self, chat, user_id):
         member = await self.group_member(chat, user_id)
-        return member is not None and (
-            member.status in ('member', 'administrator', 'creator') or (
-                member.status == 'restricted' and member.is_member
-            )
+        if member is None:
+            return False
+        allowed = member.status in ('member', 'administrator', 'creator') or (
+            member.status == 'restricted' and member.is_member
         )
+        if not allowed:
+            logging.info('Mini App group membership status denied chat=%s status=%s is_member=%s',
+                         chat, member.status, getattr(member, 'is_member', None))
+        return allowed
 
     async def is_group_owner(self, chat, user_id):
         member = await self.group_member(chat, user_id)
