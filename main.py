@@ -6684,6 +6684,8 @@ async def handle_ai_text(m,raw):
         or (reply.audio and reply.via_bot and reply.via_bot.id==bot.id)
     ))
     mentioned=bool(re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I))
+    named=bool(re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*',raw,re.I))
+    mentioned=mentioned or named
     if group:
         db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
         db.commit()
@@ -6693,6 +6695,7 @@ async def handle_ai_text(m,raw):
             db.commit()
     if not (mentioned or replied): return
     question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
+    if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
     if not question: return
     if ukrainian_word_feedback(question):
         return await m.reply('Можеш скинути приклад, де бот неправильно розпізнав українське слово?')
