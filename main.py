@@ -383,7 +383,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     rows=[[InlineKeyboardButton(text=label,callback_data='helpnav:'+key+(':'+str(admin_chat) if admin_chat is not None else ''))] for label,key in children]
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
-        rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context))])
+        rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
     if page=='quiet':
         active=silent_add_enabled(user_id)
         rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
@@ -6307,12 +6307,8 @@ async def private_stats(m:Message):
     overview_user(m)
     chat=m.chat.id
     await rich_stats_send(m,f'Тариф: {"Premium" if premium_until(chat)>time.time() else "Free"}\nТокени: {group_used(chat)} / {private_limit(chat)} (UTC)\n/premium — придбати Premium.')
-@dp.message(Command('limit'))
-async def show_limit(m:Message):
-    overview_user(m)
-    if m.chat.type not in ('private','group','supergroup'): return
-    chat=m.chat.id
-    limit=private_limit(chat) if m.chat.type=='private' else group_limit(chat)
+def limit_text(chat):
+    limit=private_limit(chat) if chat > 0 else group_limit(chat)
     reserved=db.execute('SELECT COALESCE(SUM(budget),0) FROM cloud_pending WHERE chat=? AND day=?',(chat,text_day())).fetchone()[0]
     used=max(0,group_used(chat)-reserved)
     left=max(0,limit-used-reserved)
@@ -6322,7 +6318,30 @@ async def show_limit(m:Message):
     reset=(now+datetime.timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
     minutes=int((reset-now).total_seconds()/60)
     tariff='Premium' if premium_until(chat)>time.time() else 'Free'
-    await rich_stats_send(m,f'📊 Ліміт ШІ — {tariff}\n\nВикористано: {used:,} / {limit:,}\nЗарезервовано: {reserved:,}\nЗалишилося: {left:,} токенів\n'+ '█'*filled+'░'*(10-filled)+f' {pct:.1f}%\n\nСкидання через {minutes//60} г {minutes%60} хв (00:00 UTC)\nОблік сумарний для всіх API.'.replace(',', ' '),parse_mode=None)
+    return f'📊 Ліміт ШІ — {tariff}\n\nВикористано: {used:,} / {limit:,}\nЗарезервовано: {reserved:,}\nЗалишилося: {left:,} токенів\n'+ '█'*filled+'░'*(10-filled)+f' {pct:.1f}%\n\nСкидання через {minutes//60} г {minutes%60} хв (00:00 UTC)\nОблік сумарний для всіх API.'.replace(',', ' ')
+
+async def send_miniapp_group_limit(chat, user):
+    name = html.escape(user.get('full_name') or ' '.join(
+        str(user[key]) for key in ('first_name', 'last_name') if user.get(key)
+    ) or 'Користувач')
+    username = user.get('username')
+    profile = f'https://t.me/{username}' if isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]+', username) else f'tg://user?id={user["id"]}'
+    label = '@' + username if profile.startswith('https://') else name
+    mention = f'<a href="{profile}">{label}</a>'
+    body = limit_text(chat)
+    await rich_stats_send(chat, mention + '\n\n' + body, parse_mode='HTML',
+                          custom_html=f'<p>{mention}</p>' + rich_stats_html(body))
+
+
+miniapp.send_group_limit = send_miniapp_group_limit
+
+
+@dp.message(Command('limit'))
+async def show_limit(m:Message):
+    overview_user(m)
+    if m.chat.type not in ('private','group','supergroup'): return
+    await rich_stats_send(m, limit_text(m.chat.id), parse_mode=None)
+
 
 db.execute('CREATE TABLE IF NOT EXISTS classifier_daily (day TEXT PRIMARY KEY, attempts INTEGER, ok INTEGER, needed INTEGER, tokens INTEGER, ms INTEGER, bypass INTEGER)')
 db.commit()
