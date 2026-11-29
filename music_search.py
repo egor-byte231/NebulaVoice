@@ -9,7 +9,6 @@ import shutil
 import signal
 import sqlite3
 import tempfile
-import time
 from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,7 +144,7 @@ class YouTubeSignInRequired(RuntimeError):
     pass
 
 
-async def send_youtube_mp3(message: Message, query: str):
+async def send_youtube_mp3(message: Message, query: str, key):
     try:
         from ytmusicapi import YTMusic
         songs = await asyncio.to_thread(lambda: YTMusic().search(query, filter='songs', limit=5))
@@ -204,10 +203,42 @@ async def send_youtube_mp3(message: Message, query: str):
                 title = json.loads(output.splitlines()[-1]) or query
             except (ValueError, UnicodeError):
                 pass
-        return await message.reply_audio(
+        sent = await message.reply_audio(
             FSInputFile(path, filename='track.mp3'), title=title[:64],
             caption=BOT_CREDIT, parse_mode='HTML',
         )
+        await save_music_file(message, key, sent, source=path)
+        return sent
+
+
+def music_cache_path(key, extension):
+    root = Path(os.getenv('MUSIC_CACHE_DIR') or Path.home() / '.local/state/nebulavoice/music')
+    return root.expanduser() / str(key[0]) / (key[1] + extension)
+
+
+async def save_music_file(message, key, sent, source=None):
+    if key is None or sent.audio is None:
+        return
+    extension = '.m4a' if sent.audio.mime_type in ('audio/mp4', 'audio/x-m4a') else '.mp3'
+    if source is not None:
+        extension = '.mp3'
+    path = music_cache_path(key, extension)
+    if any(music_cache_path(key, ext).is_file() for ext in ('.mp3', '.m4a')):
+        return
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.incoming-') as temp:
+            if source is None:
+                await message.bot.download(sent.audio, destination=temp, seek=False)
+            else:
+                with source.open('rb') as audio:
+                    shutil.copyfileobj(audio, temp)
+            temp.flush()
+            if temp.tell():
+                # Keep the temporary file on the same filesystem for atomic publication.
+                os.link(temp.name, path)
+    except (OSError, TelegramAPIError, aiohttp.ClientError, asyncio.TimeoutError) as error:
+        logging.warning('Could not save local music file (%s)', type(error).__name__)
 
 
 def read_music_cache(db, key):
@@ -219,8 +250,7 @@ def read_music_cache(db, key):
         )''')
         return db.execute(
             'SELECT file_id, caption, provider FROM music_file_cache '
-            'WHERE bot_id = ? AND query_key = ? AND expires_at > ?',
-            (*key, int(time.time())),
+            'WHERE bot_id = ? AND query_key = ?', key,
         ).fetchone()
     except sqlite3.Error:
         logging.exception('Could not read music file cache')
@@ -230,13 +260,11 @@ def read_music_cache(db, key):
 def write_music_cache(db, key, sent, caption, provider):
     if db is None or sent.audio is None:
         return
-    now = int(time.time())
     try:
         with db:
-            db.execute('DELETE FROM music_file_cache WHERE expires_at <= ?', (now,))
             db.execute(
                 'INSERT OR REPLACE INTO music_file_cache VALUES (?, ?, ?, ?, ?, ?)',
-                (*key, sent.audio.file_id, caption, provider, now + 86400),
+                (*key, sent.audio.file_id, caption, provider, 0),
             )
     except sqlite3.Error:
         logging.exception('Could not save music file cache')
@@ -258,13 +286,22 @@ async def search_music(message: Message, query: str, db=None):
         if cached:
             file_id, caption, provider = cached
             try:
-                await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
+                sent = await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
+                await save_music_file(message, key, sent)
                 return 'sent', provider
             except TelegramBadRequest as error:
                 if not any(marker in str(error).lower() for marker in (
                     'wrong file identifier', 'invalid file_id', 'file reference', 'file not found',
                 )):
                     raise
+                for extension in ('.mp3', '.m4a'):
+                    path = music_cache_path(key, extension)
+                    if path.is_file():
+                        sent = await message.reply_audio(
+                            FSInputFile(path, filename='track' + extension), caption=caption, parse_mode='HTML',
+                        )
+                        write_music_cache(db, key, sent, caption, provider)
+                        return 'sent', provider
         return await download_music(message, query, db, key)
 
 
@@ -308,12 +345,13 @@ async def download_music(message: Message, query: str, db, key):
                         parse_mode='HTML',
                     )
                     write_music_cache(db, key, sent, caption, provider)
+                    await save_music_file(message, key, sent)
                     return 'sent', provider
                 except TelegramBadRequest:
                     upload_failed = True
 
             try:
-                sent = await send_youtube_mp3(message, query)
+                sent = await send_youtube_mp3(message, query, key)
                 if sent:
                     write_music_cache(db, key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
