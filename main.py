@@ -2968,11 +2968,14 @@ async def deletion_watch_monitor():
     finally:
         await client.disconnect()
 
+UNRECOGNIZABLE_AUDIO='⚠️ Через шум або нечітке мовлення не вдалося розпізнати текст.'
+
+
 async def deliver_transcript(m,status,result):
     if not enabled(): return await mark_disabled(status)
     result=correct_transcript_spelling(result)
     if m.from_user and not m.from_user.is_bot and not m.sender_chat and history_allowed(m):
-        if result.strip() and result.strip()!='Мовлення не виявлено':
+        if result.strip() and result.strip() not in ('Мовлення не виявлено',UNRECOGNIZABLE_AUDIO):
             history_enqueue(m,('[Голосове] ' if m.voice else '[Кружечок] ')+result,'audio')
         else:
             history_count(m.chat.id,'skipped_no_speech')
@@ -4268,7 +4271,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
             p=local_media
         original=p
         if await audio_has_speech(p) is False:
-            return await deliver_transcript(m,status,'Мовлення не виявлено')
+            return await deliver_transcript(m,status,UNRECOGNIZABLE_AUDIO)
         audio_seconds=item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration
         if local_media is not None or m.video_note or m.voice:
             out=Path(d)/'normalized.ogg'
@@ -4319,12 +4322,12 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
         partial_text=''
         warning='⚠️ Мовлення може бути нечітким або в аудіо є шум, тому ШІ може помилятися:'
         async def finish_unclear(message):
-            diag=audio_diag.get()
-            if diag: diag['outcome']=message; diag_save(diag)
             if message==warning and partial_text:
                 message=warning+'\n\n'+partial_text
             elif message==warning:
-                message='⚠️ Не вдалося отримати текст транскрипції. Спробуй надіслати аудіо повторно.'
+                message=UNRECOGNIZABLE_AUDIO
+            diag=audio_diag.get()
+            if diag: diag['outcome']=message; diag_save(diag)
             return await deliver_transcript(m,status,message)
         while time.time()<deadline and enabled():
             for k in ORDER:
@@ -4349,7 +4352,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                         partial=getattr(e,'partial_text','')
                         if partial: partial_text=partial
                     if empty_count>=2 and not candidate and not uncertain_count:
-                        return await finish_unclear('Мовлення не виявлено')
+                        return await finish_unclear(UNRECOGNIZABLE_AUDIO)
                     if empty_count+uncertain_count>=2 and candidate:
                         if candidate:
                             selected.append(NAMES[candidate[2]])
@@ -4398,7 +4401,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                 selected.append(NAMES[candidate[2]])
                 return await deliver_transcript(m,status,warning+'\n\n'+candidate[0])
             if rejected:
-                return await finish_unclear('Мовлення не виявлено' if empty_count and not uncertain_count else warning)
+                return await finish_unclear(UNRECOGNIZABLE_AUDIO if empty_count and not uncertain_count else warning)
             if not active_providers and all(blocked('quota:'+k)>time.time() for k in ORDER):
                 await status.edit_text('⏳ Усі моделі тимчасово досягли ліміту. Очікуємо відновлення...')
                 notified=True
