@@ -6876,6 +6876,8 @@ async def main():
     from scheduled_d1_backup import monitor as scheduled_backup_monitor
     tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
     tasks.append(asyncio.create_task(quota_reset_monitor()))
+    from music_search import music_cache_alert_monitor
+    tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
     tasks.append(asyncio.create_task(daily_report_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
