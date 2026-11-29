@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ AUDIUS = 'https://api.audius.co/v1'
 JAMENDO = 'https://api.jamendo.com/v3.0/tracks/'
 OPENVERSE = 'https://api.openverse.org/v1/audio/'
 SEARCH_SLOTS = asyncio.Semaphore(4)
+BOT_CREDIT = '<a href="https://t.me/Nebulavcbot">via by @Nebulavcbot</a>'
 LICENSES = {
     'cc0': 'https://creativecommons.org/publicdomain/zero/1.0/',
     'pdm': 'https://creativecommons.org/publicdomain/mark/1.0/',
@@ -197,7 +199,10 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
                 title = json.loads(output.splitlines()[-1]) or query
             except (ValueError, UnicodeError):
                 pass
-        await message.reply_audio(FSInputFile(path, filename='track.mp3'), title=title[:64])
+        await message.reply_audio(
+            FSInputFile(path, filename='track.mp3'), title=title[:64],
+            caption=BOT_CREDIT, parse_mode='HTML',
+        )
         return True
 
 
@@ -234,8 +239,8 @@ async def search_music(message: Message, query: str):
             try:
                 return await message.reply_audio(
                     track.audio, title=track.title[:64], performer=track.artist[:64],
-                    caption=f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}',
-                    parse_mode=None,
+                    caption=html.escape(f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}') + '\n' + BOT_CREDIT,
+                    parse_mode='HTML',
                 )
             except TelegramBadRequest:
                 upload_failed = True
