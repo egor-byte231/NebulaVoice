@@ -462,7 +462,14 @@ async def joined(event:ChatMemberUpdated):
     if event.chat.type in ('group','supergroup'):
         publication_membership(event.chat.id,publication_present(event.new_chat_member))
     if event.chat.type in ('group','supergroup') and event.old_chat_member.status in ('left','kicked') and event.new_chat_member.status in ('member','administrator'):
+        icebreaker_schema()
+        with db:
+            db.execute(
+                'INSERT OR IGNORE INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL)',
+                (event.chat.id,time.time()),
+            )
         if silent_add_enabled(event.from_user.id): return
+        roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
         await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
@@ -5610,7 +5617,7 @@ async def icebreaker_control(m:Message):
     if not await group_admin(m): return
     icebreaker_schema()
     on=int(m.text.split()[0].split('@')[0]=='/questions_on')
-    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(m.chat.id,on,time.time()+question_delay()))
+    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(m.chat.id,on,time.time()))
     db.commit()
     await m.reply('💬 Питання для активності увімкнено.' if on else '💬 Питання для активності вимкнено.')
 
