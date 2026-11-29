@@ -261,7 +261,18 @@ async def send_youtube_mp3(message: Message, query: str, key, status, reply_mark
             lines = errors.decode(errors='replace').splitlines()
             detail = next((line for line in reversed(lines) if line.startswith('ERROR:')), '')
             detail = re.sub(r'https?://\S+', '[URL]', detail)[:400]
-            raise RuntimeError(f'yt-dlp exited with status {process.returncode}: {detail}')
+            code = process.returncode
+            if code < 0:
+                try:
+                    signal_name = signal.Signals(-code).name
+                except ValueError:
+                    signal_name = str(-code)
+                reason = f'процес yt-dlp завершено сигналом {signal_name} (код {code})'
+                if not detail:
+                    detail = 'Процес не залишив повідомлення ERROR. Джерело сигналу невідоме.'
+            else:
+                reason = f'yt-dlp завершився з кодом {code}'
+            raise RuntimeError(f'{reason}: {detail}' if detail else reason)
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
             return False
         thumbnail = await save_youtube_cover(song, key)
