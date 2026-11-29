@@ -33,6 +33,8 @@ class MiniApp:
         self.username = None
         self.runner = None
         self.audience_open = None
+        self.send_group_limit = None
+        self.limit_posts = {}
 
     async def start(self):
         if not self.url:
@@ -89,17 +91,18 @@ class MiniApp:
     def sign(self, context):
         return hmac.new(self.secret, context.encode(), hashlib.sha256).hexdigest()[:24]
 
-    def link(self, context):
+    def link(self, context, user_id=None):
+        if context.startswith('g') and user_id:
+            context += f'_u{user_id}_t{int(time.time())}'
         return f'https://t.me/{self.username}/{self.name}?startapp={context}_{self.sign(context)}'
 
     def keyboard(self, message):
         if not self.username:
             return None
-        # A signed group ID plus Telegram's signed launch context is required on the server.
         chat = message.chat.id
         context = f'g{abs(chat)}' if chat < 0 else 'private'
         return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text='🚀 Nebulla Mini App', url=self.link(context))
+            InlineKeyboardButton(text='🚀 Nebulla Mini App', url=self.link(context, message.from_user.id if message.from_user and not message.sender_chat else None))
         ]])
 
     def authenticate(self, data):
@@ -120,19 +123,23 @@ class MiniApp:
             raise web.HTTPUnauthorized()
         return user, fields
 
-    async def scope(self, user_id, fields, launch_param=None):
+    def launch_context(self, fields, launch_param=None):
         start_param = fields.get('start_param', '')
         fallback = not start_param and isinstance(launch_param, str) and bool(
-            re.fullmatch(r'g[1-9][0-9]{0,15}_[a-f0-9]{24}', launch_param)
+            re.fullmatch(r'g[1-9][0-9]{0,15}(?:_u[1-9][0-9]{0,15}_t[0-9]{1,11})?_[a-f0-9]{24}', launch_param)
         )
         context, _, signature = (launch_param if fallback else start_param).rpartition('_')
+        return context, signature, fallback
+
+    async def scope(self, user_id, fields, launch_param=None):
+        context, signature, fallback = self.launch_context(fields, launch_param)
         if not hmac.compare_digest(self.sign(context), signature):
             logging.info('Mini App group context unavailable: %s', 'invalid signature' if context else 'missing launch parameter')
             return user_id, False, None
         chat_type = fields.get('chat_type')
         if context == 'private':
             return user_id, chat_type in ('private', 'sender', 'bot'), None
-        group = re.fullmatch(r'g([1-9][0-9]{0,15})', context)
+        group = re.fullmatch(r'g([1-9][0-9]{0,15})(?:_u[1-9][0-9]{0,15}_t[0-9]{1,11})?', context)
         if group:
             chat = -int(group[1])
             if await self.is_group_member(chat, user_id):
@@ -371,6 +378,34 @@ class MiniApp:
         return web.json_response({'claims': entries, 'nextOffset': offset + 50 if len(rows) > 50 else None},
                                  headers={'Cache-Control': 'no-store'})
 
+    async def post_group_limit(self, user, fields, launch_param):
+        context, signature, _ = self.launch_context(fields, launch_param)
+        group = re.fullmatch(r'g([1-9][0-9]{0,15})(?:_u([1-9][0-9]{0,15})_t([0-9]{1,11}))?', context)
+        if not group or not hmac.compare_digest(self.sign(context), signature):
+            raise web.HTTPForbidden()
+        chat = -int(group[1])
+        uid = user['id']
+        now = time.time()
+        # A fresh link issued in response to this group member's Telegram update also proves the destination.
+        bound = group[2] is not None and int(group[2]) == uid and -30 <= now - int(group[3]) <= 3600
+        if not bound and not await self.is_group_member(chat, uid):
+            raise web.HTTPForbidden()
+        if self.send_group_limit is None:
+            raise web.HTTPServiceUnavailable()
+        clock = time.monotonic()
+        self.limit_posts = {key: value for key, value in self.limit_posts.items() if value > clock}
+        key = (chat, uid)
+        if key in self.limit_posts:
+            raise web.HTTPTooManyRequests()
+        self.limit_posts[key] = clock + 15
+        try:
+            await self.send_group_limit(chat, user)
+        except (TelegramAPIError, asyncio.TimeoutError):
+            self.limit_posts.pop(key, None)
+            logging.warning('Mini App could not post /limit to group chat=%s', chat)
+            raise web.HTTPBadGateway() from None
+        return web.json_response({'sent': True})
+
     async def api(self, request):
         try:
             payload = await request.json()
@@ -378,6 +413,8 @@ class MiniApp:
         except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
             raise web.HTTPUnauthorized() from None
         uid = user['id']
+        if payload.get('postGroupLimit') is True:
+            return await self.post_group_limit(user, fields, payload.get('launchParam'))
         if self.audience_open is not None and not user.get('is_bot'):
             self.audience_open(uid)
         if 'adminProfileId' in payload:
