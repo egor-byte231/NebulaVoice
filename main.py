@@ -6399,6 +6399,7 @@ music_search_gate=asyncio.Semaphore(2)
 
 @dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
 async def owner_music_search(m:Message):
+    from urllib.parse import urlsplit
     if not m.from_user or m.from_user.id!=OWNER: return
     query=(m.text or '').strip().split(maxsplit=1)
     if len(query)<2: return await m.reply('Напиши: найти назва пісні')
