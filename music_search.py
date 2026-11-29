@@ -305,46 +305,46 @@ async def save_music_file(message, key, sent, source=None):
         logging.warning('Could not save local music file (%s)', type(error).__name__)
 
 
-def read_music_cache(db, key):
+def read_music_metadata(db, key):
     try:
-        db.execute('''CREATE TABLE IF NOT EXISTS music_file_cache (
-            bot_id INTEGER NOT NULL, query_key TEXT NOT NULL, file_id TEXT NOT NULL,
-            caption TEXT NOT NULL, provider TEXT NOT NULL, expires_at INTEGER NOT NULL,
-            PRIMARY KEY (bot_id, query_key)
-        )''')
-        return db.execute(
-            'SELECT file_id, caption, provider FROM music_file_cache '
-            'WHERE bot_id = ? AND query_key = ?', key,
-        ).fetchone()
-    except sqlite3.Error:
-        logging.exception('Could not read music file cache')
-        return None
+        metadata = json.loads(music_cache_path(key, '.json').read_text(encoding='utf-8'))
+        if isinstance(metadata, dict):
+            return metadata
+        if isinstance(metadata, list) and len(metadata) == 3:
+            _, caption, provider = metadata
+            return {'caption': caption, 'provider': provider}
+    except (OSError, ValueError):
+        pass
+    if db is not None:
+        try:
+            row = db.execute(
+                'SELECT caption, provider FROM music_file_cache WHERE bot_id = ? AND query_key = ?', key,
+            ).fetchone()
+            if row:
+                return {'caption': row[0], 'provider': row[1]}
+        except sqlite3.Error:
+            pass
+    return None
 
 
-def write_music_cache(db, key, sent, caption, provider):
-    if db is None or sent.audio is None:
+def write_music_metadata(key, sent, caption, provider):
+    if sent.audio is None or not any(
+        music_cache_path(key, extension).is_file() for extension in ('.mp3', '.m4a')
+    ):
         return
+    folder = music_cache_folder(key[0])
     try:
-        folder = music_cache_folder(key[0])
-        if folder.is_dir():
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as temp:
-                metadata_temp = Path(temp.name)
-                try:
-                    json.dump([sent.audio.file_id, caption, provider], temp, ensure_ascii=False)
-                    temp.flush()
-                    metadata_temp.replace(music_cache_path(key, '.json'))
-                finally:
-                    metadata_temp.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as temp:
+            metadata_temp = Path(temp.name)
+            try:
+                json.dump({'caption': caption, 'provider': provider, 'title': sent.audio.title,
+                           'performer': sent.audio.performer}, temp, ensure_ascii=False)
+                temp.flush()
+                metadata_temp.replace(music_cache_path(key, '.json'))
+            finally:
+                metadata_temp.unlink(missing_ok=True)
     except OSError as error:
         logging.warning('Could not persist music cache metadata (%s)', type(error).__name__)
-    try:
-        with db:
-            db.execute(
-                'INSERT OR REPLACE INTO music_file_cache VALUES (?, ?, ?, ?, ?, ?)',
-                (*key, sent.audio.file_id, caption, provider, 0),
-            )
-    except sqlite3.Error:
-        logging.exception('Could not save music file cache')
 
 
 MUSIC_UNAVAILABLE = 'Функція тимчасово недоступна.'
@@ -401,44 +401,29 @@ async def search_music(message: Message, query: str, db=None, owner_id=None):
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
-    if db is None:
-        return await download_music(message, query, None, None, owner_id)
-
     normalized_query = ' '.join(query.casefold().split())
     key = (message.bot.id, hashlib.sha256(normalized_query.encode()).hexdigest())
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
-        cached = read_music_cache(db, key)
-        if cached is None:
-            try:
-                cached = json.loads(music_cache_path(key, '.json').read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                pass
-        if cached:
-            file_id, caption, provider = cached
-            try:
-                await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
-                logging.info('Music cache hit (Telegram file_id)')
-                return 'sent', provider
-            except TelegramBadRequest as error:
-                if not any(marker in str(error).lower() for marker in (
-                    'wrong file identifier', 'invalid file_id', 'file reference', 'file not found',
-                )):
-                    raise
-                for extension in ('.mp3', '.m4a'):
-                    path = music_cache_path(key, extension)
-                    if path.is_file():
-                        sent = await message.reply_audio(
-                            FSInputFile(path, filename='track' + extension), caption=caption, parse_mode='HTML',
-                        )
-                        write_music_cache(db, key, sent, caption, provider)
-                        logging.info('Music cache hit (local audio)')
-                        return 'sent', provider
+        for extension in ('.mp3', '.m4a'):
+            path = music_cache_path(key, extension)
+            if not path.is_file():
+                continue
+            metadata = read_music_metadata(db, key)
+            if metadata is None:
+                continue
+            await message.reply_audio(
+                FSInputFile(path, filename='track' + extension),
+                title=metadata.get('title') or query[:64], performer=metadata.get('performer'),
+                caption=metadata['caption'], parse_mode='HTML',
+            )
+            logging.info('Music cache hit (local audio)')
+            return 'sent', metadata['provider']
         logging.info('Music cache miss; starting provider search')
-        return await download_music(message, query, db, key, owner_id)
+        return await download_music(message, query, key, owner_id)
 
 
-async def download_music(message: Message, query: str, db, key, owner_id):
+async def download_music(message: Message, query: str, key, owner_id):
     if SEARCH_SLOTS.locked():
         await message.reply(MUSIC_UNAVAILABLE)
         return 'busy', ''
@@ -478,7 +463,7 @@ async def download_music(message: Message, query: str, db, key, owner_id):
                         parse_mode='HTML',
                     )
                     await save_music_file(message, key, sent)
-                    write_music_cache(db, key, sent, caption, provider)
+                    write_music_metadata(key, sent, caption, provider)
                     return 'sent', provider
                 except TelegramBadRequest as error:
                     upload_failed = True
@@ -487,7 +472,7 @@ async def download_music(message: Message, query: str, db, key, owner_id):
             try:
                 sent = await send_youtube_mp3(message, query, key)
                 if sent:
-                    write_music_cache(db, key, sent, BOT_CREDIT, 'YouTube Music')
+                    write_music_metadata(key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
             except TelegramBadRequest as error:
                 upload_failed = True
