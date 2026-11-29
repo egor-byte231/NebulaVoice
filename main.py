@@ -6425,6 +6425,11 @@ async def owner_command(m:Message):
     load_count_wait=False
     await m.answer('Панель власника',reply_markup=owner_menu())
 
+from music_playlists import add_to_playlist_keyboard, install_playlists
+
+install_playlists(dp, db, OWNER)
+
+
 @dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
 async def music_search_command(m:Message):
     if not m.from_user or m.from_user.is_bot: return
@@ -6434,7 +6439,8 @@ async def music_search_command(m:Message):
     started = time.monotonic()
     outcome, provider = 'error', ''
     try:
-        outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db, OWNER)
+        keyboard = add_to_playlist_keyboard() if m.from_user.id == OWNER else None
+        outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db, OWNER, keyboard)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
         await report_music_error(m, OWNER, [music_error_detail(error)])
