@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -6,7 +7,10 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import tempfile
+import time
+from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +23,7 @@ AUDIUS = 'https://api.audius.co/v1'
 JAMENDO = 'https://api.jamendo.com/v3.0/tracks/'
 OPENVERSE = 'https://api.openverse.org/v1/audio/'
 SEARCH_SLOTS = asyncio.Semaphore(4)
+QUERY_LOCKS = WeakValueDictionary()
 BOT_CREDIT = '<a href="https://t.me/Nebulavcbot">via by @Nebulavcbot</a>'
 LICENSES = {
     'cc0': 'https://creativecommons.org/publicdomain/zero/1.0/',
@@ -140,7 +145,7 @@ class YouTubeSignInRequired(RuntimeError):
     pass
 
 
-async def send_youtube_mp3(message: Message, query: str) -> bool:
+async def send_youtube_mp3(message: Message, query: str):
     try:
         from ytmusicapi import YTMusic
         songs = await asyncio.to_thread(lambda: YTMusic().search(query, filter='songs', limit=5))
@@ -199,18 +204,71 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
                 title = json.loads(output.splitlines()[-1]) or query
             except (ValueError, UnicodeError):
                 pass
-        await message.reply_audio(
+        return await message.reply_audio(
             FSInputFile(path, filename='track.mp3'), title=title[:64],
             caption=BOT_CREDIT, parse_mode='HTML',
         )
-        return True
 
 
-async def search_music(message: Message, query: str):
+def read_music_cache(db, key):
+    try:
+        db.execute('''CREATE TABLE IF NOT EXISTS music_file_cache (
+            bot_id INTEGER NOT NULL, query_key TEXT NOT NULL, file_id TEXT NOT NULL,
+            caption TEXT NOT NULL, provider TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            PRIMARY KEY (bot_id, query_key)
+        )''')
+        return db.execute(
+            'SELECT file_id, caption, provider FROM music_file_cache '
+            'WHERE bot_id = ? AND query_key = ? AND expires_at > ?',
+            (*key, int(time.time())),
+        ).fetchone()
+    except sqlite3.Error:
+        logging.exception('Could not read music file cache')
+        return None
+
+
+def write_music_cache(db, key, sent, caption, provider):
+    if db is None or sent.audio is None:
+        return
+    now = int(time.time())
+    try:
+        with db:
+            db.execute('DELETE FROM music_file_cache WHERE expires_at <= ?', (now,))
+            db.execute(
+                'INSERT OR REPLACE INTO music_file_cache VALUES (?, ?, ?, ?, ?, ?)',
+                (*key, sent.audio.file_id, caption, provider, now + 86400),
+            )
+    except sqlite3.Error:
+        logging.exception('Could not save music file cache')
+
+
+async def search_music(message: Message, query: str, db=None):
     query = query.strip()
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
+    if db is None:
+        return await download_music(message, query, None, None)
+
+    normalized_query = ' '.join(query.casefold().split())
+    key = (message.bot.id, hashlib.sha256(normalized_query.encode()).hexdigest())
+    lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
+    async with lock:
+        cached = read_music_cache(db, key)
+        if cached:
+            file_id, caption, provider = cached
+            try:
+                await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
+                return 'sent', provider
+            except TelegramBadRequest as error:
+                if not any(marker in str(error).lower() for marker in (
+                    'wrong file identifier', 'invalid file_id', 'file reference', 'file not found',
+                )):
+                    raise
+        return await download_music(message, query, db, key)
+
+
+async def download_music(message: Message, query: str, db, key):
     if SEARCH_SLOTS.locked():
         await message.reply('Зараз багато пошуків. Спробуй за кілька секунд.')
         return 'busy', ''
@@ -241,17 +299,23 @@ async def search_music(message: Message, query: str):
                 if not (track.audio and track.license and track.artist):
                     continue
                 try:
-                    await message.reply_audio(
+                    caption = html.escape(
+                        f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}'
+                    ) + '\n' + BOT_CREDIT
+                    sent = await message.reply_audio(
                         track.audio, title=track.title[:64], performer=track.artist[:64],
-                        caption=html.escape(f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}') + '\n' + BOT_CREDIT,
+                        caption=caption,
                         parse_mode='HTML',
                     )
+                    write_music_cache(db, key, sent, caption, provider)
                     return 'sent', provider
                 except TelegramBadRequest:
                     upload_failed = True
 
             try:
-                if await send_youtube_mp3(message, query):
+                sent = await send_youtube_mp3(message, query)
+                if sent:
+                    write_music_cache(db, key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
             except TelegramBadRequest:
                 upload_failed = True
