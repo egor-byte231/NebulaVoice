@@ -465,11 +465,12 @@ async def joined(event:ChatMemberUpdated):
         icebreaker_schema()
         with db:
             db.execute(
-                'INSERT OR IGNORE INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL)',
-                (event.chat.id,time.time()),
+                'INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL) '
+                'ON CONFLICT(chat) DO UPDATE SET enabled=1,next_at=excluded.next_at',
+                (event.chat.id,time.time()+random.randint(300,600)),
             )
-        if silent_add_enabled(event.from_user.id): return
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
+        if silent_add_enabled(event.from_user.id): return
         await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
@@ -5647,11 +5648,31 @@ async def icebreaker_monitor():
     db.execute('CREATE TABLE IF NOT EXISTS icebreaker_migrations (name TEXT PRIMARY KEY)')
     with db:
         db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',('immediate_question_v1',))
+        rollout = db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',
+                             ('enable_questions_for_existing_groups_v1',))
+        if rollout.rowcount:
+            for (chat,) in db.execute('''
+                SELECT candidates.chat FROM (
+                    SELECT chat FROM publication_membership WHERE present=1
+                    UNION SELECT chat FROM icebreaker_settings
+                    UNION SELECT chat FROM text_groups
+                    UNION SELECT chat FROM group_roster
+                ) AS candidates
+                WHERE candidates.chat < 0 AND NOT EXISTS (
+                    SELECT 1 FROM publication_membership p
+                    WHERE p.chat=candidates.chat AND p.present=0
+                )
+            ''').fetchall():
+                db.execute('''
+                    INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL)
+                    ON CONFLICT(chat) DO UPDATE SET enabled=1,
+                    next_at=CASE WHEN icebreaker_settings.enabled=0 THEN excluded.next_at ELSE icebreaker_settings.next_at END
+                ''', (chat, time.time()+random.randint(300,600)))
     while True:
         now=time.time()
         for chat,last_question in db.execute('SELECT chat,last_question FROM icebreaker_settings WHERE enabled=1 AND next_at<=?',(now,)).fetchall():
-            if not enabled() or not group_enabled(chat):
-                logging.info('Group question skipped: chat=%s bot or AI disabled',chat)
+            if not enabled():
+                logging.info('Group question skipped: chat=%s bot disabled',chat)
                 continue
             if group_limit(chat)-group_used(chat)<2000:
                 logging.info('Group question waiting: chat=%s insufficient daily tokens',chat)
