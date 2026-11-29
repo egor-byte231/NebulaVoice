@@ -4444,6 +4444,8 @@ async def audio_queue_restore():
     for row in rows:
         m=Message.model_validate_json(row['source'],context={'bot':bot})
         status=Message.model_validate_json(row['status'],context={'bot':bot})
+        try: await audio_status(status,'⏳ У черзі після перезапуску...')
+        except Exception: logging.warning('Could not update restored audio status')
         await waiting.put((m,status))
     logging.info('Audio queue restored: %s jobs',len(rows))
 
@@ -6548,6 +6550,38 @@ install_karaoke(dp, OWNER)
 @dp.message(F.text.regexp(SEARCH),F.chat.type.in_({'group','supergroup','private'}))
 async def music_search_command(m:Message):
     if not m.from_user or m.from_user.is_bot: return
+    with db:
+        db.execute('INSERT OR IGNORE INTO music_queue_jobs VALUES (?,?,?,?)',(m.chat.id,m.message_id,m.model_dump_json(exclude_none=True),time.time()))
+    music_queue_wakeup.set()
+
+music_queue_wakeup=asyncio.Event()
+music_queue_active=set()
+
+async def music_queue_worker():
+    while True:
+        music_queue_wakeup.clear()
+        rows=db.execute('SELECT chat,message_id,source FROM music_queue_jobs ORDER BY queued').fetchall()
+        row=next((r for r in rows if (r[0],r[1]) not in music_queue_active),None)
+        if row is None:
+            try: await asyncio.wait_for(music_queue_wakeup.wait(),2)
+            except asyncio.TimeoutError: pass
+            continue
+        chat,mid,source=row
+        key=(chat,mid)
+        music_queue_active.add(key)
+        try:
+            m=Message.model_validate_json(source,context={'bot':bot})
+            await process_music_job(m)
+            with db: db.execute('DELETE FROM music_queue_jobs WHERE chat=? AND message_id=?',key)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception('Music queue job failed; retained for retry')
+            await asyncio.sleep(5)
+        finally:
+            music_queue_active.discard(key)
+
+async def process_music_job(m:Message):
     from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
 
     requested_at = int(time.time())
@@ -6560,11 +6594,16 @@ async def music_search_command(m:Message):
         logging.warning('Music command failed (%s)', type(error).__name__)
         await report_music_error(m, OWNER, [music_error_detail(error)])
         await m.reply(MUSIC_UNAVAILABLE)
+    except asyncio.CancelledError:
+        outcome='interrupted'
+        raise
     finally:
         try:
+            if outcome=='interrupted': return_music_stats=False
+            else: return_music_stats=True
             ensure_music_stats()
             with db:
-                db.execute(
+                if return_music_stats: db.execute(
                     'INSERT OR IGNORE INTO music_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                     (m.chat.id, m.message_id, m.from_user.id,
                      'private' if m.chat.type == 'private' else 'group',
@@ -6755,6 +6794,7 @@ async def overview_backfill(session):
     logging.info('Audience historical backfill complete')
 
 async def local_initialize(session):
+    await local_query(session,'CREATE TABLE IF NOT EXISTS music_queue_jobs (chat INTEGER,message_id INTEGER,source TEXT NOT NULL,queued REAL NOT NULL,PRIMARY KEY(chat,message_id))')
     await local_query(session,'CREATE TABLE IF NOT EXISTS audio_queue_jobs (chat INTEGER,message_id INTEGER,source TEXT NOT NULL,status TEXT NOT NULL,queued REAL NOT NULL,PRIMARY KEY(chat,message_id))')
     await local_query(session,'CREATE TABLE IF NOT EXISTS cloud_reservations (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
     await local_query(session,'CREATE TABLE IF NOT EXISTS chat_history (chat INTEGER, message_id INTEGER, sent_at REAL, line TEXT, PRIMARY KEY(chat,message_id))')
@@ -7019,6 +7059,7 @@ async def main():
     tasks=[asyncio.create_task(worker(i)) for i in range(40)]
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
+    tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
     if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
     from scheduled_d1_backup import monitor as scheduled_backup_monitor
     tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
@@ -7033,9 +7074,9 @@ async def main():
         tasks.append(asyncio.create_task(cloud_reconcile()))
     try: await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
     finally:
-        await miniapp.close()
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
+        await miniapp.close()
         try:
             if cloud_ready: await local_snapshot(session)
         finally: await session.close()
