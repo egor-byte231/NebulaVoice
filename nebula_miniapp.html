@@ -92,6 +92,15 @@ function balance(key, label) {
   }
   return el;
 }
+async function checkGroupBalance() {
+  const command = '/limit';
+  try {
+    await navigator.clipboard.writeText(command);
+    tg.close();
+  } catch {
+    notice('Закрий Mini App і надішли /limit у групі.');
+  }
+}
 function changeSection(index) {
   section = index;
   notice('');
@@ -110,7 +119,7 @@ function viewHome(root) {
 
   const group = data.chat !== data.uid;
   const balances = node('div', null, 'grid');
-  balances.append(balance(data.uid, 'Особистий залишок'), balance(group ? data.chat : null, 'Залишок групи'));
+  balances.append(balance(data.uid, 'Особистий залишок'), action('Перевірити баланс', checkGroupBalance));
   root.append(balances);
 
   const bonusStatus = node('div', null, 'card bonus-status');
