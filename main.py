@@ -6434,7 +6434,7 @@ async def music_search_command(m:Message):
     started = time.monotonic()
     outcome, provider = 'error', ''
     try:
-        outcome, provider = await search_music(m, (m.text or '')[len('найти'):])
+        outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db)
     finally:
         try:
             ensure_music_stats()
