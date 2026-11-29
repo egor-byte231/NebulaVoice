@@ -3597,7 +3597,7 @@ async def text_api_pace(name):
     async with lock:
         await asyncio.sleep(max(0,text_api_next.get(name,0)-time.monotonic()))
         if blocked('text:'+name)>time.time(): return False
-        text_api_next[name]=time.monotonic()+(1.0 if name=='Vireonix' else 0.25)
+        text_api_next[name]=time.monotonic()+0.25
         return True
 
 def text_api_order(routes,offset=0):
