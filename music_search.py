@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import tempfile
 from dataclasses import dataclass
@@ -133,23 +134,34 @@ def exact_match(track, query):
     return bool(title and query in {title, f'{title} {artist}'.strip(), f'{artist} {title}'.strip()})
 
 
+class YouTubeSignInRequired(RuntimeError):
+    pass
+
+
 async def send_youtube_mp3(message: Message, query: str) -> bool:
     local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
     downloader = str(local_downloader) if local_downloader.is_file() else 'yt-dlp'
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'track.mp3'
+        cookie_args = []
+        cookie_source = os.getenv('YOUTUBE_COOKIES_FILE', '').strip()
+        if cookie_source:
+            cookie_copy = Path(folder) / 'cookies.txt'
+            cookie_copy.touch(mode=0o600)
+            shutil.copyfile(Path(cookie_source).expanduser(), cookie_copy)
+            cookie_args = ['--cookies', str(cookie_copy)]
         process = await asyncio.create_subprocess_exec(
-            downloader, '--ignore-config', '--no-playlist', '--no-progress',
+            downloader, *cookie_args, '--ignore-config', '--no-playlist', '--no-progress',
             '--socket-timeout', '15', '--retries', '2', '--max-filesize', '45M',
             '--match-filter', '!is_live & duration <= 1800',
             '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
             '--audio-quality', '192K', '--no-simulate', '--print', 'after_move:%(title)j',
             '-o', str(path.with_suffix('.%(ext)s')), '--', 'ytsearch1:' + query,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
         try:
-            output, _ = await asyncio.wait_for(process.communicate(), timeout=180)
+            output, errors = await asyncio.wait_for(process.communicate(), timeout=180)
         finally:
             if process.returncode is None:
                 try:
@@ -157,6 +169,8 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
                 except ProcessLookupError:
                     pass
                 await process.wait()
+        if b'sign in to confirm' in errors.lower():
+            raise YouTubeSignInRequired()
         if process.returncode:
             raise RuntimeError(f'yt-dlp exited with status {process.returncode}')
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
@@ -215,6 +229,8 @@ async def search_music(message: Message, query: str):
                 return
         except TelegramBadRequest:
             upload_failed = True
+        except YouTubeSignInRequired:
+            return await message.reply('YouTube просить увійти в акаунт перед завантаженням аудіо.')
         except (OSError, RuntimeError, asyncio.TimeoutError) as error:
             logging.warning('YouTube music search failed (%s)', type(error).__name__)
             failed.append('YouTube')
