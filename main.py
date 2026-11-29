@@ -6425,9 +6425,11 @@ async def owner_command(m:Message):
     load_count_wait=False
     await m.answer('Панель власника',reply_markup=owner_menu())
 
+from music_karaoke import install_karaoke
 from music_playlists import SEARCH, add_to_playlist_keyboard, clean_track_query, install_playlists
 
 install_playlists(dp, db, OWNER)
+install_karaoke(dp, OWNER)
 
 
 @dp.message(F.text.regexp(SEARCH),F.chat.type.in_({'group','supergroup','private'}))
