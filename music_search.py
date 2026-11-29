@@ -289,21 +289,28 @@ BYTES_PER_GB = 1_000_000_000
 
 def music_cache_size(bot_id):
     folder = music_cache_folder(bot_id)
-    try:
-        entries = os.scandir(folder)
-    except FileNotFoundError:
-        return 0
-    with entries:
-        total = 0
-        for entry in entries:
-            if not entry.name.endswith(('.mp3', '.m4a')):
-                continue
-            try:
-                if entry.is_file(follow_symlinks=False):
-                    total += entry.stat(follow_symlinks=False).st_size
-            except FileNotFoundError:
-                continue
-        return total
+    seen = set()
+    total = 0
+    for directory in (folder, folder / '.objects'):
+        try:
+            entries = os.scandir(directory)
+        except FileNotFoundError:
+            continue
+        with entries:
+            for entry in entries:
+                if not entry.name.endswith(('.mp3', '.m4a')):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                identity = (info.st_dev, info.st_ino)
+                if identity not in seen:
+                    seen.add(identity)
+                    total += info.st_size
+    return total
 
 
 async def send_music_cache_alerts(db, bot, owner_id, size_bytes):
@@ -340,6 +347,25 @@ async def music_cache_alert_monitor(db, bot, owner_id):
         await asyncio.sleep(60)
 
 
+def publish_music_file(temporary_path, query_path):
+    digest = hashlib.sha256()
+    with open(temporary_path, 'rb') as audio:
+        for chunk in iter(lambda: audio.read(1024 * 1024), b''):
+            digest.update(chunk)
+
+    objects = query_path.parent / '.objects'
+    objects.mkdir(mode=0o700, exist_ok=True)
+    canonical = objects / (digest.hexdigest() + query_path.suffix)
+    try:
+        os.link(temporary_path, canonical)
+    except FileExistsError:
+        pass
+    try:
+        os.link(canonical, query_path)
+    except FileExistsError:
+        pass
+
+
 async def save_music_file(message, key, sent, source=None):
     if key is None or sent.audio is None:
         return
@@ -359,8 +385,7 @@ async def save_music_file(message, key, sent, source=None):
                     shutil.copyfileobj(audio, temp)
             temp.flush()
             if temp.tell():
-                # Keep the temporary file on the same filesystem for atomic publication.
-                os.link(temp.name, path)
+                publish_music_file(temp.name, path)
     except (OSError, TelegramAPIError, aiohttp.ClientError, asyncio.TimeoutError) as error:
         logging.warning('Could not save local music file (%s)', type(error).__name__)
 
