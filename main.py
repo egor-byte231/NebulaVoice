@@ -682,6 +682,29 @@ async def diag_select(c:CallbackQuery):
     await c.answer()
     await c.message.answer('Введи номер транскрипції:' if diag_mode=='audio' else 'Введи номер текстового запиту:',reply_markup=diag_keyboard(diag_mode))
 
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.forward_origin)
+async def diag_forward(m:Message):
+    origin=m.forward_origin
+    sender=getattr(origin,'sender_user',None)
+    if not sender or sender.id!=bot.id:
+        return await m.answer('Перешли результат, надісланий самим Nebulla.')
+    value=m.text or m.caption or ''
+    match=re.search(r'#([0-9]{1,18})\.?\s*$',value)
+    if not match:
+        return await m.answer('Номер діагностики не знайдено. Перешли результат із видимим #номером.')
+    number=int(match.group(1))
+    rows=[[InlineKeyboardButton(text='🎙 /diag — транскрипція',callback_data=f'diag_forward:audio:{number}')],[InlineKeyboardButton(text='🤖 /diag — текстовий ШІ',callback_data=f'diag_forward:text:{number}')]]
+    await m.answer(f'🔎 Номер діагностики: #{number}\nОбери тип результату:',reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.startswith('diag_forward:'),F.from_user.id==OWNER,F.message.chat.type=='private')
+async def diag_forward_open(c:CallbackQuery):
+    match=re.fullmatch(r'diag_forward:(audio|text):([0-9]{1,18})',c.data or '')
+    if not match: return await c.answer()
+    await c.answer()
+    number=int(match.group(2))
+    if match.group(1)=='audio': await audio_diag_command(c.message,number)
+    else: await text_diag_show(c.message,number)
+
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: question_pending is not None and question_pending[1]>time.monotonic() and not m.text.startswith('/'))
 async def question_input_handler(m:Message):
     await question_input(m)
