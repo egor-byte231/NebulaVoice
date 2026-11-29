@@ -6428,13 +6428,17 @@ async def owner_command(m:Message):
 @dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
 async def music_search_command(m:Message):
     if not m.from_user or m.from_user.is_bot: return
-    from music_search import search_music
+    from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
 
     requested_at = int(time.time())
     started = time.monotonic()
     outcome, provider = 'error', ''
     try:
-        outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db)
+        outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db, OWNER)
+    except Exception as error:
+        logging.warning('Music command failed (%s)', type(error).__name__)
+        await report_music_error(m, OWNER, [music_error_detail(error)])
+        await m.reply(MUSIC_UNAVAILABLE)
     finally:
         try:
             ensure_music_stats()
