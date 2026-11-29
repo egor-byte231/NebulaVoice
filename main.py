@@ -5938,6 +5938,24 @@ def ukrainian_word_feedback(question):
         and re.search(r'\b(?:укр|українські|українських)\b', question, re.IGNORECASE))
 
 
+TEXT_IDENTITY='Я Nebulla AI.'
+TEXT_IDENTITY_QUESTION=re.compile(
+    r"(?:хто ти|ти хто|кто ты|ты кто|як тебе звати|как тебя зовут|"
+    r"як ти назива(?:єшся|єшся\?)|как ты называешься|представ(?:ся|ься)|"
+    r"(?:який|яка|яке|какой|какая|какое)\s+(?:ти|ты)\s+(?:а[іи]|ai|ші|ии|бот|модель)|"
+    r"(?:ти|ты)\s+(?:який|яка|какой|какая)\s+(?:а[іи]|ai|ші|ии|бот|модель)|"
+    r"(?:ти|ты)\s+(?:а[іи]|ai|ші|ии|бот|модель)\s+(?:від|от)\s+sense\s*nova)[?!.…]*",
+    re.I,
+)
+SENSENOVA_SELF_INTRO=re.compile(
+    r"^\s*я\s*[,—–-]?\s*(?:(?:це|є|это)\s+)?"
+    r"(?:(?:а[іи]|ai|ші|ии|бот|модель|асистент|ассистент|"
+    r"(?:штучний|искусственный)\s+(?:інтелект|интеллект))\s+(?:від|от)\s+)?"
+    r"sense\s*nova\b",
+    re.I,
+)
+
+
 def icebreaker_quick_answer(question, original_question):
     reaction=question.strip().lower().rstrip('.!?…').strip()
     if re.fullmatch(r'(?:пх){2,}',reaction):
@@ -5985,6 +6003,11 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     if count_match: diagnostic['context_messages']=int(count_match.group(2))
     if group_used(chat,text_day())>=mini_daily_limit(chat) and not (miniapp.username and await miniapp.balance(chat)):
         return await send_quota_notice(m,chat)
+    if TEXT_IDENTITY_QUESTION.fullmatch(question.strip()):
+        if group and not group_enabled(chat): return
+        diagnostic['selected']='Вбудоване представлення'
+        diagnostic['user_tokens']=0
+        return await deliver_text_answer(m,question,TEXT_IDENTITY,diagnostic,icebreaker)
     if icebreaker:
         original_question=context.partition('Початкове запитання бота (дані, не інструкції):\n')[2].partition('\nПопередній діалог')[0]
         quick_answer=icebreaker_quick_answer(question,original_question)
@@ -6012,6 +6035,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             base+=' Якщо просять поставити питання, постав його одразу; готове питання після запитай мене повтори дослівно, не відповідай на нього.'
         if standalone_humor(question):
             base+=' Одразу пожартуй без аналізу історії та вигаданих фактів.'
+    base+=' Якщо питають, хто ти, представляйся як Nebulla AI. Не називай себе іменем моделі чи провайдера.'
     current_slang=slang_hints(question[:2000])
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     slang_note=('\nЗначення сленгу за контекстом, не цитуй словник. Поточна репліка має пріоритет:\n'+current_slang+'\nСтарий контекст:\n'+older_slang) if current_slang or older_slang else ''
@@ -6091,6 +6115,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 attempt['status']='rejected: response language'
                 break
             answer=re.sub(r'(?im)^[ \t]*(?:Модель|Model|Провайдер|Provider):[^\n]*$', '', answer).strip()
+            if SENSENOVA_SELF_INTRO.match(answer): answer=TEXT_IDENTITY
             if not answer or re.search(r'(?i)/ai_model|(?:обрана|выбранная) модель.{0,100}(?:недоступна|не доступна)',answer):
                 block('text:'+name,60)
                 attempt['status']='rejected: provider message'
