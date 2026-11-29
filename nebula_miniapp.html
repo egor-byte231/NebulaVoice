@@ -32,6 +32,10 @@ header h1{font-size:25px;letter-spacing:-.04em}
 .balance h3{font-size:13px;color:#dcd1eb}
 .balance .value{font-size:clamp(23px,7.6vw,37px);margin:3px 0 0}
 .balance p{font-size:13px}
+.group-balance{display:flex;flex-direction:column;justify-content:space-between;gap:14px}
+.group-balance .group-title{font-size:clamp(14px,4vw,19px);line-height:1.25;color:#f4eafa;overflow-wrap:anywhere}
+.group-balance .group-balance-action{min-height:48px;margin:0;padding:8px;border-radius:12px;font-size:clamp(12px,3.2vw,15px);line-height:1.2;background:linear-gradient(145deg,#8850bc,#5a348e);border-color:#b384db;box-shadow:0 4px 12px #10091d65,inset 0 1px #ffffff30}
+.group-balance-action:disabled{opacity:.65;cursor:wait}
 .bonus-status{display:flex;align-items:center;gap:12px;background:linear-gradient(155deg,#251b35,#171222);margin:11px 0}
 .bonus-status p{font-size:12px;margin:2px 0 0}
 .bonus-mark,.shortcut-icon{display:grid;place-items:center;flex:0 0 auto;width:35px;height:35px;border-radius:10px;background:linear-gradient(155deg,#413056,#261d35);box-shadow:inset 0 1px #ffffff13;color:#d1afea;font-size:19px}
@@ -133,7 +137,13 @@ function viewHome(root) {
 
   const group = data.chat !== data.uid;
   const balances = node('div', null, 'grid');
-  balances.append(balance(data.uid, 'Особистий залишок'), action('Перевірити баланс', checkGroupBalance));
+  const groupBalance = card(data.groupTitle || 'Група');
+  groupBalance.classList.add('balance', 'group-balance');
+  groupBalance.firstElementChild.classList.add('group-title');
+  const balanceButton = action('Перевірити баланс', checkGroupBalance, true);
+  balanceButton.classList.add('group-balance-action');
+  groupBalance.append(balanceButton);
+  balances.append(balance(data.uid, 'Особистий залишок'), groupBalance);
   root.append(balances);
 
   const bonusStatus = node('div', null, 'card bonus-status');
