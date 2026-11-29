@@ -72,7 +72,8 @@ def install_playlists(dp, db, owner_id):
             rows.append(navigation)
         rows.extend([[menu_button(user_id, '➕ Пісню', f'add:{playlist_id}')],
                      [menu_button(user_id, '🗑 Видалити плейлист', f'delete:{playlist_id}')],
-                     [menu_button(user_id, '⬅️ Плейлисти', 'home')]])
+                     [menu_button(user_id, '⬅️ Плейлисти', 'home')],
+                     [menu_button(user_id, 'Закрити', f'close:{playlist_id}:{page}')]])
         send = message.edit_text if edit else message.answer
         await send(f'🎵 {playlist[0]}' + ('' if tracks else '\nПлейлист поки порожній.'),
                    parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -151,10 +152,12 @@ def install_playlists(dp, db, owner_id):
             return await callback.answer()
         ensure_tables()
         action, *args = callback.data.split(':')[1:]
+        playlist_owner = user_id
         if action == 'u':
-            if args[0] != str(user_id):
+            owner, action, *args = args
+            if owner != str(user_id) and not (action == 'play' and message.chat.type in ('group', 'supergroup')):
                 return await callback.answer('Це меню іншого користувача.', show_alert=True)
-            _, action, *args = args
+            playlist_owner = int(owner)
         elif action != 'pick' and (message.chat.type != 'private' or message.chat.id != user_id):
             return await callback.answer('Відкрий /myplaylist у приватному чаті.', show_alert=True)
         if action == 'create':
@@ -212,6 +215,17 @@ def install_playlists(dp, db, owner_id):
                 db.execute('DELETE FROM music_playlist_tracks WHERE playlist_id = ?', (playlist_id,))
                 db.execute('DELETE FROM music_playlists WHERE id = ? AND user_id = ?', (playlist_id, user_id))
             return await message.edit_text('Плейлист видалено.', reply_markup=home(user_id))
+        if action == 'close':
+            playlist_id, page = map(int, args)
+            if not db.execute('SELECT 1 FROM music_playlists WHERE id = ? AND user_id = ?',
+                              (playlist_id, user_id)).fetchone():
+                return
+            return await message.edit_text(
+                'Плейлист закрито',
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    menu_button(user_id, 'Відкрити', f'open:{playlist_id}:{page}'),
+                ]]),
+            )
         if action == 'open':
             return await show_playlist(message, user_id, int(args[0]), int(args[1]), edit=True)
         if action == 'add':
@@ -221,7 +235,7 @@ def install_playlists(dp, db, owner_id):
             return await prompt(message, user_id, ('add', int(args[0])), 'Введи виконавця й назву пісні. Наприклад, Miyagi Captain.')
         if action == 'play':
             row = db.execute('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id = t.playlist_id '
-                             'WHERE t.id = ? AND p.user_id = ?', (int(args[0]), user_id)).fetchone()
+                             'WHERE t.id = ? AND p.user_id = ?', (int(args[0]), playlist_owner)).fetchone()
             if row:
                 try:
                     await search_music(message, clean_track_query(row[0]), db, owner_id)
