@@ -6439,7 +6439,7 @@ async def music_search_command(m:Message):
     started = time.monotonic()
     outcome, provider = 'error', ''
     try:
-        keyboard = add_to_playlist_keyboard() if m.from_user.id == OWNER else None
+        keyboard = add_to_playlist_keyboard()
         outcome, provider = await search_music(m, (m.text or '')[len('найти'):], db, OWNER, keyboard)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
