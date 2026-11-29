@@ -11,6 +11,10 @@ SEARCH = re.compile(r'^найти\s+(.+)$', re.IGNORECASE | re.DOTALL)
 PAGE_SIZE = 5
 
 
+def clean_track_query(value):
+    return re.sub(r'^найти(?:\s+|$)', '', value.strip(), count=1, flags=re.IGNORECASE).strip()
+
+
 def button(text, action):
     return InlineKeyboardButton(text=text, callback_data='mpl:' + action)
 
@@ -50,7 +54,7 @@ def install_playlists(dp, db, owner_id):
             'SELECT id, query FROM music_playlist_tracks WHERE playlist_id = ? ORDER BY id LIMIT ? OFFSET ?',
             (playlist_id, PAGE_SIZE + 1, page * PAGE_SIZE),
         ).fetchall()
-        rows = [[button('▶ ' + query[:58], f'play:{track_id}')] for track_id, query in tracks[:PAGE_SIZE]]
+        rows = [[button(clean_track_query(query)[:60] or query[:60], f'play:{track_id}')] for track_id, query in tracks[:PAGE_SIZE]]
         navigation = []
         if page > 0:
             navigation.append(button('‹ Попередня', f'open:{playlist_id}:{page - 1}'))
@@ -101,6 +105,7 @@ def install_playlists(dp, db, owner_id):
                 return await show_playlist(message, result.lastrowid)
             await message.answer('Є плейлист із такою назвою або вже створено п’ять.', reply_markup=home())
             return
+        value = clean_track_query(value)
         if not 1 <= len(value) <= 160:
             return await prompt(message, (action, playlist_id), 'Введи виконавця й назву пісні, до 160 символів.')
         query_key = value.casefold()
@@ -169,7 +174,7 @@ def install_playlists(dp, db, owner_id):
             row = db.execute('SELECT query FROM music_playlist_tracks WHERE id = ?', (int(args[0]),)).fetchone()
             if row:
                 try:
-                    await search_music(message, row[0], db, owner_id)
+                    await search_music(message, clean_track_query(row[0]), db, owner_id)
                 except TelegramBadRequest as error:
                     await report_music_error(message, owner_id, [music_error_detail(error)])
                     await message.answer(MUSIC_UNAVAILABLE)
