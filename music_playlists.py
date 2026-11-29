@@ -7,12 +7,12 @@ from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
 
 COMMAND = re.compile(r'^/myplaylist(?:@\w+)?\s*$', re.IGNORECASE)
-SEARCH = re.compile(r'^найти\s+(.+)$', re.IGNORECASE | re.DOTALL)
+SEARCH = re.compile(r'^(?:найти|небулла\s+найди)(?:\s+|$)', re.IGNORECASE)
 PAGE_SIZE = 5
 
 
 def clean_track_query(value):
-    return re.sub(r'^найти(?:\s+|$)', '', value.strip(), count=1, flags=re.IGNORECASE).strip()
+    return SEARCH.sub('', value.strip(), count=1).strip()
 
 
 def button(text, action):
@@ -170,8 +170,9 @@ def install_playlists(dp, db, owner_id):
             return await message.edit_text('🎵 Мої плейлисти', reply_markup=home(user_id))
         if action == 'pick':
             origin = message.reply_to_message
-            match = SEARCH.fullmatch((origin.text or '').strip()) if origin else None
-            if not match:
+            origin_text = (origin.text or '') if origin else ''
+            query = clean_track_query(origin_text)
+            if not SEARCH.match(origin_text) or not query:
                 return await callback.answer('Запит до цієї пісні недоступний.', show_alert=True)
             options = playlists(user_id)
             if not options:
@@ -182,7 +183,7 @@ def install_playlists(dp, db, owner_id):
             picker = await message.reply(
                 'Обери плейлист.', reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             )
-            picks[(message.chat.id, user_id)] = (picker.message_id, match[1])
+            picks[(message.chat.id, user_id)] = (picker.message_id, query)
             return
         if action in ('save', 'cancel'):
             key = (message.chat.id, user_id)
