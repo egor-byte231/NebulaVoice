@@ -84,7 +84,7 @@ function balance(key, label) {
   const bonus = key == null ? 0 : data.bonus[key] ?? 0;
   const el = card(label, quota ? format.format(quota.remaining + bonus) : '–',
     quota ? 'Добові · ' + format.format(quota.remaining) + ' із ' + format.format(quota.limit)
-      : 'Відкрий Mini App у групі');
+      : 'Групу не підтверджено. Відкрий Mini App кнопкою під повідомленням бота в групі.');
   el.classList.add('balance');
   if (quota) {
     el.append(node('p', 'Бонусні · ' + format.format(bonus)));
@@ -263,10 +263,12 @@ function notice(text, error = false) {
   status.className = error ? 'error' : 'caption';
   status.textContent = text;
 }
+const launchParams = new URLSearchParams(location.hash.slice(1));
+const launchParam = launchParams.get('tgWebAppStartParam') || new URLSearchParams(location.search).get('tgWebAppStartParam');
 async function requestData(options = {}) {
   const response = await fetch(new URL('api', document.baseURI), {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({initData:tg.initData,...options})
+    body:JSON.stringify({initData:tg.initData,launchParam,...options})
   });
   if (!response.ok) throw new Error(response.status === 401 ? 'Відкрий Mini App ще раз із Telegram.' : 'Не вдалося завантажити дані. Спробуй ще раз.');
   return response.json();
