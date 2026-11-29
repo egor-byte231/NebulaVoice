@@ -6688,7 +6688,8 @@ async def handle_ai_text(m,raw):
     ))
     mentioned=bool(re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I))
     named=bool(re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*',raw,re.I))
-    mentioned=mentioned or named
+    if group and mentioned and not (named or replied): return
+    mentioned=named or (mentioned and not group)
     if group:
         db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
         db.commit()
