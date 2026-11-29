@@ -3907,8 +3907,72 @@ async def azure_slots_action(c, kind):
 async def audio_settings_action(c):
     return await azure_slots_action(c,'audio')
 
+MUSIC_STATS_PERIODS = {'today': 'Сьогодні UTC', 'week': '7 днів', 'all': 'Увесь час'}
+MUSIC_STATS_OUTCOMES = {
+    'sent': 'Надіслано аудіо', 'not_found': 'Файл не знайдено',
+    'sign_in': 'Потрібен вхід у YouTube Music', 'provider_error': 'Помилка каталогу',
+    'upload_error': 'Помилка надсилання', 'busy': 'Усі слоти зайняті',
+    'invalid': 'Некоректний запит', 'error': 'Інші помилки',
+}
+
+
+def ensure_music_stats():
+    db.execute('''CREATE TABLE IF NOT EXISTS music_usage (
+        chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        scope TEXT NOT NULL, requested_at INTEGER NOT NULL, outcome TEXT NOT NULL,
+        provider TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    )''')
+    db.execute('CREATE INDEX IF NOT EXISTS music_usage_requested_at ON music_usage(requested_at)')
+
+
+def music_stats_view(period):
+    ensure_music_stats()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = {
+        'today': int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()),
+        'week': int(now.timestamp()) - 7 * 86400,
+        'all': 0,
+    }[period]
+    params = (cutoff,)
+    total, users, chats, groups, average = db.execute(
+        '''SELECT COUNT(*), COUNT(DISTINCT user_id), COUNT(DISTINCT chat_id),
+                  COALESCE(SUM(scope = 'group'), 0), AVG(elapsed_ms)
+           FROM music_usage WHERE requested_at >= ?''', params,
+    ).fetchone()
+    outcomes = dict(db.execute(
+        'SELECT outcome, COUNT(*) FROM music_usage WHERE requested_at >= ? GROUP BY outcome', params,
+    ))
+    providers = db.execute(
+        """SELECT provider, COUNT(*) FROM music_usage
+           WHERE requested_at >= ? AND outcome = 'sent' GROUP BY provider ORDER BY COUNT(*) DESC, provider""",
+        params,
+    ).fetchall()
+    sent = outcomes.get('sent', 0)
+    lines = [
+        '<b>🎵 Статистика «найти»</b>', MUSIC_STATS_PERIODS[period], '',
+        f'<b>{total}</b> запитів · <b>{users}</b> користувачів · <b>{chats}</b> чатів',
+        f'💬 У групах <b>{groups}</b> · У приваті <b>{total - groups}</b>',
+        f'📎 Успішно <b>{sent / total:.0%}</b> · Середній час <b>{(average or 0) / 1000:.1f} с</b>' if total
+        else 'За цей період ще немає запитів.',
+        '', '<b>Результати</b>',
+    ]
+    lines.extend(f'{label} · <b>{outcomes.get(key, 0)}</b>' for key, label in MUSIC_STATS_OUTCOMES.items())
+    if providers:
+        lines.extend(['', '<b>Джерела надісланого аудіо</b>'])
+        lines.extend(f'{html.escape(provider)} · <b>{count}</b>' for provider, count in providers)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=('✓ ' if key == period else '') + label,
+                              callback_data='owner:music:' + key)
+         for key, label in MUSIC_STATS_PERIODS.items()],
+        [InlineKeyboardButton(text='🔄 Оновити', callback_data='owner:music:' + period),
+         InlineKeyboardButton(text='⬅️ Назад', callback_data='owner:back')],
+    ])
+    return '\n'.join(lines), keyboard
+
+
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -3999,6 +4063,17 @@ async def owner_action(c:CallbackQuery):
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
+    if c.data.startswith('owner:music:'):
+        period = c.data.rsplit(':', 1)[-1]
+        if period not in MUSIC_STATS_PERIODS:
+            return
+        body, keyboard = music_stats_view(period)
+        try:
+            await c.message.edit_text(body, parse_mode='HTML', reply_markup=keyboard)
+        except TelegramBadRequest as error:
+            if 'message is not modified' not in str(error).lower():
+                raise
+        return
     if c.data=='owner:overview':
         return await c.message.edit_text('📈 Загальна статистика — обери розділ',reply_markup=overview_menu())
     if c.data.startswith('owner:overview:'):
@@ -6355,7 +6430,23 @@ async def music_search_command(m:Message):
     if not m.from_user or m.from_user.is_bot: return
     from music_search import search_music
 
-    await search_music(m, (m.text or '')[len('найти'):])
+    requested_at = int(time.time())
+    started = time.monotonic()
+    outcome, provider = 'error', ''
+    try:
+        outcome, provider = await search_music(m, (m.text or '')[len('найти'):])
+    finally:
+        try:
+            ensure_music_stats()
+            with db:
+                db.execute(
+                    'INSERT OR IGNORE INTO music_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (m.chat.id, m.message_id, m.from_user.id,
+                     'private' if m.chat.type == 'private' else 'group',
+                     requested_at, outcome, provider, round((time.monotonic() - started) * 1000)),
+                )
+        except sqlite3.Error:
+            logging.exception('Could not record music search statistics')
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
