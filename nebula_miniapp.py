@@ -120,9 +120,14 @@ class MiniApp:
             raise web.HTTPUnauthorized()
         return user, fields
 
-    async def scope(self, user_id, fields):
-        context, _, signature = fields.get('start_param', '').rpartition('_')
+    async def scope(self, user_id, fields, launch_param=None):
+        start_param = fields.get('start_param', '')
+        fallback = not start_param and isinstance(launch_param, str) and bool(
+            re.fullmatch(r'g[1-9][0-9]{0,15}_[a-f0-9]{24}', launch_param)
+        )
+        context, _, signature = (launch_param if fallback else start_param).rpartition('_')
         if not hmac.compare_digest(self.sign(context), signature):
+            logging.info('Mini App group context unavailable: %s', 'invalid signature' if context else 'missing launch parameter')
             return user_id, False, None
         chat_type = fields.get('chat_type')
         if context == 'private':
@@ -131,7 +136,7 @@ class MiniApp:
         if group:
             chat = -int(group[1])
             if await self.is_group_member(chat, user_id):
-                claim = chat_type in ('group', 'supergroup') and bool(fields.get('chat_instance'))
+                claim = not fallback and chat_type in ('group', 'supergroup') and bool(fields.get('chat_instance'))
                 if not claim:
                     logging.info('Mini App group scope authorized by signed link and membership')
                 return chat, claim, None
@@ -372,7 +377,7 @@ class MiniApp:
             return await self.admin_profile_link(uid, payload['adminProfileId'])
         if 'adminBonusOffset' in payload:
             return await self.admin_bonus_claims(uid, payload['adminBonusOffset'])
-        chat, claim, referral = await self.scope(uid, fields)
+        chat, claim, referral = await self.scope(uid, fields, payload.get('launchParam'))
         await self.query(
             'INSERT OR IGNORE INTO mini_users(id,referred_by,write_allowed) VALUES (?,(SELECT id FROM mini_users WHERE id=?),?)',
             (uid, referral, int(user.get('allows_write_to_pm') is True)),
