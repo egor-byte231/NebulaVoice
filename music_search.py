@@ -211,7 +211,7 @@ async def save_youtube_cover(song, key):
     return None
 
 
-async def send_youtube_mp3(message: Message, query: str, key, status):
+async def send_youtube_mp3(message: Message, query: str, key, status, reply_markup):
     song = await find_youtube_song(query)
     if song is None:
         return False
@@ -268,7 +268,7 @@ async def send_youtube_mp3(message: Message, query: str, key, status):
         sent = await message.reply_audio(
             FSInputFile(path, filename='track.mp3'), title=title[:64],
             performer=performer[:64] if performer else None, thumbnail=thumbnail,
-            caption=BOT_CREDIT, parse_mode='HTML',
+            caption=BOT_CREDIT, parse_mode='HTML', reply_markup=reply_markup,
         )
         await save_music_file(message, key, sent, source=path)
         return sent
@@ -481,7 +481,7 @@ async def report_music_error(message, owner_id, details):
         logging.warning('Could not notify owner about music error (%s)', type(error).__name__)
 
 
-async def search_music(message: Message, query: str, db=None, owner_id=None):
+async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None):
     query = query.strip()
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
@@ -513,17 +513,17 @@ async def search_music(message: Message, query: str, db=None, owner_id=None):
                 FSInputFile(path, filename='track' + extension),
                 title=song_title(title or query)[:64],
                 performer=performer[:64] if performer else None, thumbnail=thumbnail,
-                caption=metadata['caption'], parse_mode='HTML',
+                caption=metadata['caption'], parse_mode='HTML', reply_markup=reply_markup,
             )
             if title != metadata.get('title') or performer != metadata.get('performer'):
                 write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
             logging.info('Music cache hit (local audio)')
             return 'sent', metadata['provider']
         logging.info('Music cache miss; starting provider search')
-        return await download_music(message, query, key, owner_id)
+        return await download_music(message, query, key, owner_id, reply_markup)
 
 
-async def download_music(message: Message, query: str, key, owner_id):
+async def download_music(message: Message, query: str, key, owner_id, reply_markup):
     if SEARCH_SLOTS.locked():
         await message.reply(MUSIC_UNAVAILABLE)
         return 'busy', ''
@@ -561,7 +561,7 @@ async def download_music(message: Message, query: str, key, owner_id):
                     sent = await message.reply_audio(
                         track.audio, title=song_title(track.title)[:64], performer=track.artist[:64],
                         caption=caption,
-                        parse_mode='HTML',
+                        parse_mode='HTML', reply_markup=reply_markup,
                     )
                     await save_music_file(message, key, sent)
                     write_music_metadata(key, sent, caption, provider)
@@ -571,7 +571,7 @@ async def download_music(message: Message, query: str, key, owner_id):
                     failed.append(f'{provider} · надсилання аудіо в Telegram: {music_error_detail(error)}')
 
             try:
-                sent = await send_youtube_mp3(message, query, key, status)
+                sent = await send_youtube_mp3(message, query, key, status, reply_markup)
                 if sent:
                     write_music_metadata(key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
