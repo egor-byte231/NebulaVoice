@@ -6085,6 +6085,22 @@ SENSENOVA_SELF_INTRO=re.compile(
 )
 
 
+def reply_media_type(reply):
+    if not reply: return None
+    return next((label for field,label in (('video','відео'),('animation','анімація'),('audio','аудіо'),('voice','голосове'),('video_note','кружечок'),('photo','фото'),('document','файл'),('sticker','стікер')) if getattr(reply,field,None)),None)
+
+
+def media_reply_context(reply):
+    parts=['Тип повідомлення: '+reply_media_type(reply)+'. Медіа не є власною реплікою Nebulla. Не вигадуй зміст і не пов’язуй сторонні репліки з медіа без доказів.']
+    source=getattr(reply,'reply_to_message',None)
+    if source:
+        if source.from_user: parts.append('Відправник джерела: '+source.from_user.full_name)
+        if source.text or source.caption: parts.append('Джерело: '+compact_dialogue(source.text or source.caption)[:1000])
+    if reply.audio: parts.append(audio_reply_context(reply))
+    elif reply.caption: parts.append('Підпис: '+compact_dialogue(reply.caption)[:1500])
+    return '\n'.join(parts)
+
+
 def audio_reply_context(reply):
     audio=reply.audio
     title=(audio.title or '').strip()
@@ -6179,6 +6195,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         base+=' Вигуки ля, бля не є підметами. Не вигадуй стать чи співрозмовника. Здоров, здаров, злоров на початку репліки — привітання. Не змішуй кирилицю й латиницю без потреби.'
         if m.reply_to_message and m.reply_to_message.audio:
             base+=' Реагуй у контексті треку. Короткий вигук на кшталт «оооо» може бути реакцією на пісню. Не вигадуй відсутні назву чи виконавця.'
+        elif reply_media_type(m.reply_to_message):
+            base+=' Це відповідь на медіа, а не репліку бота. Не вигадуй зміст або авторство; не пов’язуй сторонні репліки з медіа без доказів.'
         elif m.reply_to_message:
             base+=' Попередня відповідь бота — твоя репліка. Реагуй на відповідь користувача або його зустрічне питання; Reply не означає аналіз чату.'
         if re.search(r'(?i)питан|вопрос|запитай|спитай|спроси|валяй',question):
@@ -6814,8 +6832,9 @@ async def handle_ai_text(m,raw):
             if decision is True:
                 history=await read_history(chat,m.message_id,diagnostic)
         reply_context=''
-        if reply and reply.audio and (replied or mentioned):
-            reply_context='\n'+audio_reply_context(reply)
+        diagnostic['reply_type']=reply_media_type(reply) or ('text' if reply and reply.text else 'none')
+        if reply_media_type(reply) and (replied or mentioned):
+            reply_context='\n'+media_reply_context(reply)
         elif replied:
             reply_content=compact_dialogue(reply.text or reply.caption or '')
             if reply_content:
