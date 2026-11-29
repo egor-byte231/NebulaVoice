@@ -325,6 +325,19 @@ def write_music_cache(db, key, sent, caption, provider):
     if db is None or sent.audio is None:
         return
     try:
+        folder = music_cache_folder(key[0])
+        if folder.is_dir():
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as temp:
+                metadata_temp = Path(temp.name)
+                try:
+                    json.dump([sent.audio.file_id, caption, provider], temp, ensure_ascii=False)
+                    temp.flush()
+                    metadata_temp.replace(music_cache_path(key, '.json'))
+                finally:
+                    metadata_temp.unlink(missing_ok=True)
+    except OSError as error:
+        logging.warning('Could not persist music cache metadata (%s)', type(error).__name__)
+    try:
         with db:
             db.execute(
                 'INSERT OR REPLACE INTO music_file_cache VALUES (?, ?, ?, ?, ?, ?)',
@@ -396,11 +409,16 @@ async def search_music(message: Message, query: str, db=None, owner_id=None):
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         cached = read_music_cache(db, key)
+        if cached is None:
+            try:
+                cached = json.loads(music_cache_path(key, '.json').read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                pass
         if cached:
             file_id, caption, provider = cached
             try:
-                sent = await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
-                await save_music_file(message, key, sent)
+                await message.reply_audio(file_id, caption=caption, parse_mode='HTML')
+                logging.info('Music cache hit (Telegram file_id)')
                 return 'sent', provider
             except TelegramBadRequest as error:
                 if not any(marker in str(error).lower() for marker in (
@@ -414,7 +432,9 @@ async def search_music(message: Message, query: str, db=None, owner_id=None):
                             FSInputFile(path, filename='track' + extension), caption=caption, parse_mode='HTML',
                         )
                         write_music_cache(db, key, sent, caption, provider)
+                        logging.info('Music cache hit (local audio)')
                         return 'sent', provider
+        logging.info('Music cache miss; starting provider search')
         return await download_music(message, query, db, key, owner_id)
 
 
@@ -457,8 +477,8 @@ async def download_music(message: Message, query: str, db, key, owner_id):
                         caption=caption,
                         parse_mode='HTML',
                     )
-                    write_music_cache(db, key, sent, caption, provider)
                     await save_music_file(message, key, sent)
+                    write_music_cache(db, key, sent, caption, provider)
                     return 'sent', provider
                 except TelegramBadRequest as error:
                     upload_failed = True
