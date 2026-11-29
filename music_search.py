@@ -145,7 +145,13 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
         path = Path(folder) / 'track.mp3'
         cookie_args = []
         cookie_source = os.getenv('YOUTUBE_COOKIES_FILE', '').strip()
-        if cookie_source:
+        browser_profile = os.getenv('YOUTUBE_FIREFOX_PROFILE', '').strip()
+        if browser_profile:
+            profile_path = Path(browser_profile).expanduser().resolve()
+            if not (profile_path / 'cookies.sqlite').is_file():
+                raise FileNotFoundError('Firefox profile cookies.sqlite is missing')
+            cookie_args = ['--cookies-from-browser', f'firefox:{profile_path}']
+        elif cookie_source:
             cookie_copy = Path(folder) / 'cookies.txt'
             cookie_copy.touch(mode=0o600)
             shutil.copyfile(Path(cookie_source).expanduser(), cookie_copy)
