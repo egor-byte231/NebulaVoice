@@ -139,6 +139,16 @@ class YouTubeSignInRequired(RuntimeError):
 
 
 async def send_youtube_mp3(message: Message, query: str) -> bool:
+    try:
+        from ytmusicapi import YTMusic
+        songs = await asyncio.to_thread(lambda: YTMusic().search(query, filter='songs', limit=5))
+    except Exception as error:
+        raise RuntimeError('YouTube Music catalog search failed') from error
+    song = next((item for item in songs if re.fullmatch(r'[A-Za-z0-9_-]{11}', item.get('videoId') or '')), None)
+    if song is None:
+        return False
+
+    track_url = 'https://music.youtube.com/watch?v=' + song['videoId']
     local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
     downloader = str(local_downloader) if local_downloader.is_file() else 'yt-dlp'
     with tempfile.TemporaryDirectory() as folder:
@@ -162,7 +172,7 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
             '--match-filter', '!is_live & duration <= 1800',
             '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
             '--audio-quality', '192K', '--no-simulate', '--print', 'after_move:%(title)j',
-            '-o', str(path.with_suffix('.%(ext)s')), '--', 'ytsearch1:' + query,
+            '-o', str(path.with_suffix('.%(ext)s')), '--', track_url,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
@@ -181,7 +191,7 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
             raise RuntimeError(f'yt-dlp exited with status {process.returncode}')
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
             return False
-        title = query
+        title = song.get('title') or query
         if output.strip():
             try:
                 title = json.loads(output.splitlines()[-1]) or query
@@ -236,10 +246,10 @@ async def search_music(message: Message, query: str):
         except TelegramBadRequest:
             upload_failed = True
         except YouTubeSignInRequired:
-            return await message.reply('YouTube просить увійти в акаунт перед завантаженням аудіо.')
+            return await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
         except (OSError, RuntimeError, asyncio.TimeoutError) as error:
             logging.warning('YouTube music search failed (%s)', type(error).__name__)
-            failed.append('YouTube')
+            failed.append('YouTube Music')
 
         if upload_failed:
             return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
