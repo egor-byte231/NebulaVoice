@@ -209,9 +209,11 @@ async def send_youtube_mp3(message: Message, query: str) -> bool:
 async def search_music(message: Message, query: str):
     query = query.strip()
     if not query or len(query) > 160:
-        return await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
+        await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
+        return 'invalid', ''
     if SEARCH_SLOTS.locked():
-        return await message.reply('Зараз багато пошуків. Спробуй за кілька секунд.')
+        await message.reply('Зараз багато пошуків. Спробуй за кілька секунд.')
+        return 'busy', ''
 
     async with SEARCH_SLOTS:
         status = await message.reply('Завантажую...')
@@ -230,39 +232,44 @@ async def search_music(message: Message, query: str):
                     logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
                     failed.append(provider)
                 else:
-                    tracks.extend(track for track in result if track.page and track.title)
+                    tracks.extend((provider, track) for track in result if track.page and track.title)
 
             normalized_query = normalize(query)
-            matches = [track for track in tracks if exact_match(track, normalized_query)]
+            matches = [(provider, track) for provider, track in tracks if exact_match(track, normalized_query)]
             upload_failed = False
-            for track in matches:
+            for provider, track in matches:
                 if not (track.audio and track.license and track.artist):
                     continue
                 try:
-                    return await message.reply_audio(
+                    await message.reply_audio(
                         track.audio, title=track.title[:64], performer=track.artist[:64],
                         caption=html.escape(f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}') + '\n' + BOT_CREDIT,
                         parse_mode='HTML',
                     )
+                    return 'sent', provider
                 except TelegramBadRequest:
                     upload_failed = True
 
             try:
                 if await send_youtube_mp3(message, query):
-                    return
+                    return 'sent', 'YouTube Music'
             except TelegramBadRequest:
                 upload_failed = True
             except YouTubeSignInRequired:
-                return await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
+                await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
+                return 'sign_in', 'YouTube Music'
             except (OSError, RuntimeError, asyncio.TimeoutError) as error:
                 logging.warning('YouTube music search failed (%s)', type(error).__name__)
                 failed.append('YouTube Music')
 
             if upload_failed:
-                return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
+                await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
+                return 'upload_error', ''
             if failed:
-                return await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
-            return await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
+                await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
+                return 'provider_error', ''
+            await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
+            return 'not_found', ''
         finally:
             try:
                 await status.delete()
