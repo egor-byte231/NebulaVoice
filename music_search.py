@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import aiohttp
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import FSInputFile, Message
 
 AUDIUS = 'https://api.audius.co/v1'
@@ -214,50 +214,57 @@ async def search_music(message: Message, query: str):
         return await message.reply('Зараз багато пошуків. Спробуй за кілька секунд.')
 
     async with SEARCH_SLOTS:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
-            searches = {'Audius': audius(session, query), 'Openverse': openverse(session, query)}
-            client_id = os.getenv('JAMENDO_CLIENT_ID', '').strip()
-            if client_id:
-                searches['Jamendo'] = jamendo(session, query, client_id)
-            results = await asyncio.gather(*searches.values(), return_exceptions=True)
+        status = await message.reply('Завантажую...')
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+                searches = {'Audius': audius(session, query), 'Openverse': openverse(session, query)}
+                client_id = os.getenv('JAMENDO_CLIENT_ID', '').strip()
+                if client_id:
+                    searches['Jamendo'] = jamendo(session, query, client_id)
+                results = await asyncio.gather(*searches.values(), return_exceptions=True)
 
-        tracks = []
-        failed = []
-        for provider, result in zip(searches, results):
-            if isinstance(result, Exception):
-                logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
-                failed.append(provider)
-            else:
-                tracks.extend(track for track in result if track.page and track.title)
+            tracks = []
+            failed = []
+            for provider, result in zip(searches, results):
+                if isinstance(result, Exception):
+                    logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
+                    failed.append(provider)
+                else:
+                    tracks.extend(track for track in result if track.page and track.title)
 
-        normalized_query = normalize(query)
-        matches = [track for track in tracks if exact_match(track, normalized_query)]
-        upload_failed = False
-        for track in matches:
-            if not (track.audio and track.license and track.artist):
-                continue
+            normalized_query = normalize(query)
+            matches = [track for track in tracks if exact_match(track, normalized_query)]
+            upload_failed = False
+            for track in matches:
+                if not (track.audio and track.license and track.artist):
+                    continue
+                try:
+                    return await message.reply_audio(
+                        track.audio, title=track.title[:64], performer=track.artist[:64],
+                        caption=html.escape(f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}') + '\n' + BOT_CREDIT,
+                        parse_mode='HTML',
+                    )
+                except TelegramBadRequest:
+                    upload_failed = True
+
             try:
-                return await message.reply_audio(
-                    track.audio, title=track.title[:64], performer=track.artist[:64],
-                    caption=html.escape(f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}') + '\n' + BOT_CREDIT,
-                    parse_mode='HTML',
-                )
+                if await send_youtube_mp3(message, query):
+                    return
             except TelegramBadRequest:
                 upload_failed = True
+            except YouTubeSignInRequired:
+                return await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
+            except (OSError, RuntimeError, asyncio.TimeoutError) as error:
+                logging.warning('YouTube music search failed (%s)', type(error).__name__)
+                failed.append('YouTube Music')
 
-        try:
-            if await send_youtube_mp3(message, query):
-                return
-        except TelegramBadRequest:
-            upload_failed = True
-        except YouTubeSignInRequired:
-            return await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
-        except (OSError, RuntimeError, asyncio.TimeoutError) as error:
-            logging.warning('YouTube music search failed (%s)', type(error).__name__)
-            failed.append('YouTube Music')
-
-        if upload_failed:
-            return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
-        if failed:
-            return await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
-        return await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
+            if upload_failed:
+                return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
+            if failed:
+                return await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
+            return await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
+        finally:
+            try:
+                await status.delete()
+            except TelegramAPIError:
+                logging.warning('Could not delete music search status')
