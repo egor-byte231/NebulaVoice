@@ -378,16 +378,22 @@ class MiniApp:
         return web.json_response({'claims': entries, 'nextOffset': offset + 50 if len(rows) > 50 else None},
                                  headers={'Cache-Control': 'no-store'})
 
-    async def post_group_limit(self, user, fields, launch_param):
+    def group_limit_destination(self, uid, fields, launch_param):
         context, signature, _ = self.launch_context(fields, launch_param)
         group = re.fullmatch(r'g([1-9][0-9]{0,15})(?:_u([1-9][0-9]{0,15})_t([0-9]{1,11}))?', context)
         if not group or not hmac.compare_digest(self.sign(context), signature):
-            raise web.HTTPForbidden()
+            return None, False
         chat = -int(group[1])
-        uid = user['id']
         now = time.time()
         # A fresh link issued in response to this group member's Telegram update also proves the destination.
         bound = group[2] is not None and int(group[2]) == uid and -30 <= now - int(group[3]) <= 3600
+        return chat, bound
+
+    async def post_group_limit(self, user, fields, launch_param):
+        uid = user['id']
+        chat, bound = self.group_limit_destination(uid, fields, launch_param)
+        if chat is None:
+            raise web.HTTPForbidden()
         if not bound and not await self.is_group_member(chat, uid):
             raise web.HTTPForbidden()
         if self.send_group_limit is None:
@@ -421,7 +427,13 @@ class MiniApp:
             return await self.admin_profile_link(uid, payload['adminProfileId'])
         if 'adminBonusOffset' in payload:
             return await self.admin_bonus_claims(uid, payload['adminBonusOffset'])
-        chat, claim, referral = await self.scope(uid, fields, payload.get('launchParam'))
+        launch_param = payload.get('launchParam')
+        chat, claim, referral = await self.scope(uid, fields, launch_param)
+        group_chat, bound = self.group_limit_destination(uid, fields, launch_param)
+        group_title = None
+        if group_chat is not None and (bound or chat == group_chat):
+            labels = await self.admin_chat_labels([group_chat])
+            group_title = labels.get(group_chat, {}).get('name') or None
         await self.query(
             'INSERT OR IGNORE INTO mini_users(id,referred_by,write_allowed) VALUES (?,(SELECT id FROM mini_users WHERE id=?),?)',
             (uid, referral, int(user.get('allows_write_to_pm') is True)),
@@ -502,7 +514,7 @@ class MiniApp:
             'name': user.get('first_name') or 'друже',
             'settings': profile, 'bonus': balances,
             'uid': str(uid), 'chat': str(chat), 'history': history, 'stats': stats,
-            'quotas': quotas, 'bonusStartUrl': bonus_url,
+            'quotas': quotas, 'groupTitle': group_title, 'bonusStartUrl': bonus_url,
             'bonusOffer': {'personal': PERSONAL_BONUS if personal_bonus_available else 0,
                            'group': GROUP_BONUS if group_bonus_available else 0}, 'promptWriteAccess': prompt_write_access,
             'dailyUsed': self.daily_usage(chat), 'dailyLimit': self.daily_limit(chat),
