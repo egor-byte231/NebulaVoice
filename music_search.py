@@ -490,13 +490,16 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
     key = (message.bot.id, hashlib.sha256(normalized_query.encode()).hexdigest())
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
+        cache_reason = 'audio file missing'
         for extension in ('.mp3', '.m4a'):
             path = music_cache_path(key, extension)
             if not path.is_file():
                 continue
             metadata = read_music_metadata(db, key)
             if metadata is None:
+                cache_reason = 'audio exists but metadata is missing'
                 continue
+            logging.info('Music cache hit (local audio) key=%s message=%s', key[1][:12], message.message_id)
             cover = music_cache_path(key, '.jpg')
             title, performer = metadata.get('title'), metadata.get('performer')
             thumbnail = FSInputFile(cover) if cover.is_file() else None
@@ -517,9 +520,8 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
             )
             if title != metadata.get('title') or performer != metadata.get('performer'):
                 write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
-            logging.info('Music cache hit (local audio)')
             return 'sent', metadata['provider']
-        logging.info('Music cache miss; starting provider search')
+        logging.info('Music cache miss key=%s message=%s: %s', key[1][:12], message.message_id, cache_reason)
         return await download_music(message, query, key, owner_id, reply_markup)
 
 
