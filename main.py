@@ -5953,6 +5953,15 @@ def context_size(question,replied,history):
         return 25
     return 10 if needs_history(question,history,False) else 0
 
+def ukrainian_word_feedback(question):
+    return bool(re.fullmatch(
+        r'(?:будь ласка[,\s]+)?(?:пофіксіть|пофіксите|виправте|поправте)\s+'
+        r'(?:(?:ще|ше|будь ласка|деякі|кілька|укр\.?|українські|українських|слова|слів)[,\s]*)+[.!]*',
+        question.strip(), re.IGNORECASE,
+    ) and re.search(r'\b(?:слова|слів)\b', question, re.IGNORECASE)
+        and re.search(r'\b(?:укр|українські|українських)\b', question, re.IGNORECASE))
+
+
 async def generate_text(m,question,context='',group=False,history_context='',diagnostic=None,icebreaker=False):
     if diagnostic is None: diagnostic={'attempts':[]}
     
@@ -5974,6 +5983,7 @@ async def generate_text(m,question,context='',group=False,history_context='',dia
     elif history_context:
         base+=' Якщо для фактичної відповіді необхідна ще не надана історія, поверни рівно ІСТОРІЯ ПОТРІБНА.'
     if not simple:
+        base+=' Зауваження про роботу бота сприймай як фідбек. Коротко відреагуй; якщо бракує конкретного прикладу, попроси його. Не підбирай випадкові слова й не стверджуй, що виправив бота.'
         base+=' Вигуки ля, бля не є підметами. Не вигадуй стать чи співрозмовника. Здоров, здаров, злоров на початку репліки — привітання. Не змішуй кирилицю й латиницю без потреби.'
         if m.reply_to_message:
             base+=' Попередня відповідь бота — твоя репліка. Реагуй на відповідь користувача або його зустрічне питання; Reply не означає аналіз чату.'
@@ -6532,6 +6542,8 @@ async def text_message(m:Message):
     if not (mentioned or replied): return
     question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
     if not question: return
+    if ukrainian_word_feedback(question):
+        return await m.reply('Можеш скинути приклад, де бот неправильно розпізнав українське слово?')
     overview_add(m,requests=1)
     diagnostic={'attempts':[],'platform':'Azure VPS','history_capture':history_stats(chat),'telegram_privacy_mode':history_privacy}
     diag_started=time.monotonic()
