@@ -6033,7 +6033,8 @@ async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitte
     chat=m.chat.id
     inline=bool(getattr(m,'inline_message_id',None))
     keyboard=None if inline else miniapp.keyboard(m)
-    sent=await m.reply(html.escape(answer[:3700])+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() else ''),parse_mode='HTML',reply_markup=keyboard)
+    body=('Запит: '+html.escape(question)+'\n\nРезультат:\n' if inline else '')+html.escape(answer[:(3300 if inline else 3700)])
+    sent=await m.reply(body+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() else ''),parse_mode='HTML',reply_markup=keyboard)
     visible_tokens=0
     notify_limit=False
     if transmitted_input is not None:
