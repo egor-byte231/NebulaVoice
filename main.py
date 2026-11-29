@@ -2113,9 +2113,22 @@ async def text_message(m:Message):
 
 def ai_reply_context(reply):
     if not reply: return ''
-    parts=[reply.text or reply.caption or '']
-    if reply.audio:
-        parts.append('Аудіо: '+(reply.audio.title or reply.audio.file_name or 'невідома назва')+' — '+(reply.audio.performer or 'невідомий виконавець'))
+    parts=[]
+    media_type=next((label for field,label in (('video','відео'),('animation','анімація'),('audio','аудіо'),('voice','голосове'),('video_note','кружечок'),('photo','фото'),('document','файл')) if getattr(reply,field,None)),None)
+    if media_type:
+        parts.append('Тип повідомлення: '+media_type+'. Це медіа, надіслане ботом, а не його власне висловлювання. Не приписуй боту чи учасникам слова або зміст медіа, яких немає в наданих даних. Якщо зміст невідомий, не вигадуй його; історія чату не є доказом змісту медіа.')
+        source=getattr(reply,'reply_to_message',None)
+        if source:
+            user=source.from_user
+            if user: parts.append('Відправник початкового повідомлення: '+user.full_name)
+            if source.text or source.caption: parts.append('Початкове повідомлення: '+(source.text or source.caption))
+        if reply.audio:
+            parts.append('Аудіо: '+(reply.audio.title or reply.audio.file_name or 'невідома назва')+' — '+(reply.audio.performer or 'невідомий виконавець'))
+        if reply.caption: parts.append('Підпис медіа (не підтверджений зміст): '+reply.caption)
+    elif reply.text:
+        parts.append(reply.text)
+        if 'транскрипц' in reply.text.casefold():
+            parts.append('Транскрипція передає слова автора запису, а не власні слова бота.')
     return '\n'.join(p for p in parts if p)[:1500]
 
 
