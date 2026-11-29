@@ -5649,7 +5649,7 @@ async def icebreaker_monitor():
     with db:
         db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',('immediate_question_v1',))
         rollout = db.execute('INSERT OR IGNORE INTO icebreaker_migrations VALUES (?)',
-                             ('enable_questions_for_existing_groups_v1',))
+                             ('send_question_to_existing_groups_once_v2',))
         if rollout.rowcount:
             for (chat,) in db.execute('''
                 SELECT candidates.chat FROM (
@@ -5665,12 +5665,16 @@ async def icebreaker_monitor():
             ''').fetchall():
                 db.execute('''
                     INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL)
-                    ON CONFLICT(chat) DO UPDATE SET enabled=1,
-                    next_at=CASE WHEN icebreaker_settings.enabled=0 THEN excluded.next_at ELSE icebreaker_settings.next_at END
-                ''', (chat, time.time()+random.randint(300,600)))
+                    ON CONFLICT(chat) DO UPDATE SET enabled=1,next_at=excluded.next_at
+                ''', (chat, time.time()))
     while True:
         now=time.time()
-        for chat,last_question in db.execute('SELECT chat,last_question FROM icebreaker_settings WHERE enabled=1 AND next_at<=?',(now,)).fetchall():
+        for chat,last_question in db.execute('''
+            SELECT s.chat,s.last_question FROM icebreaker_settings s
+            WHERE s.enabled=1 AND s.next_at<=? AND NOT EXISTS (
+                SELECT 1 FROM publication_membership p WHERE p.chat=s.chat AND p.present=0
+            )
+        ''',(now,)).fetchall():
             if not enabled():
                 logging.info('Group question skipped: chat=%s bot disabled',chat)
                 continue
