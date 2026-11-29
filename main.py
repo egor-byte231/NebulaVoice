@@ -6031,7 +6031,8 @@ def icebreaker_quick_answer(question, original_question):
 
 async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input=None,day=None):
     chat=m.chat.id
-    keyboard=miniapp.keyboard(m)
+    inline=bool(getattr(m,'inline_message_id',None))
+    keyboard=None if inline else miniapp.keyboard(m)
     sent=await m.reply(html.escape(answer[:3700])+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() else ''),parse_mode='HTML',reply_markup=keyboard)
     visible_tokens=0
     notify_limit=False
@@ -6049,6 +6050,7 @@ async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitte
             notify_limit=0<left+bonus_before<=visible_tokens
         diagnostic['user_tokens']=visible_tokens
         diagnostic['bonus_tokens']=bonus_spent
+    if inline: return
     await miniapp.record(m,'text',tokens=visible_tokens)
     if notify_limit: await send_quota_notice(m,chat)
     if icebreaker and m.reply_to_message:
@@ -6246,6 +6248,7 @@ db.execute('CREATE TABLE IF NOT EXISTS quota_notice_cooldown (chat INTEGER PRIMA
 db.commit()
 
 async def send_quota_notice(m,chat,status=None):
+    if getattr(m,'inline_message_id',None): return await m.reply(quota_notice(chat))
     now=time.time()
     with db:
         claimed=db.execute('INSERT INTO quota_notice_cooldown(chat,sent_at) VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET sent_at=excluded.sent_at WHERE quota_notice_cooldown.sent_at<=?',(chat,now,now-600)).rowcount
@@ -7032,6 +7035,123 @@ async def diag_reset_middleware(handler,event,data):
     if event.from_user and event.from_user.id==OWNER and event.chat.type=='private' and (event.text or '').startswith('/'):
         diag_mode=None
     return await handler(event,data)
+
+from aiogram.types import InlineQuery, ChosenInlineResult, InlineQueryResultArticle, InputTextMessageContent
+from types import SimpleNamespace
+import secrets
+
+db.execute('CREATE TABLE IF NOT EXISTS inline_requests (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL, query TEXT NOT NULL, created REAL NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)')
+db.commit()
+
+@dp.inline_query()
+async def nebulla_inline(q:InlineQuery):
+    raw=q.query.strip()
+    match=re.match(r'^(найти|найди|знайти|запит|запрос|ai|ші)(?:\s+|$)(.*)    global history_session
+    session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+    try:
+        await local_initialize(session)
+    except BaseException:
+        await session.close()
+        raise
+    cloud_ready=True
+    history_session=session
+    global history_privacy
+    try:
+        me=await bot.get_me()
+        history_privacy='disabled' if me.can_read_all_group_messages else 'enabled' if me.can_read_all_group_messages is False else 'unknown'
+        logging.info('Telegram Privacy Mode: %s',history_privacy)
+    except Exception:
+        history_privacy='unknown'
+        logging.exception('Privacy Mode check failed')
+    try:
+        await miniapp.start()
+    except Exception:
+        logging.exception('Mini App startup failed')
+    db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
+    db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
+    db.commit()
+    logging.info('Local SQLite mode; cloud text worker disabled')
+    tasks=[asyncio.create_task(worker(i)) for i in range(40)]
+    tasks.append(asyncio.create_task(history_capture_worker()))
+    tasks.append(asyncio.create_task(audio_queue_restore()))
+    tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
+    if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
+    from scheduled_d1_backup import monitor as scheduled_backup_monitor
+    tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
+    tasks.append(asyncio.create_task(quota_reset_monitor()))
+    from music_search import music_cache_alert_monitor
+    tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
+    tasks.append(asyncio.create_task(daily_report_monitor()))
+    tasks.append(asyncio.create_task(deletion_watch_monitor()))
+    tasks.append(asyncio.create_task(icebreaker_monitor()))
+    if False:
+        await cloud_restore_reservations()
+        tasks.append(asyncio.create_task(cloud_reconcile()))
+    try: await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
+    finally:
+        for task in tasks: task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        await miniapp.close()
+        try:
+            if cloud_ready: await local_snapshot(session)
+        finally: await session.close()
+async def azure_entrypoint():
+    import fcntl
+    with open('nebula-runtime.lock','a') as runtime_lock:
+        fcntl.flock(runtime_lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        await main()
+
+if __name__=='__main__': asyncio.run(azure_entrypoint())
+,raw,re.I)
+    results=[]
+    if match and match.group(2).strip():
+        kind='music' if match.group(1).casefold() in {'найти','найди','знайти'} else 'ai'
+        query=match.group(2).strip()
+        if len(query)<= (160 if kind=='music' else 240):
+            rid=secrets.token_hex(16)
+            with db:
+                db.execute('DELETE FROM inline_requests WHERE created<?',(time.time()-86400,))
+                db.execute('INSERT INTO inline_requests VALUES (?,?,?,?,?,0)',(rid,q.from_user.id,kind,query,time.time()))
+            results.append(InlineQueryResultArticle(id=rid,title='🎵 Знайти пісню' if kind=='music' else '🤖 Запит до Nebulla AI',description=query,input_message_content=InputTextMessageContent(message_text='⏳ '+query,parse_mode=None),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⏳ Обробка після вибору',callback_data='inline_wait')]])))
+    else:
+        for kind,label,example in [('music','🎵 Найти','найти назва пісні'),('ai','🤖 Запит до ШІ','запит твоє питання')]:
+            results.append(InlineQueryResultArticle(id='help_'+kind,title=label,description=example,input_message_content=InputTextMessageContent(message_text='Введи @Nebulavcbot '+example,parse_mode=None)))
+    await q.answer(results,cache_time=0,is_personal=True)
+
+@dp.callback_query(F.data=='inline_wait')
+async def inline_wait(c:CallbackQuery):
+    await c.answer('Запит обробляється.')
+
+class InlineAIMessage:
+    def __init__(self,event):
+        self.inline_message_id=event.inline_message_id
+        self.from_user=event.from_user
+        self.chat=SimpleNamespace(id=event.from_user.id,type='private')
+        self.message_id=int(event.result_id[:8],16)
+        self.reply_to_message=None
+    async def reply(self,text,**kwargs):
+        return await bot.edit_message_text(text=text,inline_message_id=self.inline_message_id,parse_mode=kwargs.get('parse_mode'),reply_markup=None)
+
+@dp.chosen_inline_result()
+async def nebulla_inline_chosen(event:ChosenInlineResult):
+    if not event.inline_message_id: return
+    with db:
+        row=db.execute('SELECT kind,query FROM inline_requests WHERE id=? AND user_id=? AND claimed=0',(event.result_id,event.from_user.id)).fetchone()
+        if not row: return
+        if not db.execute('UPDATE inline_requests SET claimed=1 WHERE id=? AND claimed=0',(event.result_id,)).rowcount: return
+    kind,query=row
+    m=InlineAIMessage(event)
+    try:
+        if kind=='music':
+            await bot.edit_message_text(inline_message_id=event.inline_message_id,text='🎵 '+query+' — відкрий бота для пошуку.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити пошук',switch_inline_query_current_chat='найти '+query)]]))
+            return
+        overview_add(m,requests=1)
+        async with text_slots.slot():
+            await generate_text(m,query,diagnostic={'attempts':[],'platform':'Azure VPS inline'})
+    except Exception:
+        logging.exception('Inline request failed')
+        try: await m.reply('Не вдалося обробити запит.')
+        except Exception: pass
 
 async def main():
     global history_session
