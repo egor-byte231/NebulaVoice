@@ -7104,7 +7104,9 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
                     return MusicStatus()
                 async def reply_audio(self,audio,**kwargs):
                     sent=await bot.send_audio(OWNER,audio,**kwargs)
-                    await bot.edit_message_media(inline_message_id=event.inline_message_id,media=InputMediaAudio(media=sent.audio.file_id,caption=kwargs.get('caption'),parse_mode=kwargs.get('parse_mode')),reply_markup=None)
+                    label=' — '.join(x for x in (sent.audio.performer,sent.audio.title) if x) or query
+                    caption='🔎 Запит: '+html.escape(query)+'\n\n🎵 Знайдено: '+html.escape(label)+'\n\n'+(kwargs.get('caption') or 'via @Nebulavcbot')
+                    await bot.edit_message_media(inline_message_id=event.inline_message_id,media=InputMediaAudio(media=sent.audio.file_id,caption=caption,parse_mode='HTML'),reply_markup=None)
                     return sent
             await search_music(MusicMessage(),query,db=db,owner_id=OWNER)
             return
