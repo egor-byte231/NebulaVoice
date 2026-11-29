@@ -92,13 +92,27 @@ function balance(key, label) {
   }
   return el;
 }
-async function checkGroupBalance() {
-  const command = '/limit';
+async function checkGroupBalance(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
   try {
-    await navigator.clipboard.writeText(command);
-    tg.close();
+    const response = await fetch(new URL('api', document.baseURI), {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({initData: tg.initData, launchParam, postGroupLimit: true})
+    });
+    if (response.ok) {
+      tg.close();
+      return;
+    }
+    notice(response.status === 429
+      ? 'Зачекай кілька секунд і спробуй ще раз.'
+      : response.status === 403
+        ? 'Відкрий Mini App під свіжою відповіддю бота на твоє повідомлення в групі.'
+        : 'Не вдалося надіслати баланс у групу. Спробуй ще раз.', true);
   } catch {
-    notice('Закрий Mini App і надішли /limit у групі.');
+    notice('Не вдалося надіслати баланс у групу. Спробуй ще раз.', true);
+  } finally {
+    button.disabled = false;
   }
 }
 function changeSection(index) {
