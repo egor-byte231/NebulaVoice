@@ -1,13 +1,17 @@
 import asyncio
+import json
 import logging
 import os
 import re
+import signal
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import aiohttp
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import Message
+from aiogram.types import FSInputFile, Message
 
 AUDIUS = 'https://api.audius.co/v1'
 JAMENDO = 'https://api.jamendo.com/v3.0/tracks/'
@@ -129,6 +133,44 @@ def exact_match(track, query):
     return bool(title and query in {title, f'{title} {artist}'.strip(), f'{artist} {title}'.strip()})
 
 
+async def send_youtube_mp3(message: Message, query: str) -> bool:
+    local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
+    downloader = str(local_downloader) if local_downloader.is_file() else 'yt-dlp'
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'track.mp3'
+        process = await asyncio.create_subprocess_exec(
+            downloader, '--ignore-config', '--no-playlist', '--no-progress',
+            '--socket-timeout', '15', '--retries', '2', '--max-filesize', '45M',
+            '--match-filter', '!is_live & duration <= 1800',
+            '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
+            '--audio-quality', '192K', '--no-simulate', '--print', 'after_move:%(title)j',
+            '-o', str(path.with_suffix('.%(ext)s')), '--', 'ytsearch1:' + query,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=180)
+        finally:
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+        if process.returncode:
+            raise RuntimeError(f'yt-dlp exited with status {process.returncode}')
+        if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
+            return False
+        title = query
+        if output.strip():
+            try:
+                title = json.loads(output.splitlines()[-1]) or query
+            except (ValueError, UnicodeError):
+                pass
+        await message.reply_audio(FSInputFile(path, filename='track.mp3'), title=title[:64])
+        return True
+
+
 async def search_music(message: Message, query: str):
     query = query.strip()
     if not query or len(query) > 160:
@@ -167,6 +209,15 @@ async def search_music(message: Message, query: str):
                 )
             except TelegramBadRequest:
                 upload_failed = True
+
+        try:
+            if await send_youtube_mp3(message, query):
+                return
+        except TelegramBadRequest:
+            upload_failed = True
+        except (OSError, RuntimeError, asyncio.TimeoutError) as error:
+            logging.warning('YouTube music search failed (%s)', type(error).__name__)
+            failed.append('YouTube')
 
         if upload_failed:
             return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
