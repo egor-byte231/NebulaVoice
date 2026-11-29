@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import Message
 
 AUDIUS = 'https://api.audius.co/v1'
 JAMENDO = 'https://api.jamendo.com/v3.0/tracks/'
@@ -155,6 +155,7 @@ async def search_music(message: Message, query: str):
 
         normalized_query = normalize(query)
         matches = [track for track in tracks if exact_match(track, normalized_query)]
+        upload_failed = False
         for track in matches:
             if not (track.audio and track.license and track.artist):
                 continue
@@ -165,23 +166,10 @@ async def search_music(message: Message, query: str):
                     parse_mode=None,
                 )
             except TelegramBadRequest:
-                continue
+                upload_failed = True
 
-        if not tracks:
-            if failed:
-                return await message.reply('Збігів немає. Частина каталогів зараз недоступна: ' + ', '.join(failed) + '.')
-            return await message.reply('Пісню не знайдено. Спробуй додати виконавця.')
-        buttons = []
-        seen = set()
-        for track in matches + tracks:
-            if track.page in seen:
-                continue
-            seen.add(track.page)
-            label = f'{track.artist} — {track.title}' if track.artist else track.title
-            buttons.append([InlineKeyboardButton(text=label[:64], url=track.page)])
-            if len(buttons) == 5:
-                break
-        return await message.reply(
-            'Знайшов ці треки. Повний аудіофайл поки недоступний для надсилання.',
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+        if upload_failed:
+            return await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
+        if failed:
+            return await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
+        return await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
