@@ -2,16 +2,18 @@
 import asyncio
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 
+import aiohttp
 from aiogram import F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-EDIT_INTERVAL = 1.2
-MAX_DURATION = 180
+EDIT_INTERVAL = 0.7
+MAX_DURATION = 900
 MAX_TEXT = 2500
 PENDING_SECONDS = 600
 
@@ -46,11 +48,47 @@ def parse_cues(value):
             raise ValueError('Час має бути в секундах, наприклад 2.5-6.') from None
         previous_end = cues[-1].end if cues else 0
         if not (math.isfinite(start) and math.isfinite(end) and previous_end <= start < end <= MAX_DURATION):
-            raise ValueError('Фрагменти мають іти за часом, без перекриття, від 0 до 180 секунд.')
+            raise ValueError('Фрагменти мають іти за часом, без перекриття, від 0 до 900 секунд.')
         cues.append(Cue(start, end, text.strip()))
     if not cues or sum(len(cue.text) for cue in cues) + len(cues) > MAX_TEXT:
         raise ValueError('Додай від 1 до 2500 символів тексту з часовими позначками.')
     return tuple(cues)
+
+
+LRC_TIMESTAMP = re.compile(r'\[(\d{1,3}):([0-5]\d(?:\.\d{1,3})?)\]')
+
+
+def parse_lrc(value, duration):
+    timestamps = {}
+    for line in value.splitlines():
+        matches = list(LRC_TIMESTAMP.finditer(line))
+        if not matches:
+            continue
+        text = line[matches[-1].end():].strip()
+        for match in matches:
+            start = int(match[1]) * 60 + float(match[2])
+            if 0 <= start < duration:
+                timestamps[start] = text
+    points = sorted(timestamps)
+    return tuple(
+        Cue(start, points[index + 1] if index + 1 < len(points) else duration, timestamps[start])
+        for index, start in enumerate(points) if timestamps[start]
+    )
+
+
+async def find_synced_lyrics(audio):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+        async with session.get(
+            'https://lrclib.net/api/get-cached',
+            params={'track_name': audio.title, 'artist_name': audio.performer, 'duration': audio.duration},
+            headers={'User-Agent': 'NebulaVoice karaoke (https://github.com/egor-byte231/NebulaVoice)'},
+            allow_redirects=False,
+        ) as response:
+            if response.status == 404:
+                return ()
+            response.raise_for_status()
+            result = await response.json()
+    return parse_lrc(result.get('syncedLyrics') or '', audio.duration)
 
 
 def render_cues(cues, elapsed):
@@ -64,7 +102,7 @@ def render_cues(cues, elapsed):
         progress = (elapsed - cue.start) / (cue.end - cue.start)
         lines.append(cue.text[:max(1, int(len(cue.text) * progress))])
         break
-    return '\n'.join(lines)
+    return '\n'.join(lines)[-1800:]
 
 
 def keyboard(text, action):
@@ -82,16 +120,32 @@ def install_karaoke(dp, owner_id):
     async def karaoke_command(message):
         source = message.reply_to_message
         parts = (message.text or '').split(maxsplit=1)
-        if not source or not (source.audio or source.voice) or len(parts) < 2:
-            return await message.reply(
-                'Відповідай на аудіо командою /karaoke і додай часові фрагменти.\n\n'
-                '/karaoke\n0-3 | Спочатку\n3-7 | Так до-о-овго',
-                parse_mode=None,
-            )
-        try:
-            cues = parse_cues(parts[1])
-        except ValueError as error:
-            return await message.reply(str(error), parse_mode=None)
+        if not source or not (source.audio or source.voice):
+            return await message.reply('Надішли /karaoke у відповідь на аудіофайл із піснею.', parse_mode=None)
+        if len(parts) == 2:
+            try:
+                cues = parse_cues(parts[1])
+            except ValueError as error:
+                return await message.reply(str(error), parse_mode=None)
+        else:
+            audio = source.audio
+            if not audio or not audio.title or not audio.performer:
+                return await message.reply(
+                    'Для автоматичного пошуку потрібні назва й виконавець в аудіо. Спробуй файл від «найти».',
+                    parse_mode=None,
+                )
+            if not 0 < audio.duration <= MAX_DURATION:
+                return await message.reply('Караоке підтримує аудіо до 15 хвилин.', parse_mode=None)
+            try:
+                cues = await find_synced_lyrics(audio)
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                logging.warning('Karaoke lyrics lookup failed (%s)', type(error).__name__)
+                return await message.reply('Пошук тексту тимчасово недоступний.', parse_mode=None)
+            if not cues:
+                return await message.reply(
+                    'Текст із таймінгами для цієї версії пісні не знайдено. Можна додати свої рядки після /karaoke.',
+                    parse_mode=None,
+                )
         now = time.monotonic()
         for key, session in list(sessions.items()):
             if not session.running and session.expires <= now:
