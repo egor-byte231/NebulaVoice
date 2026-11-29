@@ -7045,6 +7045,7 @@ db.commit()
 
 @dp.inline_query()
 async def nebulla_inline(q:InlineQuery):
+    logging.info('INLINE query received: length=%s',len(q.query))
     raw=q.query.strip()
     match=re.match(r'^(найти|найди|знайти|запит|запрос|ai|ші)(?:\s+|$)(.*)',raw,re.I)
     results=[]
@@ -7061,6 +7062,7 @@ async def nebulla_inline(q:InlineQuery):
         for kind,label,example in [('music','🎵 Найти','найти назва пісні'),('ai','🤖 Запит до ШІ','запит твоє питання')]:
             results.append(InlineQueryResultArticle(id='help_'+kind,title=label,description=example,input_message_content=InputTextMessageContent(message_text='Введи @Nebulavcbot '+example,parse_mode=None)))
     await q.answer(results,cache_time=0,is_personal=True)
+    logging.info('INLINE results sent: %s',len(results))
 
 @dp.callback_query(F.data=='inline_wait')
 async def inline_wait(c:CallbackQuery):
@@ -7139,6 +7141,7 @@ async def main():
     if False:
         await cloud_restore_reservations()
         tasks.append(asyncio.create_task(cloud_reconcile()))
+    logging.info('INLINE startup: supported=%s updates=%s',(await bot.get_me()).supports_inline_queries,dp.resolve_used_update_types())
     try: await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
     finally:
         for task in tasks: task.cancel()
