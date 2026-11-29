@@ -128,10 +128,14 @@ class MiniApp:
         if context == 'private':
             return user_id, chat_type in ('private', 'sender', 'bot'), None
         group = re.fullmatch(r'g([1-9][0-9]{0,15})', context)
-        if group and chat_type in ('group', 'supergroup') and fields.get('chat_instance'):
+        if group:
             chat = -int(group[1])
             if await self.is_group_member(chat, user_id):
-                return chat, True, None
+                claim = chat_type in ('group', 'supergroup') and bool(fields.get('chat_instance'))
+                if not claim:
+                    logging.info('Mini App group scope authorized by signed link and membership')
+                return chat, claim, None
+            logging.info('Mini App group scope denied: membership not verified')
         referral = re.fullmatch(r'r([1-9][0-9]{0,15})', context)
         if referral and int(referral[1]) != user_id:
             return user_id, False, int(referral[1])
