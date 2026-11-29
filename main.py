@@ -6531,12 +6531,17 @@ async def owner_music_search(m:Message):
             candidate=(str(title),artist,url)
             if not any(c[2]==url for c in candidates): candidates.append(candidate)
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
+        logging.info('Music YouTube candidates after relevance filter: %s',len(youtube_candidates))
         candidates+=youtube_candidates[:10]
         if not candidates and not cached and not direct: return await status.edit_text('Не знайдено доступних повних композицій.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
         async def verify_track(candidate):
             title,artist,url=candidate
+            youtube=(urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}
+            def report(reason, **details):
+                if youtube: logging.info('Music YouTube title=%r artist=%r url=%s reason=%s details=%r',title,artist,url,reason,details)
+            report('probe started',auth='Firefox requested')
             async with probe_gate:
                 proc=None
                 try:
@@ -6544,26 +6549,37 @@ async def owner_music_search(m:Message):
                     proc=await asyncio.create_subprocess_exec(downloader,*auth,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
                     out,err=await asyncio.wait_for(proc.communicate(),25)
                     if proc.returncode:
+                        err_text=err.decode(errors='replace').lower()
+                        report('extractor failed',auth='rejected' if any(x in err_text for x in ('sign in','login required','cookies','authentication')) else 'unknown',exit_code=proc.returncode)
                         logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
                         return None
                     info=json.loads(out)
-                    if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower(): return None
+                    audio=any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in (info.get('formats') or []))
+                    report('metadata received',auth='extraction succeeded; login not independently verified',audio=audio,license=info.get('license'),duration=info.get('duration'),drm=info.get('has_drm'))
+                    if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower():
+                        report('DRM'); return None
                     duration=info.get('duration')
-                    if not isinstance(duration,(int,float)) or duration<30: return None
+                    if not isinstance(duration,(int,float)) or duration<30:
+                        report('duration missing or below 30 seconds'); return None
                     formats=info.get('formats') or []
                     original=any(str(f.get('format_id') or '').lower() in {'download','original'} and f.get('url') and not f.get('has_drm') for f in formats)
                     license_name=str(info.get('license') or '').strip().lower()
                     reusable=license_name in {'cc0','cc-by','cc-by-sa','cc-by-nc','cc-by-nc-sa','public domain','cc0-1.0','cc-by-4.0','cc-by-sa-4.0','cc-by-nc-4.0','cc-by-nc-sa-4.0'}
-                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} and license_name not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}: return None
+                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} and license_name not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}:
+                        report('reuse permission not confirmed',license=license_name); return None
                     if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}: reusable=True
                     if not original and info.get('downloadable') is not True and not reusable:
                         logging.warning('Music probe: download permission not confirmed for %s (license=%r, downloadable=%r, formats=%r)',url,license_name,info.get('downloadable'),[f.get('format_id') for f in formats])
                         return None
-                    if not original and not any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in formats): return None
+                    if not original and not audio:
+                        report('no usable audio stream'); return None
                     canonical=info.get('webpage_url') or url
                     result=(str(info.get('track') or title),str(info.get('artist') or artist),canonical)
-                    return result if relevance(result)>0 else None
+                    accepted=relevance(result)>0
+                    report('accepted' if accepted else 'relevance filter')
+                    return result if accepted else None
                 except (OSError,ValueError,asyncio.TimeoutError) as exc:
+                    report('probe exception',error=type(exc).__name__)
                     logging.warning('Music probe failed %s: %s',url,diag_safe(exc))
                     return None
                 finally:
