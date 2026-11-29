@@ -144,15 +144,79 @@ class YouTubeSignInRequired(RuntimeError):
     pass
 
 
-async def send_youtube_mp3(message: Message, query: str, key):
+async def find_youtube_song(query):
     try:
         from ytmusicapi import YTMusic
         songs = await asyncio.to_thread(lambda: YTMusic().search(query, filter='songs', limit=5))
     except Exception as error:
         raise RuntimeError('YouTube Music catalog search failed') from error
-    song = next((item for item in songs if re.fullmatch(r'[A-Za-z0-9_-]{11}', item.get('videoId') or '')), None)
+    return next((song for song in songs if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or '')), None)
+
+
+def song_title(title):
+    return title[:1].upper() + title[1:]
+
+
+def youtube_song_labels(song, fallback):
+    artists = ', '.join(artist['name'] for artist in (song.get('artists') or []) if artist.get('name'))
+    return song_title(song.get('title') or fallback), artists or None
+
+
+async def update_music_status(status, title, artist):
+    try:
+        label = f'{artist} — {title}' if artist else title
+        await status.edit_text(f'Завантажую аудіо...\n{label[:200]}', parse_mode=None)
+    except TelegramAPIError:
+        pass
+
+
+async def save_youtube_cover(song, key):
+    path = music_cache_path(key, '.jpg')
+    if path.is_file():
+        return FSInputFile(path)
+    thumbnails = sorted(
+        (item for item in (song.get('thumbnails') or [])
+         if 0 < (item.get('width') or 0) <= 320 and 0 < (item.get('height') or 0) <= 320),
+        key=lambda item: item['width'] * item['height'], reverse=True,
+    )
+    for item in thumbnails:
+        raw_url = item.get('url')
+        url = next((url for domain in ('googleusercontent.com', 'ytimg.com', 'ggpht.com')
+                    if (url := https_url(raw_url, domain))), '')
+        if not url:
+            continue
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+                async with session.get(url, allow_redirects=False) as response:
+                    if response.status != 200:
+                        continue
+                    cover = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        cover.extend(chunk)
+                        if len(cover) >= 200_000:
+                            break
+            if len(cover) >= 200_000 or not cover.startswith(b'\xff\xd8') or not cover.endswith(b'\xff\xd9'):
+                continue
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.incoming-') as temp:
+                temp.write(cover)
+                temp.flush()
+                try:
+                    os.link(temp.name, path)
+                except FileExistsError:
+                    pass
+            return FSInputFile(path)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+            continue
+    return None
+
+
+async def send_youtube_mp3(message: Message, query: str, key, status):
+    song = await find_youtube_song(query)
     if song is None:
         return False
+    title, performer = youtube_song_labels(song, query)
+    await update_music_status(status, title, performer)
 
     track_url = 'https://music.youtube.com/watch?v=' + song['videoId']
     local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
@@ -177,13 +241,13 @@ async def send_youtube_mp3(message: Message, query: str, key):
             '--socket-timeout', '15', '--retries', '2', '--max-filesize', '45M',
             '--match-filter', '!is_live & duration <= 1800',
             '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
-            '--audio-quality', '192K', '--no-simulate', '--print', 'after_move:%(title)j',
+            '--audio-quality', '192K', '--no-simulate',
             '-o', str(path.with_suffix('.%(ext)s')), '--', track_url,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
         try:
-            output, errors = await asyncio.wait_for(process.communicate(), timeout=180)
+            _, errors = await asyncio.wait_for(process.communicate(), timeout=180)
         finally:
             if process.returncode is None:
                 try:
@@ -200,14 +264,10 @@ async def send_youtube_mp3(message: Message, query: str, key):
             raise RuntimeError(f'yt-dlp exited with status {process.returncode}: {detail}')
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
             return False
-        title = song.get('title') or query
-        if output.strip():
-            try:
-                title = json.loads(output.splitlines()[-1]) or query
-            except (ValueError, UnicodeError):
-                pass
+        thumbnail = await save_youtube_cover(song, key)
         sent = await message.reply_audio(
             FSInputFile(path, filename='track.mp3'), title=title[:64],
+            performer=performer[:64] if performer else None, thumbnail=thumbnail,
             caption=BOT_CREDIT, parse_mode='HTML',
         )
         await save_music_file(message, key, sent, source=path)
@@ -412,11 +472,26 @@ async def search_music(message: Message, query: str, db=None, owner_id=None):
             metadata = read_music_metadata(db, key)
             if metadata is None:
                 continue
-            await message.reply_audio(
+            cover = music_cache_path(key, '.jpg')
+            title, performer = metadata.get('title'), metadata.get('performer')
+            thumbnail = FSInputFile(cover) if cover.is_file() else None
+            if metadata['provider'] == 'YouTube Music' and (not title or not performer):
+                try:
+                    song = await find_youtube_song(query)
+                    if song:
+                        title, performer = youtube_song_labels(song, title or query)
+                        if thumbnail is None:
+                            thumbnail = await save_youtube_cover(song, key)
+                except RuntimeError as error:
+                    logging.info('Could not restore cached track metadata (%s)', type(error).__name__)
+            sent = await message.reply_audio(
                 FSInputFile(path, filename='track' + extension),
-                title=metadata.get('title') or query[:64], performer=metadata.get('performer'),
+                title=song_title(title or query)[:64],
+                performer=performer[:64] if performer else None, thumbnail=thumbnail,
                 caption=metadata['caption'], parse_mode='HTML',
             )
+            if title != metadata.get('title') or performer != metadata.get('performer'):
+                write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
             logging.info('Music cache hit (local audio)')
             return 'sent', metadata['provider']
         logging.info('Music cache miss; starting provider search')
@@ -454,11 +529,12 @@ async def download_music(message: Message, query: str, key, owner_id):
                 if not (track.audio and track.license and track.artist):
                     continue
                 try:
+                    await update_music_status(status, track.title, track.artist)
                     caption = html.escape(
                         f'{track.artist[:180]} — {track.title[:180]}\n{track.license}\n{track.page[:400]}'
                     ) + '\n' + BOT_CREDIT
                     sent = await message.reply_audio(
-                        track.audio, title=track.title[:64], performer=track.artist[:64],
+                        track.audio, title=song_title(track.title)[:64], performer=track.artist[:64],
                         caption=caption,
                         parse_mode='HTML',
                     )
@@ -470,7 +546,7 @@ async def download_music(message: Message, query: str, key, owner_id):
                     failed.append(f'{provider} · надсилання аудіо в Telegram: {music_error_detail(error)}')
 
             try:
-                sent = await send_youtube_mp3(message, query, key)
+                sent = await send_youtube_mp3(message, query, key, status)
                 if sent:
                     write_music_metadata(key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
