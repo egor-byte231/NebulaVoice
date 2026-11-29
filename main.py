@@ -3113,7 +3113,12 @@ def validate_audio_result(j):
         raise RejectedTranscript('Порожня транскрипція')
     # Whisper can hallucinate subtitle credits on silence or background noise.
     credit=re.compile(r'(?im)^[^\S\r\n]*(?:субтитры\s+(?:создавал[аи]?|создал[аи]?|сделал[аи]?|подготовил[аи]?)|субтитри\s+(?:створив|створила|підготував|підготувала)|subtitles\s+by|captions\s+by)[^\S\r\n]*[:–-]?[^\S\r\n]*(?:(?:the[^\S\r\n]+)?amara\.org(?:[^\S\r\n]+community)?|dima[^\S\r\n]*torzok|дима[^\S\r\n]*торзок|[\w.-]{2,40})[^\S\r\n]*[.!]?[^\S\r\n]*$')
-    text=credit.sub('',text).strip()
+    credit_role=re.compile(
+        r"(?im)^[^\S\r\n]*(?:субтитрувальниця|субтитрувальник|субтитровщица|субтитровщик)"
+        r"(?:[^\S\r\n]*[:–—-][^\S\r\n]*|[^\S\r\n]+)"
+        r"[^\W\d_][^\W\d_’'ʼ-]*(?:[^\S\r\n]+[^\W\d_][^\W\d_’'ʼ-]*){0,2}[.!]?[^\S\r\n]*$"
+    )
+    text=credit_role.sub('',credit.sub('',text)).strip()
     if not text: raise RejectedTranscript('Порожня транскрипція')
     if prompt_echo(text): raise RejectedTranscript('Повторення старого промпту')
     if re.search(r'\b(?:bláď|bljať|blyat|bljad|blatj)\b',text,re.I) and not re.search(r'[А-Яа-яІіЇїЄєҐґ]',text):
