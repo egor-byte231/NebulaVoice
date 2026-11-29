@@ -7073,6 +7073,7 @@ class InlineAIMessage:
     def __init__(self,event):
         self.inline_message_id=event.inline_message_id
         self.from_user=event.from_user
+        self.sender_chat=None
         self.chat=SimpleNamespace(id=event.from_user.id,type='private')
         self.message_id=int(event.result_id[:8],16)
         self.reply_to_message=None
