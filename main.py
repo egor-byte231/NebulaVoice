@@ -4157,6 +4157,12 @@ async def azure_video(m,status,url,force_audio=False,music_title=None,music_arti
                 downloader=str(Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp') if music and (urlsplit(url).hostname or '').lower() in ('audiomack.com','www.audiomack.com','m.audiomack.com') and (Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp').is_file() else str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
                 if music:
+                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}:
+                        from urllib.parse import parse_qs
+                        vid=parse_qs(urlsplit(url).query).get('v',[''])[0]
+                        allowed={v.strip() for v in os.getenv('MUSIC_ALLOWED_YOUTUBE_IDS','').split(',') if re.fullmatch(r'[A-Za-z0-9_-]{11}',v.strip())}
+                        if vid not in allowed: raise ValueError('YouTube download permission not configured')
+                        args+=['--cookies-from-browser','firefox']
                     args+=['-f','bestaudio/best','-x','--audio-format','mp3','--write-info-json','--embed-metadata']
                 else:
                     args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
@@ -6499,6 +6505,13 @@ async def owner_music_search(m:Message):
                 if re.fullmatch(r'[A-Za-z0-9]+',tid):
                     direct.append((str(track.get('title') or ''),str((track.get('user') or {}).get('name') or ''),'https://api.audius.co/v1/tracks/'+tid+'/download'))
         direct=[c for c in direct if relevance(c)>0]
+        # Only owner-configured YouTube IDs with confirmed download and redistribution permission.
+        allowed_youtube={v.strip() for v in os.getenv('MUSIC_ALLOWED_YOUTUBE_IDS','').split(',') if re.fullmatch(r'[A-Za-z0-9_-]{11}',v.strip())}
+        for track in yt:
+            vid=str(track.get('videoId') or '')
+            if vid in allowed_youtube:
+                candidate=(str(track.get('title') or ''),' '.join(str(x.get('name') or '') for x in track.get('artists',[])),'https://www.youtube.com/watch?v='+vid)
+                if relevance(candidate)>0: direct.append(candidate)
         candidates=[]
         for entry in rows:
             if not isinstance(entry,dict): continue
