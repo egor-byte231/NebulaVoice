@@ -77,18 +77,36 @@ def parse_lrc(value, duration):
 
 
 async def find_synced_lyrics(audio):
+    duration = audio.duration.total_seconds() if hasattr(audio.duration, 'total_seconds') else audio.duration
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
         async with session.get(
             'https://lrclib.net/api/get-cached',
-            params={'track_name': audio.title, 'artist_name': audio.performer, 'duration': audio.duration},
+            params={'track_name': audio.title, 'artist_name': audio.performer, 'duration': round(duration)},
             headers={'User-Agent': 'NebulaVoice karaoke (https://github.com/egor-byte231/NebulaVoice)'},
             allow_redirects=False,
         ) as response:
-            if response.status == 404:
-                return ()
+            if response.status != 404:
+                response.raise_for_status()
+                result = await response.json()
+                if result.get('syncedLyrics'):
+                    return parse_lrc(result['syncedLyrics'], duration)
+        async with session.get(
+            'https://lrclib.net/api/search',
+            params={'track_name': audio.title, 'artist_name': audio.performer},
+            headers={'User-Agent': 'NebulaVoice karaoke (https://github.com/egor-byte231/NebulaVoice)'},
+            allow_redirects=False,
+        ) as response:
             response.raise_for_status()
-            result = await response.json()
-    return parse_lrc(result.get('syncedLyrics') or '', audio.duration)
+            results = await response.json()
+    identity = lambda text: ' '.join((text or '').casefold().split())
+    for result in results:
+        match_duration = result.get('duration')
+        if (identity(result.get('trackName')) == identity(audio.title)
+                and identity(result.get('artistName')) == identity(audio.performer)
+                and isinstance(match_duration, (int, float)) and abs(match_duration - duration) <= 3
+                and result.get('syncedLyrics')):
+            return parse_lrc(result['syncedLyrics'], duration)
+    return ()
 
 
 def render_cues(cues, elapsed):
@@ -134,7 +152,8 @@ def install_karaoke(dp, owner_id):
                     'Для автоматичного пошуку потрібні назва й виконавець в аудіо. Спробуй файл від «найти».',
                     parse_mode=None,
                 )
-            if not 0 < audio.duration <= MAX_DURATION:
+            duration = audio.duration.total_seconds() if hasattr(audio.duration, 'total_seconds') else audio.duration
+            if not 0 < duration <= MAX_DURATION:
                 return await message.reply('Караоке підтримує аудіо до 15 хвилин.', parse_mode=None)
             try:
                 cues = await find_synced_lyrics(audio)
