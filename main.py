@@ -4129,50 +4129,18 @@ async def audio_has_speech(path):
         return None
 
 azure_video_slots=asyncio.Semaphore(8)
-async def azure_video(m,status,url,force_audio=False,music_title=None,music_artist=None):
+async def azure_video(m,status,url):
     if not enabled(): return await mark_disabled(status)
-    from urllib.parse import urlsplit
     from aiogram.types import FSInputFile, ReplyParameters
-    music=force_audio or any((urlsplit(url).hostname or '').lower()==h or (urlsplit(url).hostname or '').lower().endswith('.'+h) for h in ('audiomack.com','soundcloud.com','music.youtube.com','bandcamp.com'))
     async with azure_video_slots:
         try:
             reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
             target={'chat_id':m.chat.id,'reply_parameters':reply}
             if m.is_topic_message and m.message_thread_id is not None: target['message_thread_id']=m.message_thread_id
-            if music:
-                db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
-                db.commit()
-                cached=db.execute('SELECT file_id,title,artist FROM music_file_cache WHERE bot_id=? AND url=?',(bot.id,url)).fetchone()
-                if cached:
-                    try:
-                        await bot.send_audio(audio=cached[0],title=cached[1],performer=cached[2],**target)
-                    except TelegramBadRequest as exc:
-                        if not any(x in str(exc).lower() for x in ('file identifier','file_id','file reference','wrong file')): raise
-                        db.execute('DELETE FROM music_file_cache WHERE bot_id=? AND url=?',(bot.id,url)); db.commit()
-                    else:
-                        try: await status.delete()
-                        except Exception: pass
-                        return
             with tempfile.TemporaryDirectory() as folder:
-                downloader=str(Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp') if music and (urlsplit(url).hostname or '').lower() in ('audiomack.com','www.audiomack.com','m.audiomack.com') and (Path.home()/ 'NebulaVoice' / '.audiomack-venv' / 'bin' / 'yt-dlp').is_file() else str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
+                downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
-                if music:
-                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}:
-                        # Recheck the license before downloading, not just at search time.
-                        probe=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--cookies-from-browser','firefox','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','15','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-                        try:
-                            out,_=await asyncio.wait_for(probe.communicate(),30)
-                            info=json.loads(out) if probe.returncode==0 else {}
-                            if info.get('has_drm') or str(info.get('license') or '').strip().lower() not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}:
-                                raise ValueError('YouTube reuse license not confirmed')
-                        finally:
-                            if probe.returncode is None:
-                                probe.kill()
-                                await probe.wait()
-                        args+=['--cookies-from-browser','firefox']
-                    args+=['-f','bestaudio/best','-x','--audio-format','mp3','--write-info-json','--embed-metadata']
-                else:
-                    args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
+                args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
                 args+=['-o',str(Path(folder)/'media.%(ext)s'),'--',url]
                 for attempt in range(3):
                     try:
@@ -4191,32 +4159,19 @@ async def azure_video(m,status,url,force_audio=False,music_title=None,music_arti
                         for partial in Path(folder).glob('media.*'):
                             if partial.is_file(): partial.unlink()
                         await asyncio.sleep(2**attempt)
-                files=list(Path(folder).glob('media.mp3' if music else 'media.mp4'))
+                files=list(Path(folder).glob('media.mp4'))
                 if len(files)!=1 or files[0].stat().st_size>25*1024*1024: raise ValueError('Media size or format')
                 reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
                 target={'chat_id':m.chat.id,'reply_parameters':reply}
                 if m.is_topic_message and m.message_thread_id is not None:
                     target['message_thread_id']=m.message_thread_id
-                if music:
-                    info={}
-                    try: info=json.loads((Path(folder)/'media.info.json').read_text(encoding='utf-8'))
-                    except (OSError,ValueError): pass
-                    title=str(info.get('track') or music_title or info.get('title') or 'Audio')[:128]
-                    artist=str(info.get('artist') or info.get('creator') or music_artist or info.get('uploader') or info.get('channel') or '')[:128]
-                    filename=re.sub(r'[^\w .()-]+','_', (artist+' - '+title).strip(' -'))[:150]+'.mp3'
-                    sent=await bot.send_audio(audio=FSInputFile(files[0],filename=filename),title=title,performer=artist or None,**target)
-                    if sent.audio:
-                        try:
-                            db.execute('INSERT OR REPLACE INTO music_file_cache VALUES (?,?,?,?,?)',(bot.id,url,sent.audio.file_id,title,artist or None)); db.commit()
-                        except sqlite3.Error: logging.exception('Music cache write failed')
-                else:
-                    await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
+                await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
                 try: await status.delete()
                 except Exception: pass
         except Exception as e:
             logging.warning('Azure media failed: %s',diag_safe(e))
             if 'drm protected' in str(e).lower():
-                return await status.edit_text('⚠️ Цей запис захищений DRM. Обери іншу доступну композицію.')
+                return await status.edit_text('⚠️ Це медіа захищене DRM.')
             return await status.edit_text('⚠️ Не вдалося завантажити медіа.')
 
 async def process_voice_inner(m,status,failures,selected,local_media=None,local_duration=None):
@@ -6394,224 +6349,10 @@ async def owner_command(m:Message):
     load_count_wait=False
     await m.answer('Панель власника',reply_markup=owner_menu())
 
-music_search_pending={}
-music_search_gate=asyncio.Semaphore(2)
-
 @dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
 async def owner_music_search(m:Message):
-    from urllib.parse import urlsplit
     if not m.from_user or m.from_user.id!=OWNER: return
-    query=(m.text or '').strip().split(maxsplit=1)
-    if len(query)<2: return await m.reply('Напиши: найти назва пісні')
-    term=query[1][:200]
-    status=await m.reply('🔎 Шукаю музику в усіх каталогах…')
-    try:
-        downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp')
-        if not Path(downloader).is_file(): downloader='yt-dlp'
-        from difflib import SequenceMatcher
-        def latin(value):
-            mapping=dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґ', ['a','b','v','g','d','e','e','zh','z','i','i','k','l','m','n','o','p','r','s','t','u','f','kh','ts','ch','sh','shch','','y','','e','yu','ya','i','i','ye','g']))
-            value=re.sub(r'\b(?:мияги|міягі)\b','miyagi',value.casefold())
-            return ''.join(mapping.get(c,c) for c in value)
-        def words(value):
-            return re.findall(r'\w+',latin(value))
-        query_words=words(term)
-        unwanted=re.compile(r'\b(?:cover|remix|karaoke|instrumental|sped up|slowed|nightcore|minus|кавер|ремикс|ремікс|минус|мінус|караоке|пародия|пародія)\b',re.I)
-        def relevance(candidate):
-            title,artist,url=candidate
-            if unwanted.search(title) and not unwanted.search(term): return 0
-            tokens=words(title+' '+artist)
-            scores=[max((SequenceMatcher(None,q,w).ratio() if len(q)>3 else float(q==w) for w in tokens),default=0) for q in query_words]
-            if not scores or min(scores)<0.74: return 0
-            return sum(scores)/len(scores)
-        async def show_candidates(candidates):
-            import secrets
-            token=secrets.token_hex(8)
-            now=time.monotonic()
-            for key,item in list(music_search_pending.items()):
-                if item[0]<now: music_search_pending.pop(key,None)
-            music_search_pending[token]=(now+300,m.chat.id,status.message_id,m,candidates)
-            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=(str(i+1)+'. '+artist+' — '+title)[:60],callback_data=f'nbmusic:{token}:{i}')] for i,(title,artist,url) in enumerate(candidates)]+[[InlineKeyboardButton(text='Скасувати',callback_data=f'nbmusic:{token}:cancel')]])
-            await status.edit_text('🎵 Обери композицію. Завантажуй лише треки, на які маєш дозвіл.',reply_markup=keyboard,parse_mode=None)
-        db.execute('CREATE TABLE IF NOT EXISTS music_file_cache (bot_id INTEGER, url TEXT, file_id TEXT NOT NULL, title TEXT, artist TEXT, PRIMARY KEY(bot_id,url))')
-        db.commit()
-        cached=[(t or '',a or '',u) for u,t,a in db.execute('SELECT url,title,artist FROM music_file_cache WHERE bot_id=?',(bot.id,)).fetchall()]
-        cached=sorted((c for c in cached if relevance(c)>=0.95),key=relevance,reverse=True)[:10]
-        if cached:
-            logging.info('Music cache hit: %s',len(cached))
-            return await show_candidates(cached)
-        async def catalog(name,url,params,headers=None):
-            try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
-                    async with session.get(url,params=params,headers=headers) as response:
-                        logging.info('Music catalog %s HTTP %s',name,response.status)
-                        if response.status!=200: return {}
-                        data=await response.json(content_type=None)
-                        if not isinstance(data,dict): return {}
-                        meta=data.get('headers') or {}
-                        logging.info('Music catalog %s count=%s api_status=%s error_code=%s',name,len(data.get('data') or data.get('results') or data.get('recordings') or []),meta.get('status'),meta.get('code'))
-                        return data
-            except Exception as exc:
-                logging.warning('Music catalog %s: %s',name,type(exc).__name__)
-                return {}
-        variants=list(dict.fromkeys([term,latin(term)]))
-        async def youtube_catalog():
-            try:
-                from ytmusicapi import YTMusic
-                return await asyncio.wait_for(asyncio.to_thread(lambda: YTMusic().search(variants[-1],filter='songs',limit=10)),15)
-            except Exception as exc:
-                logging.warning('Music catalog YouTube: %s',type(exc).__name__)
-                return []
-        yt,dz,mb=await asyncio.gather(youtube_catalog(),catalog('Deezer','https://api.deezer.com/search',{'q':variants[-1],'limit':10}),catalog('MusicBrainz','https://musicbrainz.org/ws/2/recording',{'query':re.sub(r'[^\w\s]',' ',variants[-1]),'fmt':'json','limit':10},{'User-Agent':'Nebulla/1.0 (https://t.me/Nebulavcbot)','Accept':'application/json'}))
-        metadata=[]
-        for t in yt:
-            metadata.append((str(t.get('title') or ''),' '.join(str(x.get('name') or '') for x in t.get('artists',[])),''))
-        for t in dz.get('data',[]):
-            metadata.append((str(t.get('title') or ''),str((t.get('artist') or {}).get('name') or ''),''))
-        for t in mb.get('recordings',[]):
-            metadata.append((str(t.get('title') or ''),' '.join(str(x.get('name') or '') for x in t.get('artist-credit',[])),''))
-        metadata=sorted((c for c in metadata if relevance(c)>=0.85),key=relevance,reverse=True)
-        for title,artist,_ in metadata[:2]:
-            if title and artist: variants.append(artist+' '+title)
-        variants=list(dict.fromkeys(variants))[:4]
-        jamendo_key=os.getenv('JAMENDO_CLIENT_ID','')
-        audius_key=os.getenv('AUDIUS_API_KEY','')
-        logging.info('Music credentials configured: Audius=%s Jamendo=%s; query variants=%s',bool(audius_key),bool(jamendo_key),len(variants))
-        async def soundcloud_search(q):
-            async with music_search_gate:
-                proc=None
-                try:
-                    proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--flat-playlist','--dump-single-json','--socket-timeout','10','--','scsearch20:'+q,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-                    out,err=await asyncio.wait_for(proc.communicate(),35)
-                    return json.loads(out).get('entries') or [] if proc.returncode==0 else []
-                except Exception as exc:
-                    logging.warning('Music SoundCloud search: %s',type(exc).__name__)
-                    return []
-                finally:
-                    if proc is not None and proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
-        async def sources(q):
-            async def empty(): return {}
-            return await asyncio.gather(soundcloud_search(q),catalog('Audius','https://api.audius.co/v1/tracks/search',{'query':q},{'x-api-key':audius_key}) if audius_key else empty(),catalog('Jamendo','https://api.jamendo.com/v3.0/tracks/',{'client_id':jamendo_key,'format':'json','search':q,'limit':20,'include':'licenses','audioformat':'mp32'}) if jamendo_key else empty())
-        batches=await asyncio.gather(*(sources(q) for q in variants))
-        rows=[t for sc,au,ja in batches for t in sc]
-        au={'data':[t for sc,au,ja in batches for t in au.get('data',[])]}
-        ja={'results':[t for sc,au,ja in batches for t in ja.get('results',[])]}
-        logging.info('Music catalogs: YouTube=%s Deezer=%s MusicBrainz=%s Audius=%s Jamendo=%s SoundCloud=%s',len(yt),len(dz.get('data',[])),len(mb.get('recordings',[])),len(au['data']),len(ja['results']),len(rows))
-        direct=[]
-        for track in ja.get('results',[]):
-            license_url=str(track.get('license_ccurl') or '')
-            if track.get('audiodownload_allowed') is True and re.match(r'^https?://creativecommons\\.org/(?:licenses/by/|publicdomain/zero/)',license_url):
-                url=track.get('audiodownload') or ''
-                if url.startswith('https://'):
-                    direct.append((str(track.get('name') or ''),str(track.get('artist_name') or ''),url))
-        for track in au.get('data',[]):
-            # Only explicitly downloadable, public-domain/CC0 records.
-            if track.get('is_downloadable') is True and str(track.get('license') or '').lower() in {'cc0','public domain'}:
-                tid=str(track.get('id') or '')
-                if re.fullmatch(r'[A-Za-z0-9]+',tid):
-                    direct.append((str(track.get('title') or ''),str((track.get('user') or {}).get('name') or ''),'https://api.audius.co/v1/tracks/'+tid+'/download'))
-        direct=[c for c in direct if relevance(c)>0]
-        youtube_candidates=[]
-        for track in yt:
-            vid=str(track.get('videoId') or '')
-            if re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
-                candidate=(str(track.get('title') or ''),' '.join(str(x.get('name') or '') for x in track.get('artists',[])),'https://www.youtube.com/watch?v='+vid)
-                if relevance(candidate)>0: youtube_candidates.append(candidate)
-        candidates=[]
-        for entry in rows:
-            if not isinstance(entry,dict): continue
-            title=entry.get('track') or entry.get('title')
-            artist=entry.get('artist') or entry.get('uploader') or ''
-            duration=entry.get('duration')
-            url=entry.get('webpage_url') or entry.get('url') or ''
-            if not title or not re.fullmatch(r'https://(?:soundcloud\.com/[^/?#]+/[^/?#]+|api\.soundcloud\.com/tracks/(?:soundcloud%3Atracks%3A)?[0-9]+)',url,re.I): continue
-            if isinstance(duration,(int,float)) and duration<30: continue
-            candidate=(str(title),artist,url)
-            if not any(c[2]==url for c in candidates): candidates.append(candidate)
-        candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
-        logging.info('Music YouTube candidates after relevance filter: %s',len(youtube_candidates))
-        candidates+=youtube_candidates[:10]
-        if not candidates and not cached and not direct: return await status.edit_text('Не знайдено доступних повних композицій.',parse_mode=None)
-        await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
-        probe_gate=asyncio.Semaphore(4)
-        async def verify_track(candidate):
-            title,artist,url=candidate
-            youtube=(urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}
-            def report(reason, **details):
-                if youtube: logging.info('Music YouTube title=%r artist=%r url=%s reason=%s details=%r',title,artist,url,reason,details)
-            report('probe started',auth='Firefox requested')
-            async with probe_gate:
-                proc=None
-                try:
-                    auth=['--cookies-from-browser','firefox'] if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} else []
-                    proc=await asyncio.create_subprocess_exec(downloader,*auth,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
-                    out,err=await asyncio.wait_for(proc.communicate(),25)
-                    if proc.returncode:
-                        err_text=err.decode(errors='replace').lower()
-                        report('extractor failed',auth='rejected' if any(x in err_text for x in ('sign in','login required','cookies','authentication')) else 'unknown',exit_code=proc.returncode)
-                        logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
-                        return None
-                    info=json.loads(out)
-                    audio=any(f.get('acodec') not in (None,'none') and not f.get('has_drm') and f.get('url') for f in (info.get('formats') or []))
-                    report('metadata received',auth='extraction succeeded; login not independently verified',audio=audio,license=info.get('license'),duration=info.get('duration'),drm=info.get('has_drm'))
-                    if info.get('has_drm') or 'drm protected' in err.decode(errors='replace').lower():
-                        report('DRM'); return None
-                    duration=info.get('duration')
-                    if not isinstance(duration,(int,float)) or duration<30:
-                        report('duration missing or below 30 seconds'); return None
-                    formats=info.get('formats') or []
-                    original=any(str(f.get('format_id') or '').lower() in {'download','original'} and f.get('url') and not f.get('has_drm') for f in formats)
-                    license_name=str(info.get('license') or '').strip().lower()
-                    reusable=license_name in {'cc0','cc-by','cc-by-sa','cc-by-nc','cc-by-nc-sa','public domain','cc0-1.0','cc-by-4.0','cc-by-sa-4.0','cc-by-nc-4.0','cc-by-nc-sa-4.0'}
-                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} and license_name not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}:
-                        report('reuse permission not confirmed',license=license_name); return None
-                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}: reusable=True
-                    if not original and info.get('downloadable') is not True and not reusable:
-                        logging.warning('Music probe: download permission not confirmed for %s (license=%r, downloadable=%r, formats=%r)',url,license_name,info.get('downloadable'),[f.get('format_id') for f in formats])
-                        return None
-                    if not original and not audio:
-                        report('no usable audio stream'); return None
-                    canonical=info.get('webpage_url') or url
-                    result=(str(info.get('track') or title),str(info.get('artist') or artist),canonical)
-                    accepted=relevance(result)>0
-                    report('accepted' if accepted else 'relevance filter')
-                    return result if accepted else None
-                except (OSError,ValueError,asyncio.TimeoutError) as exc:
-                    report('probe exception',error=type(exc).__name__)
-                    logging.warning('Music probe failed %s: %s',url,diag_safe(exc))
-                    return None
-                finally:
-                    if proc is not None and proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
-        async with music_search_gate:
-            checked=await asyncio.gather(*(verify_track(candidate) for candidate in candidates))
-        candidates=list(dict.fromkeys(cached+direct+[candidate for candidate in checked if candidate is not None]))[:10]
-        if not candidates: return await status.edit_text('Знайдено композиції, але не підтверджено доступність дозволеного завантаження. Причина може бути в DRM, дозволах або помилці джерела.',parse_mode=None)
-        return await show_candidates(candidates)
-    except Exception as exc:
-        logging.warning('Music search failed: %s',diag_safe(exc))
-        await status.edit_text('⚠️ Помилка пошуку: '+str(diag_safe(exc))[:500],parse_mode=None)
-
-@dp.callback_query(F.data.startswith('nbmusic:'))
-async def owner_music_pick(c:CallbackQuery):
-    if c.from_user.id!=OWNER: return await c.answer('Лише для власника',show_alert=True)
-    _,token,choice=c.data.split(':',2)
-    item=music_search_pending.get(token)
-    if not item or item[0]<time.monotonic() or not c.message or (c.message.chat.id,c.message.message_id)!=(item[1],item[2]):
-        return await c.answer('Пошук застарів',show_alert=True)
-    if choice=='cancel':
-        music_search_pending.pop(token,None)
-        await c.answer()
-        return await c.message.edit_text('Пошук скасовано.')
-    if not choice.isdigit() or int(choice)>=len(item[4]): return await c.answer('Невідомий результат')
-    music_search_pending.pop(token,None)
-    await c.answer()
-    await c.message.edit_text('⏳ Завантажую музику…',reply_markup=None)
-    title,artist,url=item[4][int(choice)]
-    await azure_video(item[3],c.message,url,force_audio=True,music_title=title,music_artist=artist)
+    await m.reply('Пошук наразі недоступний.')
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
@@ -6658,7 +6399,7 @@ async def text_message(m:Message):
         candidate=candidate.rstrip('.,;!?)]}')
         try:
             p=urlsplit(candidate)
-            video_link=p.scheme=='https' and p.hostname in {'youtube.com','www.youtube.com','m.youtube.com','youtu.be','tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com','instagram.com','www.instagram.com','facebook.com','www.facebook.com','m.facebook.com','fb.watch','fb.com','x.com','www.x.com','twitter.com','www.twitter.com','mobile.twitter.com','t.co','reddit.com','www.reddit.com','old.reddit.com','redd.it','v.redd.it','pinterest.com','www.pinterest.com','pin.it','twitch.tv','www.twitch.tv','clips.twitch.tv','vimeo.com','www.vimeo.com','player.vimeo.com','dailymotion.com','www.dailymotion.com','dai.ly','snapchat.com','www.snapchat.com','t.snapchat.com','soundcloud.com','www.soundcloud.com','m.soundcloud.com','on.soundcloud.com','audiomack.com','www.audiomack.com','m.audiomack.com'} and not p.username and not p.password and p.port in (None,443) and not any(c.isspace() for c in candidate)
+            video_link=p.scheme=='https' and p.hostname in {'youtube.com','www.youtube.com','m.youtube.com','youtu.be','tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com','instagram.com','www.instagram.com','facebook.com','www.facebook.com','m.facebook.com','fb.watch','fb.com','x.com','www.x.com','twitter.com','www.twitter.com','mobile.twitter.com','t.co','reddit.com','www.reddit.com','old.reddit.com','redd.it','v.redd.it','pinterest.com','www.pinterest.com','pin.it','twitch.tv','www.twitch.tv','clips.twitch.tv','vimeo.com','www.vimeo.com','player.vimeo.com','dailymotion.com','www.dailymotion.com','dai.ly','snapchat.com','www.snapchat.com','t.snapchat.com'} and not p.username and not p.password and p.port in (None,443) and not any(c.isspace() for c in candidate)
             if video_link:
                 media_url=candidate
                 break
