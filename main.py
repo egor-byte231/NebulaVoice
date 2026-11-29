@@ -6352,7 +6352,9 @@ async def owner_command(m:Message):
 @dp.message(F.text.regexp(r'(?i)^найти(?:\s|$)'),F.chat.type.in_({'group','supergroup','private'}))
 async def owner_music_search(m:Message):
     if not m.from_user or m.from_user.id!=OWNER: return
-    await m.reply('Пошук наразі недоступний.')
+    from music_search import search_music
+
+    await search_music(m, (m.text or '')[len('найти'):])
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
