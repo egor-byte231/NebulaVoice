@@ -102,7 +102,7 @@ async def jamendo(session, query, client_id):
         'track_type': 'all', 'audiodlformat': 'mp32',
     })
     if data.get('headers', {}).get('status') != 'success':
-        raise ValueError('Jamendo rejected the request')
+        raise ValueError(f"Jamendo відхилив запит, код API: {data.get('headers', {}).get('code', 'невідомий')}")
     return [
         Track(row.get('name') or '', row.get('artist_name') or '',
               https_url(row.get('shareurl'), 'jamendo.com'),
@@ -338,20 +338,32 @@ MUSIC_UNAVAILABLE = 'Функція тимчасово недоступна.'
 
 
 def music_error_detail(error):
-    if isinstance(error, aiohttp.ClientResponseError):
-        return f'HTTP {error.status}'
-    if isinstance(error, asyncio.TimeoutError):
-        return 'Перевищено час очікування'
-    if isinstance(error, YouTubeSignInRequired):
-        return 'YouTube Music вимагає входу перед завантаженням'
-    if isinstance(error, RuntimeError) and str(error).startswith('yt-dlp exited with status '):
-        return str(error)
-    if isinstance(error, FileNotFoundError):
-        return 'Файл профілю Firefox або виконуваний файл не знайдено'
-    if isinstance(error, TelegramBadRequest):
-        detail = re.sub(r'https?://\S+', '[URL]', error.message)
-        return f'TelegramBadRequest: {detail[:400]}'
-    return type(error).__name__
+    parts = []
+    current = error
+    while current is not None and len(parts) < 3:
+        kind = type(current).__name__
+        if isinstance(current, aiohttp.ClientResponseError):
+            detail = f'HTTP {current.status} {current.message}'.strip()
+        elif isinstance(current, YouTubeSignInRequired):
+            detail = 'YouTube Music заблокував завантаження: потрібен вхід в акаунт'
+        elif isinstance(current, asyncio.TimeoutError):
+            detail = 'Перевищено час очікування'
+        elif isinstance(current, TelegramAPIError):
+            detail = current.message
+        elif isinstance(current, OSError) and current.strerror:
+            detail = f'код {current.errno}: {current.strerror}'
+        else:
+            detail = str(current)
+        detail = re.sub(r'https?://[^\s<>"\x27]+', '[URL приховано]', detail)
+        detail = re.sub(
+            r'(?i)\b(authorization|bearer|cookie|token|client_id|api[-_ ]?key|password|secret)'
+            r'(\s*[:=]\s*|\s+bearer\s+|\s+)([^\s,;]+)',
+            r'\1=[приховано]', detail,
+        )
+        detail = ' '.join(detail.split())[:500]
+        parts.append(f'{kind}: {detail}' if detail else kind)
+        current = current.__cause__
+    return ' → '.join(parts)
 
 
 async def report_music_error(message, owner_id, details):
@@ -364,7 +376,7 @@ async def report_music_error(message, owner_id, details):
         source = f'https://t.me/c/{str(chat.id)[4:]}/{message.message_id}'
     else:
         source = f'Чат {chat.id}, повідомлення {message.message_id}'
-    body = '⚠️ Помилка команди «найти»\n' + '\n'.join(details) + '\n\nЗапит: ' + source
+    body = '⚠️ Помилка команди «найти»\n' + '\n'.join(details)[:3500] + '\n\nЗапит: ' + source
     try:
         await message.bot.send_message(owner_id, body[:4000], parse_mode=None)
     except (TelegramAPIError, asyncio.TimeoutError) as error:
@@ -426,7 +438,7 @@ async def download_music(message: Message, query: str, db, key, owner_id):
             for provider, result in zip(searches, results):
                 if isinstance(result, Exception):
                     logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
-                    failed.append(f'{provider}: {music_error_detail(result)}')
+                    failed.append(f'{provider} · пошук у каталозі: {music_error_detail(result)}')
                 else:
                     tracks.extend((provider, track) for track in result if track.page and track.title)
 
@@ -450,7 +462,7 @@ async def download_music(message: Message, query: str, db, key, owner_id):
                     return 'sent', provider
                 except TelegramBadRequest as error:
                     upload_failed = True
-                    failed.append(f'{provider}: {music_error_detail(error)}')
+                    failed.append(f'{provider} · надсилання аудіо в Telegram: {music_error_detail(error)}')
 
             try:
                 sent = await send_youtube_mp3(message, query, key)
@@ -459,9 +471,9 @@ async def download_music(message: Message, query: str, db, key, owner_id):
                     return 'sent', 'YouTube Music'
             except TelegramBadRequest as error:
                 upload_failed = True
-                failed.append(f'YouTube Music: {music_error_detail(error)}')
+                failed.append(f'YouTube Music · надсилання аудіо в Telegram: {music_error_detail(error)}')
             except YouTubeSignInRequired as error:
-                await report_music_error(message, owner_id, failed + [music_error_detail(error)])
+                await report_music_error(message, owner_id, failed + [f'YouTube Music · авторизація: {music_error_detail(error)}'])
                 await message.reply(MUSIC_UNAVAILABLE)
                 return 'sign_in', 'YouTube Music'
             except (OSError, RuntimeError, asyncio.TimeoutError) as error:
