@@ -343,6 +343,7 @@ HELP_PAGES={
 'privacy':('🔒 Приватність','Для роботи ШІ контекст може передаватися зовнішнім API. Не публікуй конфіденційні дані. Бот може обліковувати активність, вступ і вихід учасників групи та зберігати контекст діалогів.'),
 'commands':('📋 Основні команди','/start — початок роботи.\n/help — це меню.\nнайти назва пісні — пошук аудіофайлу.\n/limit — ліміти.\n/ai_stats — особиста статистика у ЛС.\n/premium — особистий Premium.\n/paysupport — підтримка платежів у ЛС.'),
 'admin':('🛡 Адміністрація групи','Команди діють у поточній групі. Обери підрозділ.'),
+'personal_display':('⚙️ Особисте оформлення','Налаштування транскрипцій і відповідей ШІ в особистому чаті.'),
 'admin_display':('⚙️ Налаштування оформлення','Окремі перемикачі попередження та кнопки Mini App для транскрипцій і відповідей ШІ.'),
 'admin_ai':('🤖 Керування ШІ','/ai_on — увімкнути текстовий ШІ.\n/ai_off — вимкнути ШІ та очистити історію.\n/ai_stats — статистика ШІ групи.'),
 'admin_activity':('🎲 Активність групи','/questions_on — увімкнути автоматичні запитання.\n/questions_off — вимкнути їх. Глобальний графік задає власник бота.'),
@@ -378,6 +379,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     children=list(HELP_CHILDREN.get(page,[]))
     owner,admin,quiet=access
     if page=='root':
+        if admin_chat is None and chat_id==user_id: children.append(('⚙️ Оформлення','personal_display'))
         if admin: children.append(('🛡 Адміністрація групи','admin'))
         if owner: children.append(('🔐 Власник бота','owner'))
         if quiet: children.append(('🤫 Тихе додавання','quiet'))
@@ -385,6 +387,8 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
+    if page=='personal_display' and chat_id==user_id:
+        rows.extend(display_keyboard(user_id).inline_keyboard)
     if page=='admin_display' and admin_chat is not None:
         rows.extend(display_keyboard(admin_chat).inline_keyboard)
     if page=='quiet':
@@ -400,7 +404,7 @@ async def help_command(m:Message):
     overview_user(m)
     if not m.from_user: return
     access=await help_access(m.chat,m.from_user)
-    body,keyboard=help_view('root',access,m.from_user.id)
+    body,keyboard=help_view('root',access,m.from_user.id,chat_id=m.chat.id)
     await m.reply(body,parse_mode=None,reply_markup=keyboard)
 
 @dp.callback_query(F.data.startswith('helpnav:'))
@@ -420,6 +424,7 @@ async def help_navigation(c:CallbackQuery):
             if active: db.execute('DELETE FROM silent_add_users WHERE user_id=?',(c.from_user.id,))
             else: db.execute('INSERT OR IGNORE INTO silent_add_users VALUES (?)',(c.from_user.id,))
         page='quiet'
+    if page=='personal_display' and (c.message.chat.type!='private' or c.message.chat.id!=c.from_user.id): return await c.answer('Недоступно',show_alert=True)
     if not help_allowed(page,access): return await c.answer('Недостатньо прав.',show_alert=True)
     if c.message.chat.type in ('group','supergroup') and page.startswith('admin'):
         body,keyboard=help_view(page,access,c.from_user.id,c.message.chat.id)
@@ -5265,21 +5270,23 @@ def display_keyboard(chat):
         rows.append([InlineKeyboardButton(text=('🟢 ' if active else '🔴 ')+label+(' · ВКЛ' if active else ' · ВИКЛ'),callback_data=f'display:{chat}:{key}')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-DISPLAY_BODY='⚙️ Налаштування оформлення\n\nНатисни кнопку, щоб увімкнути або вимкнути відповідний елемент у цій групі.'
+DISPLAY_BODY='⚙️ Налаштування оформлення\n\nНатисни кнопку, щоб увімкнути або вимкнути відповідний елемент у цьому чаті.'
 
-@dp.message(Command('display_settings'),F.chat.type.in_({'group','supergroup'}))
+@dp.message(Command('display_settings'),F.chat.type.in_({'private','group','supergroup'}))
 async def display_settings_command(m:Message):
-    if not await group_admin(m): return
+    if m.chat.type!='private' and not await group_admin(m): return
     await m.reply(DISPLAY_BODY,parse_mode=None,reply_markup=display_keyboard(m.chat.id))
 
 @dp.callback_query(F.data.startswith('display:'))
 async def display_toggle(c:CallbackQuery):
     if not c.message: return await c.answer()
     parts=c.data.split(':')
-    if len(parts)!=3 or parts[2] not in DISPLAY_SETTINGS or not re.fullmatch(r'-[0-9]+',parts[1]): return await c.answer()
+    if len(parts)!=3 or parts[2] not in DISPLAY_SETTINGS or not re.fullmatch(r'-?[0-9]+',parts[1]): return await c.answer()
     chat,key=int(parts[1]),parts[2]
     if c.message.chat.id!=chat and not (c.message.chat.type=='private' and c.message.chat.id==c.from_user.id): return await c.answer('Недоступно',show_alert=True)
-    if not (await help_access(c.message.chat,c.from_user,chat))[1]: return await c.answer('Недостатньо прав.',show_alert=True)
+    if chat>0:
+        if c.message.chat.type!='private' or chat!=c.from_user.id or c.message.chat.id!=chat: return await c.answer('Недостатньо прав.',show_alert=True)
+    elif not (await help_access(c.message.chat,c.from_user,chat))[1]: return await c.answer('Недостатньо прав.',show_alert=True)
     with db:
         db.execute('INSERT INTO group_display VALUES (?,?,?) ON CONFLICT(chat,setting) DO UPDATE SET enabled=excluded.enabled',(chat,key,int(not display_enabled(chat,key))))
     await c.answer('Налаштування збережено')
@@ -6072,7 +6079,7 @@ async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitte
     inline=bool(getattr(m,'inline_message_id',None))
     keyboard=None if inline or not display_enabled(chat,'text_app') else miniapp.keyboard(m)
     body=('Запит: '+html.escape(question)+'\n\nРезультат:\n' if inline else '')+html.escape(answer[:(3300 if inline else 3700)])
-    sent=await m.reply(body+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() and display_enabled(chat,'text_notice') else ''),parse_mode='HTML',reply_markup=keyboard)
+    sent=await m.reply(body+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() and (inline or display_enabled(chat,'text_notice')) else ''),parse_mode='HTML',reply_markup=keyboard)
     visible_tokens=0
     notify_limit=False
     if transmitted_input is not None:
