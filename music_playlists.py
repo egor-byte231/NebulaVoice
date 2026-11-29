@@ -6,7 +6,7 @@ from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 
 from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
 
-COMMAND = re.compile(r'^/my(?:плейлист|playlist)(?:@\w+)?\s*$', re.IGNORECASE)
+COMMAND = re.compile(r'^/myplaylist(?:@\w+)?\s*$', re.IGNORECASE)
 SEARCH = re.compile(r'^найти\s+(.+)$', re.IGNORECASE | re.DOTALL)
 PAGE_SIZE = 8
 
@@ -134,7 +134,7 @@ def install_playlists(dp, db, owner_id):
             if action == 'pick':
                 options = playlists()
                 if not options:
-                    return await callback.answer('Спочатку створи плейлист через /myплейлист.', show_alert=True)
+                    return await callback.answer('Спочатку створи плейлист через /myplaylist.', show_alert=True)
                 await callback.answer()
                 rows = [[button(name, f'save:{playlist_id}')] for playlist_id, name in options]
                 rows.append([button('Скасувати', 'cancel')])
