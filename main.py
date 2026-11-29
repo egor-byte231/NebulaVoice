@@ -4158,10 +4158,17 @@ async def azure_video(m,status,url,force_audio=False,music_title=None,music_arti
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
                 if music:
                     if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}:
-                        from urllib.parse import parse_qs
-                        vid=parse_qs(urlsplit(url).query).get('v',[''])[0]
-                        allowed={v.strip() for v in os.getenv('MUSIC_ALLOWED_YOUTUBE_IDS','').split(',') if re.fullmatch(r'[A-Za-z0-9_-]{11}',v.strip())}
-                        if vid not in allowed: raise ValueError('YouTube download permission not configured')
+                        # Recheck the license before downloading, not just at search time.
+                        probe=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--cookies-from-browser','firefox','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','15','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                        try:
+                            out,_=await asyncio.wait_for(probe.communicate(),30)
+                            info=json.loads(out) if probe.returncode==0 else {}
+                            if info.get('has_drm') or str(info.get('license') or '').strip().lower() not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}:
+                                raise ValueError('YouTube reuse license not confirmed')
+                        finally:
+                            if probe.returncode is None:
+                                probe.kill()
+                                await probe.wait()
                         args+=['--cookies-from-browser','firefox']
                     args+=['-f','bestaudio/best','-x','--audio-format','mp3','--write-info-json','--embed-metadata']
                 else:
@@ -6505,13 +6512,12 @@ async def owner_music_search(m:Message):
                 if re.fullmatch(r'[A-Za-z0-9]+',tid):
                     direct.append((str(track.get('title') or ''),str((track.get('user') or {}).get('name') or ''),'https://api.audius.co/v1/tracks/'+tid+'/download'))
         direct=[c for c in direct if relevance(c)>0]
-        # Only owner-configured YouTube IDs with confirmed download and redistribution permission.
-        allowed_youtube={v.strip() for v in os.getenv('MUSIC_ALLOWED_YOUTUBE_IDS','').split(',') if re.fullmatch(r'[A-Za-z0-9_-]{11}',v.strip())}
+        youtube_candidates=[]
         for track in yt:
             vid=str(track.get('videoId') or '')
-            if vid in allowed_youtube:
+            if re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
                 candidate=(str(track.get('title') or ''),' '.join(str(x.get('name') or '') for x in track.get('artists',[])),'https://www.youtube.com/watch?v='+vid)
-                if relevance(candidate)>0: direct.append(candidate)
+                if relevance(candidate)>0: youtube_candidates.append(candidate)
         candidates=[]
         for entry in rows:
             if not isinstance(entry,dict): continue
@@ -6524,6 +6530,7 @@ async def owner_music_search(m:Message):
             candidate=(str(title),artist,url)
             if not any(c[2]==url for c in candidates): candidates.append(candidate)
         candidates=sorted((c for c in candidates if relevance(c)>0),key=relevance,reverse=True)[:20]
+        candidates+=youtube_candidates[:10]
         if not candidates and not cached and not direct: return await status.edit_text('Не знайдено доступних повних композицій.',parse_mode=None)
         await status.edit_text('🔎 Перевіряю доступність композицій та DRM…')
         probe_gate=asyncio.Semaphore(4)
@@ -6532,7 +6539,8 @@ async def owner_music_search(m:Message):
             async with probe_gate:
                 proc=None
                 try:
-                    proc=await asyncio.create_subprocess_exec(downloader,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+                    auth=['--cookies-from-browser','firefox'] if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} else []
+                    proc=await asyncio.create_subprocess_exec(downloader,*auth,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--socket-timeout','10','-f','bestaudio/best','--',url,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
                     out,err=await asyncio.wait_for(proc.communicate(),25)
                     if proc.returncode:
                         logging.warning('Music probe rejected %s: %s',url,diag_safe(err.decode(errors='replace')))
@@ -6545,6 +6553,8 @@ async def owner_music_search(m:Message):
                     original=any(str(f.get('format_id') or '').lower() in {'download','original'} and f.get('url') and not f.get('has_drm') for f in formats)
                     license_name=str(info.get('license') or '').strip().lower()
                     reusable=license_name in {'cc0','cc-by','cc-by-sa','cc-by-nc','cc-by-nc-sa','public domain','cc0-1.0','cc-by-4.0','cc-by-sa-4.0','cc-by-nc-4.0','cc-by-nc-sa-4.0'}
+                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'} and license_name not in {'creative commons attribution license (reuse allowed)','creative commons attribution','cc-by','cc-by-4.0','public domain','cc0'}: return None
+                    if (urlsplit(url).hostname or '').lower() in {'www.youtube.com','youtube.com'}: reusable=True
                     if not original and info.get('downloadable') is not True and not reusable:
                         logging.warning('Music probe: download permission not confirmed for %s (license=%r, downloadable=%r, formats=%r)',url,license_name,info.get('downloadable'),[f.get('format_id') for f in formats])
                         return None
