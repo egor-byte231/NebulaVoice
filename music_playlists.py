@@ -1,7 +1,7 @@
 import re
 
 from aiogram import F
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 
 from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
@@ -173,21 +173,20 @@ def install_playlists(dp, db, owner_id):
             options = playlists(user_id)
             if not options:
                 return await callback.answer('Спочатку створи плейлист через /myplaylist.', show_alert=True)
-            rows = [[button(name, f'save:{playlist_id}')] for playlist_id, name in options]
-            rows.append([button('Скасувати', 'cancel')])
-            try:
-                picker = await callback.bot.send_message(
-                    user_id, 'Обери плейлист.', reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-                )
-            except TelegramAPIError:
-                return await callback.answer('Відкрий приватний чат із @Nebulavcbot і натисни /start.', show_alert=True)
-            picks[user_id] = (picker.message_id, match[1])
-            return await callback.answer('Вибери плейлист у приватному чаті.')
+            await callback.answer()
+            rows = [[menu_button(user_id, name, f'save:{playlist_id}')] for playlist_id, name in options]
+            rows.append([menu_button(user_id, 'Скасувати', 'cancel')])
+            picker = await message.reply(
+                'Обери плейлист.', reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+            )
+            picks[(message.chat.id, user_id)] = (picker.message_id, match[1])
+            return
         if action in ('save', 'cancel'):
-            selection = picks.get(user_id)
+            key = (message.chat.id, user_id)
+            selection = picks.get(key)
             if not selection or selection[0] != message.message_id:
                 return await callback.answer('Цей вибір застарів. Натисни «Додати в плейлист» ще раз.', show_alert=True)
-            picks.pop(user_id, None)
+            picks.pop(key, None)
             if action == 'save':
                 added = add_track(user_id, int(args[0]), selection[1])
                 await callback.answer('Пісню додано.' if added else 'Пісня вже є або плейлист недоступний.')
