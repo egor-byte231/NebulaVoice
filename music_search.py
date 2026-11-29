@@ -194,7 +194,10 @@ async def send_youtube_mp3(message: Message, query: str, key):
         if b'sign in to confirm' in errors.lower():
             raise YouTubeSignInRequired()
         if process.returncode:
-            raise RuntimeError(f'yt-dlp exited with status {process.returncode}')
+            lines = errors.decode(errors='replace').splitlines()
+            detail = next((line for line in reversed(lines) if line.startswith('ERROR:')), '')
+            detail = re.sub(r'https?://\S+', '[URL]', detail)[:400]
+            raise RuntimeError(f'yt-dlp exited with status {process.returncode}: {detail}')
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
             return False
         title = song.get('title') or query
@@ -331,13 +334,50 @@ def write_music_cache(db, key, sent, caption, provider):
         logging.exception('Could not save music file cache')
 
 
-async def search_music(message: Message, query: str, db=None):
+MUSIC_UNAVAILABLE = 'Функція тимчасово недоступна.'
+
+
+def music_error_detail(error):
+    if isinstance(error, aiohttp.ClientResponseError):
+        return f'HTTP {error.status}'
+    if isinstance(error, asyncio.TimeoutError):
+        return 'Перевищено час очікування'
+    if isinstance(error, YouTubeSignInRequired):
+        return 'YouTube Music вимагає входу перед завантаженням'
+    if isinstance(error, RuntimeError) and str(error).startswith('yt-dlp exited with status '):
+        return str(error)
+    if isinstance(error, FileNotFoundError):
+        return 'Файл профілю Firefox або виконуваний файл не знайдено'
+    if isinstance(error, TelegramBadRequest):
+        detail = re.sub(r'https?://\S+', '[URL]', error.message)
+        return f'TelegramBadRequest: {detail[:400]}'
+    return type(error).__name__
+
+
+async def report_music_error(message, owner_id, details):
+    if owner_id is None:
+        return
+    chat = message.chat
+    if chat.type != 'private' and chat.username:
+        source = f'https://t.me/{chat.username}/{message.message_id}'
+    elif chat.type == 'supergroup' and str(chat.id).startswith('-100'):
+        source = f'https://t.me/c/{str(chat.id)[4:]}/{message.message_id}'
+    else:
+        source = f'Чат {chat.id}, повідомлення {message.message_id}'
+    body = '⚠️ Помилка команди «найти»\n' + '\n'.join(details) + '\n\nЗапит: ' + source
+    try:
+        await message.bot.send_message(owner_id, body[:4000], parse_mode=None)
+    except (TelegramAPIError, asyncio.TimeoutError) as error:
+        logging.warning('Could not notify owner about music error (%s)', type(error).__name__)
+
+
+async def search_music(message: Message, query: str, db=None, owner_id=None):
     query = query.strip()
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
     if db is None:
-        return await download_music(message, query, None, None)
+        return await download_music(message, query, None, None, owner_id)
 
     normalized_query = ' '.join(query.casefold().split())
     key = (message.bot.id, hashlib.sha256(normalized_query.encode()).hexdigest())
@@ -363,12 +403,12 @@ async def search_music(message: Message, query: str, db=None):
                         )
                         write_music_cache(db, key, sent, caption, provider)
                         return 'sent', provider
-        return await download_music(message, query, db, key)
+        return await download_music(message, query, db, key, owner_id)
 
 
-async def download_music(message: Message, query: str, db, key):
+async def download_music(message: Message, query: str, db, key, owner_id):
     if SEARCH_SLOTS.locked():
-        await message.reply('Зараз багато пошуків. Спробуй за кілька секунд.')
+        await message.reply(MUSIC_UNAVAILABLE)
         return 'busy', ''
 
     async with SEARCH_SLOTS:
@@ -386,7 +426,7 @@ async def download_music(message: Message, query: str, db, key):
             for provider, result in zip(searches, results):
                 if isinstance(result, Exception):
                     logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
-                    failed.append(provider)
+                    failed.append(f'{provider}: {music_error_detail(result)}')
                 else:
                     tracks.extend((provider, track) for track in result if track.page and track.title)
 
@@ -408,28 +448,33 @@ async def download_music(message: Message, query: str, db, key):
                     write_music_cache(db, key, sent, caption, provider)
                     await save_music_file(message, key, sent)
                     return 'sent', provider
-                except TelegramBadRequest:
+                except TelegramBadRequest as error:
                     upload_failed = True
+                    failed.append(f'{provider}: {music_error_detail(error)}')
 
             try:
                 sent = await send_youtube_mp3(message, query, key)
                 if sent:
                     write_music_cache(db, key, sent, BOT_CREDIT, 'YouTube Music')
                     return 'sent', 'YouTube Music'
-            except TelegramBadRequest:
+            except TelegramBadRequest as error:
                 upload_failed = True
-            except YouTubeSignInRequired:
-                await message.reply('YouTube Music просить увійти в акаунт перед завантаженням аудіо.')
+                failed.append(f'YouTube Music: {music_error_detail(error)}')
+            except YouTubeSignInRequired as error:
+                await report_music_error(message, owner_id, failed + [music_error_detail(error)])
+                await message.reply(MUSIC_UNAVAILABLE)
                 return 'sign_in', 'YouTube Music'
             except (OSError, RuntimeError, asyncio.TimeoutError) as error:
                 logging.warning('YouTube music search failed (%s)', type(error).__name__)
-                failed.append('YouTube Music')
+                failed.append(f'YouTube Music: {music_error_detail(error)}')
 
             if upload_failed:
-                await message.reply('Знайшов аудіофайл, але Telegram не зміг його прийняти.')
+                await report_music_error(message, owner_id, failed)
+                await message.reply(MUSIC_UNAVAILABLE)
                 return 'upload_error', ''
             if failed:
-                await message.reply('Повного аудіофайлу не знайдено. Частина каталогів недоступна: ' + ', '.join(failed) + '.')
+                await report_music_error(message, owner_id, failed)
+                await message.reply(MUSIC_UNAVAILABLE)
                 return 'provider_error', ''
             await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
             return 'not_found', ''
