@@ -6066,7 +6066,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     if simple:
         ordered=sorted(ordered,key=lambda r: 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B') else 1)
     ordered=sorted(ordered,key=lambda r: 0 if r[0]=='SenseNova' else 1 if r[0]=='Vireonix' else 2)
+    drafts_received=0
     for route in ordered+[("Local Qwen",)]:
+        if drafts_received>=2: break
         if group and not group_enabled(chat): return
         name=route[0]
         local=name=='Local Qwen'
@@ -6120,67 +6122,69 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 prompt=usage.get('prompt_tokens',usage.get('input_tokens'))
                 if not isinstance(prompt,int): prompt=max(0,actual-(len(str((data.get('choices') or [{}])[0].get('message',{}).get('content','')).encode('utf-8'))+3)//4)
                 system_est=round(min(actual,max(0,prompt))*system_size/max(1,user_size))
-                text_charge(day,name,actual,category='user',system_tokens=system_est)
+                text_charge(day,name,actual,category='retry' if drafts_received else 'user',system_tokens=system_est)
             choice=data['choices'][0]
             if choice.get('finish_reason') in ('length','max_tokens'):
+                drafts_received+=1
                 attempt['status']='rejected: truncated response'
-                break
+                continue
             answer=choice['message']['content']
             if not isinstance(answer,str) or not answer.strip(): continue
+            drafts_received+=1
             if not re.search(r'[А-Яа-яЁёІіЇїЄєҐґ]',answer) and re.search(r'\b(?:sorry|cannot|can.t|unable|won.t)\b',answer,re.I):
                 attempt['status']='rejected: response language'
-                break
+                continue
             answer=re.sub(r'(?im)^[ \t]*(?:Модель|Model|Провайдер|Provider):[^\n]*$', '', answer).strip()
             if SENSENOVA_SELF_INTRO.match(answer): answer=TEXT_IDENTITY
             if not answer or re.search(r'(?i)/ai_model|(?:обрана|выбранная) модель.{0,100}(?:недоступна|не доступна)',answer):
                 block('text:'+name,60)
                 attempt['status']='rejected: provider message'
-                break
+                continue
         except Exception as e:
             text_api_failure(name,503)
             logging.warning('Text AI %s: %s',name,type(e).__name__)
             continue
         if icebreaker and re.search(r'(?i)\b(?:вста(?:ти|в|ла|ли|не|нуть)|встала?\s+б|встали\s+б|встать|встал[аи]?(?:\s+бы)?|прокину(?:тися|вся|лася)|проснуться)\s+(?:спати|спать|заснути|уснуть)\b',answer):
             attempt['status']='rejected: contradictory action'
-            break
+            continue
         if icebreaker and re.search(r'(?i)(?:інформаці[їі]|информации|даних|данных|контексту|контекста).{0,35}(?:недостатньо|недостаточно|не вистачає|не хватает)|(?:недостатньо|недостаточно|не вистачає|не хватает).{0,35}(?:інформаці[їі]|информации|даних|данных|контексту|контекста)',answer):
             attempt['status']='rejected: icebreaker context refusal'
-            break
+            continue
         if icebreaker and re.search(r'(?i)не (?:бачу|вижу|маю|имею).{0,70}(?:чат|істор|истор|інформац|информац|контекст)|(?:подаси|надай|надайте|пришли|предоставь|предоставьте|скинь).{0,40}(?:істор|истор|контекст)|не (?:можу|могу).{0,35}(?:сказати|сказать|оцінити|оценить).{0,40}(?:хто|кто|учасник|участник)',answer):
             attempt['status']='rejected: icebreaker analysis instead of reaction'
-            break
+            continue
         if icebreaker and re.search(r'(?i)дай(?:те)? знати|дай(?:те)? знать|якщо треба розгорнути|если нужно раскрыть|чим (?:можу )?допомогти|чем (?:могу )?помочь|щось веселить|что смешит',answer):
             attempt['status']='rejected: generic support phrase'
-            break
+            continue
         if icebreaker and (re.search(r'(?i)(?:я (?:вже |уже )?(?:забув|забыла?|забыл)|не пам[’\u0027]ятаю|не помню).{0,60}(?:про що|о ч[её]м|контекст|питан|вопрос)',answer) or (re.search(r'(?i)\b(?:кавка|квака|кава|кофе|кофейок)\b',answer) and not re.search(r'(?i)\b(?:кава|каву|кави|кавка|кофе|кофейок|coffee)\b',context+' '+question))):
             attempt['status']='rejected: icebreaker context contradiction or unrelated coffee'
-            break
+            continue
         if not icebreaker and context and re.search(r'(?i)\b(?:будем|будемо|давай|давайте|а если|а якщо|может|може)\b',question) and not re.search(r'(?i)істор|истори|переписк|аналіз|анализ|доказ|пруф|хто сказав|кто сказал|чи правда|правда ли',question) and re.search(r'(?i)(?:в історії|в истории|в переписке|у переписці).{0,90}(?:немає|нет|не було|не было|відсутн|отсутств)|(?:немає|нет).{0,40}(?:підстав|оснований)',answer):
             attempt['status']='rejected: factual analysis instead of conversational response'
-            break
+            continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
         if quality_error:
             attempt['status']='rejected: '+quality_error
             logging.warning('Text AI %s: %s',name,quality_error)
             if quality_error!='requested questions missing': text_api_failure(name,503)
-            break
+            continue
         if re.search(r'(?i)(?:@|(?:https?://)?(?:t\.me|telegram\.me)/)[a-z0-9_]*bot\b|tg://resolve\?domain=[a-z0-9_]*bot\b',answer):
             attempt['status']='blocked external bot reference'
             logging.info('Text AI %s: external bot reference rejected',name)
-            break
+            continue
         if re.fullmatch(r'історія(?:\s+потрібна)?[.!]?',answer.strip(),re.I):
             attempt['status']='rejected: missing history'
-            break
+            continue
         if not icebreaker and context and re.search(r'як там люди|как там люди|хто себе як|кто себя как|хто.*повод|кто.*вед[её]т|атмосфер',question,re.I) and re.search(r'люди.{0,30}різні|люди.{0,30}разные|хтось.{0,30}зайнятий|хтось.{0,30}відпочиває|кто-то.{0,30}отдыхает',answer,re.I):
-            break
+            continue
         if group and not group_enabled(chat): return
         transmitted_input=(local_messages if local else messages)[-1]['content']
         await deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input,day)
         text_api_health[name]=0
         diagnostic['selected']=name+' • '+model
         return
-    else:
+    if not drafts_received:
         return await m.reply('Текстовий ШІ тимчасово недоступний.')
     await m.reply('Не вдалося підготувати текстову відповідь.')
 def premium_price(chat):
