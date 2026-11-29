@@ -383,7 +383,18 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         if admin: children.append(('🛡 Адміністрація групи','admin'))
         if owner: children.append(('🔐 Власник бота','owner'))
         if quiet: children.append(('🤫 Тихе додавання','quiet'))
-    rows=[[InlineKeyboardButton(text=label,callback_data='helpnav:'+key+(':'+str(admin_chat) if admin_chat is not None else ''))] for label,key in children]
+    rows=[]
+    compact_labels={'text':'🤖 Текстовий ШІ','music':'🎵 Музика','activity':'🎲 Активність','limits':'📊 Ліміти','premium':'💎 Premium','admin_ai':'🤖 ШІ','admin_activity':'🎲 Запитання','admin_pay':'⭐ Premium'}
+    pending=[]
+    for label,key in children:
+        button=InlineKeyboardButton(text=compact_labels.get(key,label),callback_data='helpnav:'+key+(':'+str(admin_chat) if admin_chat is not None else ''))
+        if key in {'personal_display','admin','owner','quiet','admin_display'}:
+            if pending: rows.append(pending); pending=[]
+            rows.append([button])
+        else:
+            pending.append(button)
+            if len(pending)==2: rows.append(pending); pending=[]
+    if pending: rows.append(pending)
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
