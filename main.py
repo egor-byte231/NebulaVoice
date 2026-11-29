@@ -7046,63 +7046,7 @@ db.commit()
 @dp.inline_query()
 async def nebulla_inline(q:InlineQuery):
     raw=q.query.strip()
-    match=re.match(r'^(найти|найди|знайти|запит|запрос|ai|ші)(?:\s+|$)(.*)    global history_session
-    session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
-    try:
-        await local_initialize(session)
-    except BaseException:
-        await session.close()
-        raise
-    cloud_ready=True
-    history_session=session
-    global history_privacy
-    try:
-        me=await bot.get_me()
-        history_privacy='disabled' if me.can_read_all_group_messages else 'enabled' if me.can_read_all_group_messages is False else 'unknown'
-        logging.info('Telegram Privacy Mode: %s',history_privacy)
-    except Exception:
-        history_privacy='unknown'
-        logging.exception('Privacy Mode check failed')
-    try:
-        await miniapp.start()
-    except Exception:
-        logging.exception('Mini App startup failed')
-    db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
-    db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
-    db.commit()
-    logging.info('Local SQLite mode; cloud text worker disabled')
-    tasks=[asyncio.create_task(worker(i)) for i in range(40)]
-    tasks.append(asyncio.create_task(history_capture_worker()))
-    tasks.append(asyncio.create_task(audio_queue_restore()))
-    tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
-    if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
-    from scheduled_d1_backup import monitor as scheduled_backup_monitor
-    tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
-    tasks.append(asyncio.create_task(quota_reset_monitor()))
-    from music_search import music_cache_alert_monitor
-    tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
-    tasks.append(asyncio.create_task(daily_report_monitor()))
-    tasks.append(asyncio.create_task(deletion_watch_monitor()))
-    tasks.append(asyncio.create_task(icebreaker_monitor()))
-    if False:
-        await cloud_restore_reservations()
-        tasks.append(asyncio.create_task(cloud_reconcile()))
-    try: await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
-    finally:
-        for task in tasks: task.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True)
-        await miniapp.close()
-        try:
-            if cloud_ready: await local_snapshot(session)
-        finally: await session.close()
-async def azure_entrypoint():
-    import fcntl
-    with open('nebula-runtime.lock','a') as runtime_lock:
-        fcntl.flock(runtime_lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        await main()
-
-if __name__=='__main__': asyncio.run(azure_entrypoint())
-,raw,re.I)
+    match=re.match(r'^(найти|найди|знайти|запит|запрос|ai|ші)(?:\s+|$)(.*)',raw,re.I)
     results=[]
     if match and match.group(2).strip():
         kind='music' if match.group(1).casefold() in {'найти','найди','знайти'} else 'ai'
