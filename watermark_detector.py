@@ -1,40 +1,77 @@
-"""Experimental local image signal inspection; not a SynthID decoder."""
+"""Local forensic measurements, not a universal watermark decoder."""
 import asyncio
 import io
 import logging
+import json
+import hashlib
+import sqlite3
+import math
 from aiogram import F
 from aiogram.filters import Command
 
 MAX_BYTES = 10 * 1024 * 1024
 
-def inspect_image(data):
+def provenance(data, fmt):
+    try:
+        import c2pa
+        mime = {"JPEG":"image/jpeg","PNG":"image/png","WEBP":"image/webp"}.get(fmt)
+        if not mime:
+            return {"status":"unsupported format"}
+        with c2pa.Reader(mime, io.BytesIO(data)) as reader:
+            report = json.loads(reader.json())
+        return {"status":"manifest read; trust not inferred", "validation_state":report.get("validation_state"), "validation_status":report.get("validation_status", []), "active_manifest":report.get("active_manifest")}
+    except Exception as exc:
+        return {"status":"not available or unreadable", "error":type(exc).__name__}
+
+def inspect_image(data, label=None):
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ExifTags
     with Image.open(io.BytesIO(data)) as im:
         if im.width * im.height > 25_000_000:
             raise ValueError("Зображення завелике")
-        size = im.size
-        fmt = im.format
-        metadata = list(im.info.keys())
-        im.thumbnail((768, 768))
-        a = np.asarray(im.convert("L"), dtype=np.float64)
-    if min(a.shape) < 32:
+        size, fmt = im.size, im.format
+        metadata = {str(k):str(v)[:512] for k,v in im.info.items() if isinstance(v,str)}
+        exif = {ExifTags.TAGS.get(k,str(k)):str(v)[:512] for k,v in im.getexif().items() if ExifTags.TAGS.get(k) in ("Software","Make","Model","ImageDescription","Artist","Copyright")}
+        try:
+            xmp = str(im.getxmp())[:4096]
+        except Exception:
+            xmp = ""
+        # Native pixels, no resizing: preserve bit planes and JPEG block alignment.
+        rgb = np.asarray(im.convert("RGB").crop((0,0,min(im.width,768),min(im.height,768))))
+    if min(rgb.shape[:2]) < 32:
         raise ValueError("Зображення замале")
-    # Windowed high-pass residual; periodic peaks can also arise naturally.
-    residual = a[1:, 1:] - a[:-1, 1:] - a[1:, :-1] + a[:-1, :-1]
-    window = np.outer(np.hanning(residual.shape[0]), np.hanning(residual.shape[1]))
-    spectrum = np.abs(np.fft.fftshift(np.fft.fft2(residual * window)))
-    y, x = np.indices(spectrum.shape)
-    radius = np.hypot((y-spectrum.shape[0]//2)/spectrum.shape[0], (x-spectrum.shape[1]//2)/spectrum.shape[1])
-    band = spectrum[(radius > .08) & (radius < .45)]
-    ratio = float(np.max(band) / max(float(np.median(band)), 1e-9))
-    return (f"🔎 Nebulla Watermark Detector • v0.1\n\n"
-            f"Формат: {fmt}\nРозмір: {size[0]} × {size[1]}\n"
-            f"Поля метаданих: {', '.join(metadata[:12]) or 'немає'}\n"
-            f"Спектральний пік / медіана: {ratio:.2f}\n\n"
-            "Висновок: наявність водяного знака не встановлено. "
-            "Показник експериментальний; природні текстури та JPEG також створюють піки. "
-            "SynthID та криптографічні підписи не перевіряються.")
+    n = 8
+    k = np.arange(n)[:,None]
+    basis = np.cos(np.pi*(np.arange(n)+.5)*k/n)*np.sqrt(2/n)
+    basis[0] /= np.sqrt(2)
+    channels = {}
+    for i,name in enumerate("RGB"):
+        raw = rgb[:,:,i]
+        a = raw.astype(np.float64)
+        residual = a[1:,1:] - a[:-1,1:] - a[1:,:-1] + a[:-1,:-1]
+        spec = np.abs(np.fft.fftshift(np.fft.fft2(residual*np.outer(np.hanning(residual.shape[0]),np.hanning(residual.shape[1])))))
+        y,x = np.indices(spec.shape)
+        radius = np.hypot((y-spec.shape[0]//2)/spec.shape[0],(x-spec.shape[1]//2)/spec.shape[1])
+        band = spec[(radius>.08)&(radius<.45)]
+        bits = raw & 1
+        h,w = (a.shape[0]//8)*8,(a.shape[1]//8)*8
+        blocks = a[:h,:w].reshape(h//8,8,w//8,8).transpose(0,2,1,3)
+        dct = basis @ (blocks-128) @ basis.T
+        energy = np.mean(dct**2,axis=(0,1))
+        energy[0,0]=0
+        channels[name] = {"fft_peak":float(band.max()/max(float(np.median(band)),1e-9)), "lsb_ones":float(bits.mean()), "lsb_horizontal_changes":float((bits[:,1:]!=bits[:,:-1]).mean()), "dct_high_fraction":float(energy[4:,4:].sum()/max(float(energy.sum()),1e-9))}
+    c2 = provenance(data,fmt)
+    report = {"version":"0.2","format":fmt,"size":size,"metadata":metadata,"exif":exif,"xmp":xmp,"channels":channels,"c2pa":c2,"synthid":"not tested"}
+    # Store only numerical features and provenance status, not photos or personal metadata.
+    with sqlite3.connect("watermark_calibration.db",timeout=10) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, sha256 TEXT, label TEXT, features TEXT)")
+        cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(hashlib.sha256(data).hexdigest(),label,json.dumps({"version":"0.2","format":fmt,"size":size,"channels":channels,"c2pa_status":c2["status"]})))
+        sample=cur.lastrowid
+    lines=[f"🔎 Nebulla Watermark Detector • v0.2 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    for name,v in channels.items():
+        lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
+    lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Висновок: статистичні ознаки не підтверджують водяний знак або генерацію ШІ."])
+    return "\n".join(lines)
 
 def register_detector(dp, bot, owner):
     gate = asyncio.Lock()
@@ -58,7 +95,12 @@ def register_detector(dp, bot, owner):
                 await bot.download(media, destination=buf, timeout=30)
                 if buf.tell() > MAX_BYTES:
                     raise ValueError("Файл завеликий")
-                result = await asyncio.to_thread(inspect_image, buf.getvalue())
+                args = (m.text or "").split(maxsplit=1)
+                label = args[1].strip().lower() if len(args)>1 else None
+                if label not in (None,"ai","real"):
+                    await m.reply("Мітки: /detect ai або /detect real")
+                    return
+                result = await asyncio.to_thread(inspect_image, buf.getvalue(), label)
                 await m.reply(result, parse_mode=None)
             except Exception:
                 logging.exception("Nebulla detector failed")
