@@ -211,13 +211,37 @@ def inspect_image(data, label=None, details=False):
             f"Результат: {verdict}\n{model_line}\n\n"
             "Експериментальна перевірка, не доказ походження.")
 
-def register_detector(dp, bot, owner):
+def register_detector(dp, bot, owner, get_miniapp):
     gate = asyncio.Semaphore(2)
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-detector")
     pending = 0
     free_slots = set(range(1,5))
 
-    @dp.message(Command("detect", "detect_debug"), F.from_user.id == owner)
+    async def upload(data):
+        nonlocal pending
+        if pending >= 4:
+            raise RuntimeError("busy")
+        pending += 1
+        slot = min(free_slots)
+        free_slots.remove(slot)
+        try:
+            async with gate:
+                return await asyncio.get_running_loop().run_in_executor(pool, inspect_image, data, None, False)
+        finally:
+            free_slots.add(slot)
+            pending -= 1
+
+    @dp.message(Command("detect"))
+    async def launch(m):
+        from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+        app = get_miniapp()
+        if not app.username or not m.from_user or m.sender_chat:
+            await m.reply("Mini App недоступний.")
+            return
+        context = f"d{m.chat.id}_m{m.message_id}_u{m.from_user.id}_t{int(time.time())}"
+        await m.reply("🔎 Перевірка зображення на ШІ\nЩоб перевірити фото, відкрийте Mini App.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Перевірити зображення",url=app.link(context))]]))
+
+    @dp.message(Command("detect_debug"), F.from_user.id == owner)
     async def detect(m):
         nonlocal pending
         source = m.reply_to_message or m
@@ -264,6 +288,8 @@ def register_detector(dp, bot, owner):
             free_slots.add(slot)
             pending -= 1
 
-    @dp.message(Command("detect", "detect_debug"))
+    @dp.message(Command("detect_debug"))
     async def deny(m):
         return
+
+    return upload
