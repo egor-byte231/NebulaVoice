@@ -682,6 +682,88 @@ async def diag_select(c:CallbackQuery):
     await c.answer()
     await c.message.answer('Введи номер транскрипції:' if diag_mode=='audio' else 'Введи номер текстового запиту:',reply_markup=diag_keyboard(diag_mode))
 
+# Owner-only announcement workflow.
+broadcast_draft=None
+broadcast_running=False
+db.execute('CREATE TABLE IF NOT EXISTS broadcast_chats (chat INTEGER PRIMARY KEY)')
+db.commit()
+
+@dp.message.outer_middleware()
+async def broadcast_observe(handler,event,data):
+    if event.chat.type in ('private','group','supergroup') and event.from_user and not event.from_user.is_bot:
+        with db:
+            db.execute('INSERT OR IGNORE INTO broadcast_chats VALUES (?)',(event.chat.id,))
+    return await handler(event,data)
+
+def broadcast_keyboard(stage,nonce):
+    rows=[]
+    if stage=='draft':
+        rows.append([InlineKeyboardButton(text='📢 Опублікувати',callback_data='broadcast:preview:'+nonce)])
+    elif stage=='preview':
+        rows.append([InlineKeyboardButton(text='✅ Підтвердити розсилку',callback_data='broadcast:send:'+nonce)])
+    rows.append([InlineKeyboardButton(text='❌ Скасувати',callback_data='broadcast:cancel:'+nonce)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def broadcast_body(body):
+    return '📢 <b>Оповіщення від Nebulla</b>\n\n'+html.escape(body)
+
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and not m.text.startswith('/'))
+async def broadcast_capture(m:Message):
+    if len(m.text.encode('utf-16-le'))//2>3900:
+        return await m.answer('Максимум 3900 символів. Надішли коротший текст.')
+    broadcast_draft.update(body=m.text,stage='draft')
+    await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
+
+@dp.callback_query(F.data.startswith('broadcast:'),F.from_user.id==OWNER,F.message.chat.type=='private')
+async def broadcast_action(c:CallbackQuery):
+    global broadcast_draft,broadcast_running
+    _,action,nonce=c.data.split(':',2)
+    d=broadcast_draft
+    if not d or d['nonce']!=nonce or broadcast_running:
+        return await c.answer('Ця дія вже недоступна.',show_alert=True)
+    if action=='cancel':
+        broadcast_draft=None
+        await c.answer('Скасовано')
+        return await c.message.edit_reply_markup(reply_markup=None)
+    if action=='preview' and d['stage']=='draft':
+        d['stage']='preview'
+        await c.answer()
+        await c.message.edit_reply_markup(reply_markup=None)
+        await c.message.answer('👥 Попередній вигляд у групах:')
+        await c.message.answer(broadcast_body(d['body']),parse_mode='HTML')
+        await c.message.answer('👤 Попередній вигляд у ЛС:')
+        await c.message.answer(broadcast_body(d['body']),parse_mode='HTML')
+        return await c.message.answer('Надіслати оповіщення всім відомим групам і користувачам ЛС?',reply_markup=broadcast_keyboard('preview',nonce))
+    if action!='send' or d['stage']!='preview':
+        return await c.answer('Недоступна дія.')
+    broadcast_running=True
+    broadcast_draft=None
+    try:
+        await c.answer('Розсилку розпочато')
+        await c.message.edit_reply_markup(reply_markup=None)
+        chats={r[0] for r in db.execute('SELECT chat FROM broadcast_chats')}
+        chats.update(r[0] for r in db.execute("SELECT DISTINCT user_id FROM overview_users WHERE scope='private'"))
+        chats.update(r[0] for r in db.execute('SELECT chat FROM text_groups WHERE chat<0'))
+        chats.update(r[0] for r in db.execute('SELECT DISTINCT chat FROM group_overview_daily'))
+        membership=dict(db.execute('SELECT chat,present FROM publication_membership'))
+        chats.update(chat for chat,present in membership.items() if present)
+        chats.difference_update(chat for chat,present in membership.items() if not present)
+        chats.discard(0)
+        counts={'groups':[0,0],'private':[0,0]}
+        await c.message.answer(f'⏳ Розсилка: {len(chats)} отримувачів.')
+        for chat in sorted(chats):
+            scope='groups' if chat<0 else 'private'
+            try:
+                await bot.send_message(chat,broadcast_body(d['body']),parse_mode='HTML')
+                counts[scope][0]+=1
+            except Exception:
+                counts[scope][1]+=1
+                logging.warning('Broadcast delivery failed for chat %s',chat)
+            await asyncio.sleep(0.12)
+        await c.message.answer(f"📢 Розсилку завершено.\n👥 Групи: ✅ {counts['groups'][0]} · ❌ {counts['groups'][1]}\n👤 ЛС: ✅ {counts['private'][0]} · ❌ {counts['private'][1]}")
+    finally:
+        broadcast_running=False
+
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.forward_origin)
 async def diag_forward(m:Message):
     origin=m.forward_origin
@@ -4037,7 +4119,7 @@ def music_stats_view(period):
 
 
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -4125,6 +4207,11 @@ async def owner_action(c:CallbackQuery):
     if c.from_user.id!=OWNER or c.message is None or c.message.chat.type!='private':
         return await c.answer('Тільки власник',show_alert=True)
     await c.answer()
+    if c.data=='owner:broadcast':
+        global broadcast_draft
+        if broadcast_running: return await c.message.answer('Розсилка вже триває.')
+        broadcast_draft={'nonce':secrets.token_hex(8),'stage':'writing'}
+        return await c.message.answer('📢 Надішли текст оповіщення.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
@@ -6643,7 +6730,8 @@ async def cloud_text_probe():
 
 @dp.message(Command('owner','cancel'),F.chat.type=='private',F.from_user.id==OWNER)
 async def owner_command(m:Message):
-    global diag_mode, question_pending, load_count_wait
+    global diag_mode, question_pending, load_count_wait, broadcast_draft
+    broadcast_draft=None
     diag_mode=None
     question_pending=None
     load_count_wait=False
