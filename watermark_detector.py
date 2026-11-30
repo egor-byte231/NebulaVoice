@@ -6,6 +6,47 @@ import json
 import hashlib
 import sqlite3
 import math
+import threading
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+_model_lock = threading.Lock()
+_model = None
+
+def load_model():
+    global _model
+    with _model_lock:
+        if _model is None:
+            import onnxruntime as ort
+            from transformers import AutoImageProcessor
+            path = Path(__file__).resolve().parent / 'models' / 'ai-detector'
+            config = json.loads((path / 'config.json').read_text())
+            labels = config.get('id2label', {})
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            session = ort.InferenceSession(str(path / 'onnx/model.onnx'), sess_options=opts, providers=['CPUExecutionProvider'])
+            processor = AutoImageProcessor.from_pretrained(str(path), local_files_only=True)
+            _model = session, processor, labels
+        return _model
+
+def model_score(data):
+    import numpy as np
+    from PIL import Image
+    session, processor, labels = load_model()
+    with Image.open(io.BytesIO(data)) as im:
+        if im.width * im.height > 25_000_000:
+            raise ValueError('Image too large')
+        x = processor(images=im.convert('RGB'), return_tensors='np')['pixel_values'].astype(np.float32)
+    logits = np.asarray(session.run(None, {session.get_inputs()[0].name: x})[0]).reshape(-1)
+    if len(logits) != 2 or not np.isfinite(logits).all():
+        raise ValueError('Unexpected model output')
+    ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial'}]
+    if len(ai) != 1 or ai[0] not in (0,1):
+        raise ValueError(f'Unrecognized model labels: {labels}')
+    p = np.exp(logits - logits.max())
+    return float(p[ai[0]] / p.sum()), labels
+
 from aiogram import F
 from aiogram.filters import Command
 
@@ -110,28 +151,39 @@ def inspect_image(data, label=None, details=False):
         score,counts=calibrated_score(db,features,digest)
         cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(digest,label,json.dumps(features)))
         sample=cur.lastrowid
-    lines=[f"🔎 Nebulla Watermark Detector • v0.3 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    lines=[f"🔎 Nebulla Watermark Detector • v0.4 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
-    lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Висновок: статистичні ознаки не підтверджують водяний знак або генерацію ШІ."])
+    lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Статистичні ознаки самі по собі не доводять походження."])
     verdict="Не вдалося визначити походження зображення."
     if score is not None:
         if score>=.8:
             verdict="Ймовірно створено ШІ."
         elif score<=.2:
             verdict="Ймовірно не створено ШІ."
+    try:
+        probability, model_labels = model_score(data)
+        verdict = "Ймовірно створено ШІ." if probability >= .8 else "Ймовірно не створено ШІ." if probability <= .2 else "Походження невизначене."
+        model_line = f"Tamarillo Base: {probability:.1%} (оцінка моделі, не калібрована ймовірність)"
+    except Exception:
+        logging.exception("Tamarillo inference unavailable")
+        model_line = "Tamarillo Base: недоступна; лише статистичний аналіз"
+    lines.append(model_line)
     if details:
         lines.extend([f"Додаткові ознаки: {extra}",f"Калібрування AI/real: {counts}",f"Індекс схожості: {score}",verdict])
         return "\n".join(lines)
     return (f"🔎 Nebulla AI Detector • #{sample}\n\n"
-            f"Результат: {verdict}\n\n"
+            f"Результат: {verdict}\n{model_line}\n\n"
             "Експериментальна перевірка, не доказ походження.")
 
 def register_detector(dp, bot, owner):
-    gate = asyncio.Lock()
+    gate = asyncio.Semaphore(2)
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-detector")
+    pending = 0
 
     @dp.message(Command("detect", "detect_debug"), F.from_user.id == owner)
     async def detect(m):
+        nonlocal pending
         source = m.reply_to_message or m
         media = source.photo[-1] if source.photo else source.document
         if not media:
@@ -140,26 +192,30 @@ def register_detector(dp, bot, owner):
         if not media.file_size or media.file_size > MAX_BYTES:
             await m.reply("Допустимий розмір файлу: до 10 МБ.")
             return
-        if gate.locked():
-            await m.reply("Перевірка вже виконується.")
+        if pending >= 4:
+            await m.reply("Усі 4 слоти зайняті. Спробуй пізніше.")
             return
-        async with gate:
-            try:
-                buf = io.BytesIO()
-                await bot.download(media, destination=buf, timeout=30)
-                if buf.tell() > MAX_BYTES:
-                    raise ValueError("Файл завеликий")
-                args = (m.text or "").split(maxsplit=1)
-                label = args[1].strip().lower() if len(args)>1 else None
-                if label not in (None,"ai","real"):
-                    await m.reply("Мітки: /detect ai або /detect real")
-                    return
-                details = args[0].split("@")[0].lower() == "/detect_debug"
-                result = await asyncio.to_thread(inspect_image, buf.getvalue(), label, details)
-                await m.reply(result, parse_mode=None)
-            except Exception:
-                logging.exception("Nebulla detector failed")
-                await m.reply("Не вдалося перевірити зображення.")
+        pending += 1
+        try:
+            async with gate:
+                try:
+                    buf = io.BytesIO()
+                    await bot.download(media, destination=buf, timeout=30)
+                    if buf.tell() > MAX_BYTES:
+                        raise ValueError("Файл завеликий")
+                    args = (m.text or "").split(maxsplit=1)
+                    label = args[1].strip().lower() if len(args)>1 else None
+                    if label not in (None,"ai","real"):
+                        await m.reply("Мітки: /detect ai або /detect real")
+                        return
+                    details = args[0].split("@")[0].lower() == "/detect_debug"
+                    result = await asyncio.get_running_loop().run_in_executor(pool, inspect_image, buf.getvalue(), label, details)
+                    await m.reply(result, parse_mode=None)
+                except Exception:
+                    logging.exception("Nebulla detector failed")
+                    await m.reply("Не вдалося перевірити зображення.")
+        finally:
+            pending -= 1
 
     @dp.message(Command("detect", "detect_debug"))
     async def deny(m):
