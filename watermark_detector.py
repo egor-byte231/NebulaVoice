@@ -23,7 +23,7 @@ def provenance(data, fmt):
     except Exception as exc:
         return {"status":"not available or unreadable", "error":type(exc).__name__}
 
-def inspect_image(data, label=None):
+def inspect_image(data, label=None, details=False):
     import numpy as np
     from PIL import Image, ExifTags
     with Image.open(io.BytesIO(data)) as im:
@@ -71,12 +71,18 @@ def inspect_image(data, label=None):
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
     lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Висновок: статистичні ознаки не підтверджують водяний знак або генерацію ШІ."])
-    return "\n".join(lines)
+    if details:
+        return "\n".join(lines)
+    return (f"🔎 Nebulla AI Detector • #{sample}\n\n"
+            "Результат: не вдалося визначити походження зображення.\n"
+            "Цифровий водяний знак: не підтверджено.\n"
+            "SynthID: перевірка недоступна.\n\n"
+            "Це не означає, що фото справжнє.")
 
 def register_detector(dp, bot, owner):
     gate = asyncio.Lock()
 
-    @dp.message(Command("detect"), F.from_user.id == owner)
+    @dp.message(Command("detect", "detect_debug"), F.from_user.id == owner)
     async def detect(m):
         source = m.reply_to_message or m
         media = source.photo[-1] if source.photo else source.document
@@ -100,12 +106,13 @@ def register_detector(dp, bot, owner):
                 if label not in (None,"ai","real"):
                     await m.reply("Мітки: /detect ai або /detect real")
                     return
-                result = await asyncio.to_thread(inspect_image, buf.getvalue(), label)
+                details = args[0].split("@")[0].lower() == "/detect_debug"
+                result = await asyncio.to_thread(inspect_image, buf.getvalue(), label, details)
                 await m.reply(result, parse_mode=None)
             except Exception:
                 logging.exception("Nebulla detector failed")
                 await m.reply("Не вдалося перевірити зображення.")
 
-    @dp.message(Command("detect"))
+    @dp.message(Command("detect", "detect_debug"))
     async def deny(m):
         return
