@@ -20,13 +20,13 @@ def load_model():
         if _model is None:
             import onnxruntime as ort
             from transformers import AutoImageProcessor
-            path = Path(__file__).resolve().parent / 'models' / 'ai-detector'
+            path = Path(__file__).resolve().parent / 'models' / 'haywoodsloan'
             config = json.loads((path / 'config.json').read_text())
             labels = config.get('id2label', {})
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = 1
             opts.inter_op_num_threads = 1
-            session = ort.InferenceSession(str(path / 'onnx/model.onnx'), sess_options=opts, providers=['CPUExecutionProvider'])
+            session = ort.InferenceSession(str(path / 'model_int8.onnx'), sess_options=opts, providers=['CPUExecutionProvider'])
             processor = AutoImageProcessor.from_pretrained(str(path), local_files_only=True)
             _model = session, processor, labels
         return _model
@@ -43,14 +43,14 @@ def model_score(data):
             raise ValueError('Image too large')
         x = processor(images=im.convert('RGB'), return_tensors='np')['pixel_values'].astype(np.float32)
     prep_ms = (time.perf_counter() - started) * 1000
-    logging.info('Tamarillo inference start bytes=%d shape=%s', len(data), x.shape)
+    logging.info('Haywoodsloan inference start bytes=%d shape=%s', len(data), x.shape)
     started = time.perf_counter()
     logits = np.asarray(session.run(None, {session.get_inputs()[0].name: x})[0]).reshape(-1)
     inference_ms = (time.perf_counter() - started) * 1000
-    logging.info('Tamarillo inference finished %.2f ms logits=%s', inference_ms, logits.tolist())
+    logging.info('Haywoodsloan inference finished %.2f ms logits=%s', inference_ms, logits.tolist())
     if len(logits) != 2 or not np.isfinite(logits).all():
         raise ValueError('Unexpected model output')
-    ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial'}]
+    ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial','ai generated','ai generated image','ai-generated image','fake image'}]
     if len(ai) != 1 or ai[0] not in (0,1):
         raise ValueError(f'Unrecognized model labels: {labels}')
     p = np.exp(logits - logits.max())
@@ -161,7 +161,7 @@ def inspect_image(data, label=None, details=False):
         score,counts=calibrated_score(db,features,digest)
         cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(digest,label,json.dumps(features)))
         sample=cur.lastrowid
-    lines=[f"🔎 Nebulla Watermark Detector • v0.5 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    lines=[f"🔎 Nebulla Watermark Detector • v0.6 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
     lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Статистичні ознаки самі по собі не доводять походження."])
@@ -175,10 +175,10 @@ def inspect_image(data, label=None, details=False):
         probability, diagnostics = model_score(data)
         lines.extend([f"Завантаження/доступ до моделі: {diagnostics['load_ms']:.2f} мс", f"Підготовка для ШІ: {diagnostics['prep_ms']:.2f} мс", f"ONNX inference: {diagnostics['inference_ms']:.2f} мс", f"Логіти: {diagnostics['logits']}", f"Вхідний тензор: {diagnostics['shape']}"])
         verdict = "Ймовірно створено ШІ." if probability >= .8 else "Ймовірно не створено ШІ." if probability <= .2 else "Походження невизначене."
-        model_line = f"Tamarillo Base: {probability:.8%} (оцінка моделі, не калібрована ймовірність)"
+        model_line = f"Haywoodsloan INT8: {probability:.8%} (оцінка моделі, не калібрована ймовірність)"
     except Exception:
-        logging.exception("Tamarillo inference unavailable")
-        model_line = "Tamarillo Base: недоступна; лише статистичний аналіз"
+        logging.exception("Haywoodsloan inference unavailable")
+        model_line = "Haywoodsloan INT8: недоступна; лише статистичний аналіз"
     lines.append(model_line)
     lines.extend([f"SHA-256: {digest}", f"Отримано байтів: {len(data)}", f"Аналіз на VPS: {(time.perf_counter()-started)*1000:.2f} мс"])
     if details:
