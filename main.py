@@ -6035,9 +6035,7 @@ def text_diag_page(number,d,page,total):
         model=str(a.get('model','—'))
         status=str(a.get('status','—'))
         output=a.get('output_tokens')
-        reasoning=a.get('reasoning_tokens')
-        visible=max(0,output-reasoning) if isinstance(output,int) and isinstance(reasoning,int) else None
-        lines.append(f'\n{i+1}. {model}\nСтан: {status}\nТокени генерації: {output if output is not None else "—"}\nВидима відповідь: {visible if visible is not None else "—"} | Міркування: {reasoning if reasoning is not None else "—"}\nВхідні токени (промпт + контекст + запит): {a.get("input_tokens") if a.get("input_tokens") is not None else "—"}\nУсього API: {a.get("tokens","—")}')
+        lines.append(f'\n{i+1}. {model}\nСтан: {status}\nТокени генерації: {output if output is not None else "—"}')
         buttons.append([InlineKeyboardButton(text=f'{i+1}. {model}'[:60],callback_data=f'tdiag:d:{number}:{i}')])
     nav=[]
     if page: nav.append(InlineKeyboardButton(text='⬅️',callback_data=f'tdiag:p:{number}:{page-1}'))
