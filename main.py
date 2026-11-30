@@ -7039,6 +7039,23 @@ async def handle_ai_text(m,raw):
             except Exception: logging.warning('Text diagnostic save failed')
         group_busy.discard(job)
         await slot_context.__aexit__(None,None,None)
+        try:
+            failed=[a for a in diagnostic.get('attempts',[]) if a.get('status')!='accepted']
+            if failed or diagnostic.get('status')=='failed':
+                number=diagnostic.get('number')
+                username=getattr(m.chat,'username',None)
+                if username and group:
+                    link=f'https://t.me/{username}/{m.message_id}'
+                elif group and str(chat).startswith('-100'):
+                    link=f'https://t.me/c/{str(chat)[4:]}/{m.message_id}'
+                else:
+                    link=None
+                lines=[f'⚠️ Помилка текстового ШІ #{number if number is not None else "—"}',f'Чат: {getattr(m.chat,"title",None) or chat}',f'Запит: {link or "Пряме посилання недоступне для цього чату"}',f'ID повідомлення: {m.message_id}',f'Відхилених чернеток: {sum(str(a.get("status","")).startswith(("rejected:","blocked external")) for a in failed)}',f'Обраний ШІ: {diagnostic.get("selected","—")}']
+                lines.extend(f'{a.get("model","—")}: {a.get("status","—")}' for a in failed)
+                markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔎 Діагностика запиту',callback_data=f'diag_forward:text:{number}')]]) if number is not None else None
+                await bot.send_message(OWNER,'\n'.join(lines)[:3900],parse_mode=None,reply_markup=markup,disable_web_page_preview=True)
+        except Exception:
+            logging.exception('Owner text failure notification failed')
 
 async def local_query(session,sql,params=()):
     with db:
