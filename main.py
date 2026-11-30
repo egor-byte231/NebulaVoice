@@ -6421,7 +6421,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if preference: base+=' Переваги користувача: '+preference
     else:
         base+=' Пиши просто, грамотно й природно. Остання репліка важливіша за стару тему. У побутовій розмові достатньо 2–15 слів, доречний гумор без примусу; не нав’язуй поради, не повторюй себе. На змістовний запит відповідай по суті. Виводь лише готову завершену відповідь, без службових підписів.'
-    base+=f' Максимум {prompt_limit} видимих токенів; закінчи думку до ліміту.'
+    generation_target={256:128,512:256,1024:768,2048:1536}[output_limit]
+    base+=f' Намагайся вкласти всю генерацію, включно з міркуваннями, у {generation_target} токенів. За потреби використовуй запас до {output_limit}, щоб завершити думку. Видима відповідь — максимум {prompt_limit} токенів; короткі розмовні відповіді залишай короткими.'
+    diagnostic['generation_target']=generation_target
+
     diagnostic['prompt_output_target']=prompt_limit
     diagnostic['api_output_limit']=output_limit
     messages=[{'role':'system','content':base+slang_note},{'role':'user','content':speaker_note+(question if simple and not context else context+'\nПоточна репліка користувача:\n'+question[:4000])}]
