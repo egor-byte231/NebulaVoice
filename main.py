@@ -6316,7 +6316,6 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     ordered=sorted(ordered,key=lambda r: 0 if r[0]=='SenseNova' else 1 if r[0]=='Vireonix' else 2)
     drafts_received=0
     for route in ordered+[("Local Qwen",)]:
-        if drafts_received>=2: break
         if group and not group_enabled(chat): return
         name=route[0]
         local=name=='Local Qwen'
