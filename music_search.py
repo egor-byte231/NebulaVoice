@@ -493,6 +493,9 @@ async def report_music_error(message, owner_id, details):
 
 
 async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None, queue_status=None):
+    if reply_markup is None and isinstance(message, Message):
+        from music_playlists import add_to_playlist_keyboard
+        reply_markup = add_to_playlist_keyboard()
     query = query.strip()
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
