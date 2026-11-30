@@ -6367,7 +6367,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     ordered=text_api_order(routes,m.message_id)
     if simple:
         ordered=sorted(ordered,key=lambda r: 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B') else 1)
-    ordered=sorted(ordered,key=lambda r: 0 if r[0]=='SenseNova' else 1 if r[0]=='Vireonix' else 2)
+    ordered=sorted(ordered,key=lambda r:(text_api_health.get(r[0],0), 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B','Groq 1 Qwen','Groq 2 Qwen') else 1 if r[0] in ('OpenRouter','DreamPrompting') else 2 if r[0] not in ('SenseNova','Groq 1 ALLAM','Groq 2 ALLAM') else 3))
     drafts_received=0
     for route in ordered+[("Local Qwen",)]:
         if group and not group_enabled(chat): return
@@ -6430,10 +6430,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             if choice.get('finish_reason') in ('length','max_tokens'):
                 drafts_received+=1
                 attempt['status']='rejected: truncated response'
+                text_api_failure(name,503)
                 continue
             answer=choice['message']['content']
             if not isinstance(answer,str) or not answer.strip():
                 attempt['status']='empty response'
+                text_api_failure(name,503)
                 continue
             drafts_received+=1
             if not re.search(r'[А-Яа-яЁёІіЇїЄєҐґ]',answer) and re.search(r'\b(?:sorry|cannot|can.t|unable|won.t)\b',answer,re.I):
@@ -6484,6 +6486,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             continue
         if not icebreaker and context and re.search(r'як там люди|как там люди|хто себе як|кто себя как|хто.*повод|кто.*вед[её]т|атмосфер',question,re.I) and re.search(r'люди.{0,30}різні|люди.{0,30}разные|хтось.{0,30}зайнятий|хтось.{0,30}відпочиває|кто-то.{0,30}отдыхает',answer,re.I):
             attempt['status']='rejected: generic history analysis'
+            continue
+        if icebreaker and re.fullmatch(r'[?？\s]+',question) and re.search(r'(?i)(?:уточни|уточнити|уточните|уточнить).{0,70}(?:який|якого|какой|каком|яку|какую|що саме|что именно)',answer):
+            attempt['status']='rejected: clarification role reversal'
+            text_api_failure(name,503)
             continue
         if group and not group_enabled(chat): return
         attempt['status']='accepted'
