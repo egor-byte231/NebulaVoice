@@ -37,24 +37,43 @@ def model_score(data):
     started = time.perf_counter()
     session, processor, labels = load_model()
     load_ms = (time.perf_counter() - started) * 1000
-    started = time.perf_counter()
-    with Image.open(io.BytesIO(data)) as im:
-        if im.width * im.height > 25_000_000:
-            raise ValueError('Image too large')
-        x = processor(images=im.convert('RGB'), return_tensors='np')['pixel_values'].astype(np.float32)
-    prep_ms = (time.perf_counter() - started) * 1000
-    logging.info('Haywoodsloan inference start bytes=%d shape=%s', len(data), x.shape)
-    started = time.perf_counter()
-    logits = np.asarray(session.run(None, {session.get_inputs()[0].name: x})[0]).reshape(-1)
-    inference_ms = (time.perf_counter() - started) * 1000
-    logging.info('Haywoodsloan inference finished %.2f ms logits=%s', inference_ms, logits.tolist())
-    if len(logits) != 2 or not np.isfinite(logits).all():
-        raise ValueError('Unexpected model output')
     ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial','ai generated','ai generated image','ai-generated image','fake image'}]
     if len(ai) != 1 or ai[0] not in (0,1):
         raise ValueError(f'Unrecognized model labels: {labels}')
-    p = np.exp(logits - logits.max())
-    return float(p[ai[0]] / p.sum()), {'load_ms':load_ms, 'prep_ms':prep_ms, 'inference_ms':inference_ms, 'logits':{str(labels.get(str(i), i)):float(v) for i,v in enumerate(logits)}, 'shape':str(x.shape)}
+    prep_ms = inference_ms = 0.0
+    results = []
+    with Image.open(io.BytesIO(data)) as im:
+        if im.width * im.height > 25_000_000:
+            raise ValueError('Image too large')
+        rgb = im.convert('RGB')
+        w,h = rgb.size
+        cw,ch = max(1,w//2),max(1,h//2)
+        cx,cy = (w-cw)//2,(h-ch)//2
+        regions = [
+            ('Ціле фото', (0,0,w,h)),
+            ('Центр', (cx,cy,cx+cw,cy+ch)),
+            ('Верхній лівий', (0,0,cw,ch)),
+            ('Верхній правий', (w-cw,0,w,ch)),
+            ('Нижній лівий', (0,h-ch,cw,h)),
+            ('Нижній правий', (w-cw,h-ch,w,h)),
+        ]
+        for name,box in regions:
+            started = time.perf_counter()
+            x = processor(images=rgb.crop(box), return_tensors='np')['pixel_values'].astype(np.float32)
+            prep_ms += (time.perf_counter()-started)*1000
+            logging.info('Haywoodsloan inference start region=%s bytes=%d shape=%s', name,len(data),x.shape)
+            started = time.perf_counter()
+            logits = np.asarray(session.run(None,{session.get_inputs()[0].name:x})[0]).reshape(-1)
+            elapsed = (time.perf_counter()-started)*1000
+            inference_ms += elapsed
+            if len(logits)!=2 or not np.isfinite(logits).all():
+                raise ValueError('Unexpected model output')
+            p = np.exp(logits.astype(np.float64)-float(logits.max()))
+            score = float(p[ai[0]]/p.sum())
+            raw = {str(labels.get(str(i),i)):float(v) for i,v in enumerate(logits)}
+            results.append((name,score,raw,elapsed))
+            logging.info('Haywoodsloan inference finished region=%s %.2f ms logits=%s',name,elapsed,raw)
+    return results[0][1], {'load_ms':load_ms,'prep_ms':prep_ms,'inference_ms':inference_ms,'logits':results[0][2],'shape':str(x.shape),'regions':results}
 
 from aiogram import F
 from aiogram.filters import Command
@@ -161,7 +180,7 @@ def inspect_image(data, label=None, details=False):
         score,counts=calibrated_score(db,features,digest)
         cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(digest,label,json.dumps(features)))
         sample=cur.lastrowid
-    lines=[f"🔎 Nebulla Watermark Detector • v0.6 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    lines=[f"🔎 Nebulla Watermark Detector • v0.7 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
     lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Статистичні ознаки самі по собі не доводять походження."])
@@ -174,8 +193,12 @@ def inspect_image(data, label=None, details=False):
     try:
         probability, diagnostics = model_score(data)
         lines.extend([f"Завантаження/доступ до моделі: {diagnostics['load_ms']:.2f} мс", f"Підготовка для ШІ: {diagnostics['prep_ms']:.2f} мс", f"ONNX inference: {diagnostics['inference_ms']:.2f} мс", f"Логіти: {diagnostics['logits']}", f"Вхідний тензор: {diagnostics['shape']}"])
-        verdict = "Ймовірно створено ШІ." if probability >= .8 else "Ймовірно не створено ШІ." if probability <= .2 else "Походження невизначене."
-        model_line = f"Haywoodsloan INT8: {probability:.8%} (оцінка моделі, не калібрована ймовірність)"
+        scores = [v[1] for v in diagnostics['regions']]
+        verdict = "Ймовірно створено ШІ." if min(scores)>=.8 else "Ймовірно не створено ШІ." if max(scores)<=.2 else "Походження невизначене."
+        model_line = f"Haywoodsloan INT8: ціле фото {probability:.8%}; діапазон 6 оцінок {min(scores):.4%}–{max(scores):.4%} (не калібровані ймовірності)"
+        lines.append("Аналіз 6 областей:")
+        for name,score,raw,elapsed in diagnostics['regions']:
+            lines.append(f"{name}: {score:.8%} | {elapsed:.2f} мс | {raw}")
     except Exception:
         logging.exception("Haywoodsloan inference unavailable")
         model_line = "Haywoodsloan INT8: недоступна; лише статистичний аналіз"
