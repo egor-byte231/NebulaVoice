@@ -35,6 +35,8 @@ class MiniApp:
         self.audience_open = None
         self.send_group_limit = None
         self.limit_posts = {}
+        self.detector_upload = None
+        self.detector_requests = {}
 
     async def start(self):
         if not self.url:
@@ -73,6 +75,8 @@ class MiniApp:
         app = web.Application(client_max_size=32 * 1024)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
+        app.router.add_get('/detector', self.detector_page)
+        app.router.add_post('/detector/check', self.detector_check)
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         try:
@@ -287,6 +291,58 @@ class MiniApp:
             await self.query('UPDATE mini_users SET write_allowed=0 WHERE id=?', (chat,))
         except Exception:
             logging.exception('Mini App notification failed')
+
+    async def detector_page(self, request):
+        return web.FileResponse(Path(__file__).with_name('nebula_detector.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+    async def detector_check(self, request):
+        from aiogram.types import ReplyParameters
+        from watermark_detector import MAX_BYTES
+        try:
+            user, fields = self.authenticate(request.headers.get('X-Telegram-Init-Data'))
+        except (KeyError, ValueError, TypeError, OverflowError):
+            raise web.HTTPUnauthorized() from None
+        context, _, signature = fields.get('start_param','').rpartition('_')
+        match = re.fullmatch(r'd(-?[1-9][0-9]{0,15})_m([1-9][0-9]{0,15})_u([1-9][0-9]{0,15})_t([0-9]{1,11})',context)
+        if not match or not hmac.compare_digest(self.sign(context),signature):
+            raise web.HTTPForbidden()
+        chat, message, uid, issued = map(int,match.groups())
+        now = time.time()
+        if uid != user['id'] or not -30 <= now-issued <= 3600:
+            raise web.HTTPForbidden()
+        if self.detector_upload is None:
+            raise web.HTTPServiceUnavailable()
+        if request.content_length is not None and request.content_length > MAX_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_BYTES,actual_size=request.content_length)
+        self.detector_requests = {k:v for k,v in self.detector_requests.items() if v>now}
+        if context in self.detector_requests or any(k.endswith(f'_u{uid}') for k in self.detector_requests):
+            raise web.HTTPTooManyRequests()
+        key = f'active_u{uid}'
+        self.detector_requests[key] = now+3600
+        try:
+            data = bytearray()
+            async for chunk in request.content.iter_chunked(65536):
+                data.extend(chunk)
+                if len(data)>MAX_BYTES:
+                    raise web.HTTPRequestEntityTooLarge(max_size=MAX_BYTES,actual_size=len(data))
+            try:
+                result = await self.detector_upload(bytes(data))
+            except RuntimeError as exc:
+                if str(exc)=='busy':
+                    raise web.HTTPTooManyRequests() from None
+                raise
+            except (ValueError,OSError):
+                raise web.HTTPBadRequest(text='Не вдалося прочитати зображення.') from None
+            self.detector_requests[context] = issued+3600
+            sent = False
+            try:
+                await self.bot.send_message(chat,result,parse_mode=None,reply_parameters=ReplyParameters(message_id=message,allow_sending_without_reply=False))
+                sent = True
+            except TelegramAPIError:
+                logging.warning('Detector result could not be posted to chat=%s',chat)
+            return web.json_response({'result':result,'sent':sent},headers={'Cache-Control':'no-store'})
+        finally:
+            self.detector_requests.pop(key,None)
 
     async def page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebula_miniapp.html'),
