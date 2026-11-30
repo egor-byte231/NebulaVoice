@@ -1,8 +1,12 @@
 import re
+import asyncio
+import logging
+import tempfile
+from pathlib import Path
 
 from aiogram import F
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, FSInputFile
 
 from music_search import MUSIC_UNAVAILABLE, music_error_detail, report_music_error, search_music
 
@@ -20,12 +24,91 @@ def button(text, action):
 
 
 def add_to_playlist_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[[button('➕ Додати в плейлист', 'pick')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[button('➕ Додати в плейлист', 'pick')], [InlineKeyboardButton(text='🎛 Редагувати', callback_data='med:open')]])
 
 
 def install_playlists(dp, db, owner_id):
     pending = {}
     picks = {}
+    edit_slots = asyncio.Semaphore(1)
+    active_editors = set()
+    effects = {
+        'fast': ('Прискорити 1.25×', 'atempo=1.25'),
+        'slow': ('Сповільнити 0.8×', 'atempo=0.8'),
+        'night': ('Nightcore', 'aresample=44100,asetrate=55125,aresample=44100'),
+        'reverb': ('Slowed + Reverb', 'aresample=44100,asetrate=35280,aresample=44100,aecho=0.8:0.8:60|120:0.25|0.15'),
+        '8d': ('8D Audio', 'aformat=channel_layouts=stereo,apulsator=hz=0.12:amount=0.9'),
+        'bass': ('Bass Boost', 'bass=g=7:f=100,alimiter=limit=0.9'),
+    }
+
+    def editor_keyboard(user_id, mode='fast'):
+        rows = [[InlineKeyboardButton(text=('✓ ' if key == mode else '') + label, callback_data=f'med:{user_id}:select:{key}')] for key,(label,_) in effects.items()]
+        rows.append([InlineKeyboardButton(text='⬇️ Завантажити', callback_data=f'med:{user_id}:download:{mode}')])
+        rows.append([InlineKeyboardButton(text='Закрити', callback_data=f'med:{user_id}:close:{mode}')])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    @dp.callback_query(F.data.startswith('med:'))
+    async def audio_editor(callback):
+        message = callback.message
+        if not message or not hasattr(message, 'reply'):
+            return await callback.answer()
+        uid = callback.from_user.id
+        if callback.data == 'med:open':
+            if not message.audio:
+                return await callback.answer('Аудіо недоступне.', show_alert=True)
+            await callback.answer()
+            return await message.reply('🎛 Редактор аудіо — обери ефект.', reply_markup=editor_keyboard(uid))
+        _, owner, action, mode = callback.data.split(':')
+        if owner != str(uid):
+            return await callback.answer('Це редактор іншого користувача.', show_alert=True)
+        if mode not in effects:
+            return await callback.answer()
+        if action == 'select':
+            await callback.answer()
+            if message.reply_markup != editor_keyboard(uid, mode):
+                await message.edit_reply_markup(reply_markup=editor_keyboard(uid, mode))
+            return
+        if action == 'close':
+            await callback.answer()
+            return await message.delete()
+        source = message.reply_to_message
+        if action != 'download' or not source or not source.audio:
+            return await callback.answer('Початкове аудіо недоступне.', show_alert=True)
+        audio = source.audio
+        if (audio.file_size or 0) > 20 * 1024 * 1024:
+            return await callback.answer('Редактор підтримує файли до 20 МБ.', show_alert=True)
+        if uid in active_editors or edit_slots.locked():
+            return await callback.answer('Редактор зайнятий. Спробуй трохи пізніше.', show_alert=True)
+        active_editors.add(uid)
+        try:
+            await callback.answer('Обробляю аудіо…')
+            async with edit_slots:
+                status = await message.reply('🎛 Обробляю аудіо…')
+                try:
+                    with tempfile.TemporaryDirectory(prefix='nebulla-edit-') as tmp:
+                        src, dst = Path(tmp)/'input', Path(tmp)/'edited.mp3'
+                        await callback.bot.download(audio, destination=src, timeout=60)
+                        label, effect = effects[mode]
+                        proc = await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-threads','1','-i',str(src),'-vn','-af',effect,'-ac','2','-c:a','libmp3lame','-b:a','192k','-threads','1',str(dst),stderr=asyncio.subprocess.DEVNULL)
+                        try:
+                            await asyncio.wait_for(proc.wait(), 120)
+                        finally:
+                            if proc.returncode is None:
+                                proc.kill()
+                                await proc.wait()
+                        if proc.returncode or not dst.is_file() or not 0 < dst.stat().st_size < 49*1024*1024:
+                            raise RuntimeError('Audio conversion failed')
+                        title = (audio.title or 'Аудіо')[:max(1,63-len(label)-3)] + ' ('+label+')'
+                        await message.reply_audio(FSInputFile(dst), title=title, performer=audio.performer, caption='via by @Nebulavcbot', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button('➕ Додати в плейлист','pick')]]))
+                except Exception:
+                    logging.exception('Audio editor failed')
+                    await message.reply('Не вдалося обробити аудіо.')
+                finally:
+                    try: await status.delete()
+                    except Exception: pass
+        finally:
+            active_editors.discard(uid)
+
 
     def ensure_tables():
         db.execute('''CREATE TABLE IF NOT EXISTS music_playlists (
@@ -40,6 +123,9 @@ def install_playlists(dp, db, owner_id):
             query TEXT NOT NULL, query_key TEXT NOT NULL,
             UNIQUE (playlist_id, query_key)
         )''')
+
+        if 'file_id' not in {row[1] for row in db.execute('PRAGMA table_info(music_playlist_tracks)')}:
+            with db: db.execute('ALTER TABLE music_playlist_tracks ADD COLUMN file_id TEXT')
 
     def playlists(user_id):
         ensure_tables()
@@ -78,12 +164,12 @@ def install_playlists(dp, db, owner_id):
         await send(f'🎵 {playlist[0]}' + ('' if tracks else '\nПлейлист поки порожній.'),
                    parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
-    def add_track(user_id, playlist_id, query):
+    def add_track(user_id, playlist_id, query, file_id=None):
         with db:
             result = db.execute(
-                '''INSERT OR IGNORE INTO music_playlist_tracks (playlist_id, query, query_key)
-                   SELECT id, ?, ? FROM music_playlists WHERE id = ? AND user_id = ?''',
-                (query, ' '.join(query.casefold().split()), playlist_id, user_id),
+                '''INSERT OR IGNORE INTO music_playlist_tracks (playlist_id, query, query_key, file_id)
+                   SELECT id, ?, ?, ? FROM music_playlists WHERE id = ? AND user_id = ?''',
+                (query, ' '.join(query.casefold().split()), file_id, playlist_id, user_id),
             )
         return result.rowcount == 1
 
@@ -172,7 +258,11 @@ def install_playlists(dp, db, owner_id):
             origin = message.reply_to_message
             origin_text = (origin.text or '') if origin else ''
             query = clean_track_query(origin_text)
-            if not SEARCH.match(origin_text) or not query:
+            file_id = None
+            if message.audio and (not SEARCH.match(origin_text) or not query):
+                query = ' — '.join(filter(None, (message.audio.performer, message.audio.title))) or 'Аудіо'
+                file_id = message.audio.file_id
+            if not query:
                 return await callback.answer('Запит до цієї пісні недоступний.', show_alert=True)
             options = playlists(user_id)
             if not options:
@@ -183,7 +273,7 @@ def install_playlists(dp, db, owner_id):
             picker = await message.reply(
                 'Обери плейлист.', reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             )
-            picks[(message.chat.id, user_id)] = (picker.message_id, query)
+            picks[(message.chat.id, user_id)] = (picker.message_id, query, file_id)
             return
         if action in ('save', 'cancel'):
             key = (message.chat.id, user_id)
@@ -192,7 +282,7 @@ def install_playlists(dp, db, owner_id):
                 return await callback.answer('Цей вибір застарів. Натисни «Додати в плейлист» ще раз.', show_alert=True)
             picks.pop(key, None)
             if action == 'save':
-                added = add_track(user_id, int(args[0]), selection[1])
+                added = add_track(user_id, int(args[0]), selection[1], selection[2])
                 await callback.answer('Пісню додано.' if added else 'Пісня вже є або плейлист недоступний.')
             else:
                 await callback.answer()
@@ -235,11 +325,14 @@ def install_playlists(dp, db, owner_id):
                 return
             return await prompt(message, user_id, ('add', int(args[0])), 'Введи виконавця й назву пісні. Наприклад, Miyagi Captain.')
         if action == 'play':
-            row = db.execute('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id = t.playlist_id '
+            row = db.execute('SELECT t.query, t.file_id FROM music_playlist_tracks t JOIN music_playlists p ON p.id = t.playlist_id '
                              'WHERE t.id = ? AND p.user_id = ?', (int(args[0]), playlist_owner)).fetchone()
             if row:
                 try:
-                    await search_music(message, clean_track_query(row[0]), db, owner_id)
+                    if row[1]:
+                        await message.reply_audio(row[1], caption='via by @Nebulavcbot', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button('➕ Додати в плейлист','pick')]]))
+                    else:
+                        await search_music(message, clean_track_query(row[0]), db, owner_id, add_to_playlist_keyboard())
                 except TelegramBadRequest as error:
                     await report_music_error(message, owner_id, [music_error_detail(error)])
                     await message.answer(MUSIC_UNAVAILABLE)
