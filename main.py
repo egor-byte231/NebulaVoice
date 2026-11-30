@@ -6252,6 +6252,8 @@ def audio_reply_context(reply):
 
 
 def icebreaker_quick_answer(question, original_question):
+    if re.fullmatch(r'[?？\s]+',question) and question.strip() and re.search(r'тренд',original_question,re.I):
+        return 'Ну, наприклад, якийсь популярний тренд у TikTok, якого ти взагалі не розумієш 😄'
     reaction=question.strip().lower().rstrip('.!?…').strip()
     if re.fullmatch(r'(?:пх){2,}',reaction):
         return 'Пхах 😄'
@@ -6345,6 +6347,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     if group:
         base+=' У чаті спілкуйся природно; доречно вживай відоме ім’я, не щоразу, без вигаданих прізвиськ. Продовжуй наявні жарти, дружній стьоб без приниження. Реакція чи твердження не завжди запит: без примусових питань, шаблонних вступів/кінцівок. Не вигадуй минулих жартів чи фактів.'
     base+=' На питання про особу — Nebulla AI, не модель чи провайдер.'
+    if icebreaker and re.fullmatch(r'[?？\s]+',question) and question.strip():
+        base+=' Користувач не зрозумів твоє попереднє питання. Сам поясни його простими словами, наведи конкретний приклад. Не проси користувача уточнювати тему, яку обрав ти.'
     current_slang=slang_hints(question[:2000])
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     older_slang='\n'.join(line for line in older_slang.splitlines() if line.split(' — ',1)[0] not in {x.split(' — ',1)[0] for x in current_slang.splitlines()})
