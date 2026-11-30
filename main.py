@@ -5978,12 +5978,54 @@ async def text_diag_show(m,number):
     total=db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0]
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
     rows=await local_query(history_session,'SELECT data FROM text_diagnostics WHERE number=? AND chat<>0',(number,))
-    body=f'🔎 Текстовий запит #{number}\nУсього запитів: {total}'
-    if rows:
-        d=json.loads(rows[0]['data'])
-        body+='\n'+json.dumps(d,ensure_ascii=False,indent=2)
-    else: body+='\nДетальна діагностика відсутня.'
-    await m.answer(body[:3900],parse_mode=None,reply_markup=diag_keyboard('text'))
+    if not rows:
+        return await m.answer(f'🔎 Текстовий запит #{number}\nДетальна діагностика відсутня.',reply_markup=diag_keyboard('text'))
+    d=json.loads(rows[0]['data'])
+    body,keyboard=text_diag_page(number,d,0,total)
+    await m.answer(body,parse_mode=None,reply_markup=keyboard)
+
+def text_diag_page(number,d,page,total):
+    attempts=d.get('attempts',[])
+    pages=max(1,(len(attempts)+2)//3)
+    page=max(0,min(page,pages-1))
+    accepted=sum(a.get('status')=='accepted' for a in attempts)
+    rejected=sum(str(a.get('status','')).startswith(('rejected:','blocked external')) for a in attempts)
+    received=sum(bool(a.get('draft')) or str(a.get('status','')).startswith(('rejected:','blocked external')) or a.get('status')=='accepted' for a in attempts)
+    lines=[f'🔎 Текстовий запит #{number}',f'Усього запитів: {total}',f'Спроб API: {len(attempts)}',f'Чернеток отримано: {received} | Пройшли: {accepted} | Відхилено: {rejected}',f'Обраний ШІ: {d.get("selected","—")}',f'Сторінка {page+1}/{pages}']
+    buttons=[]
+    for i,a in enumerate(attempts[page*3:page*3+3],page*3):
+        model=str(a.get('model','—'))
+        status=str(a.get('status','—'))
+        lines.append(f'\n{i+1}. {model}\nСтан: {status}\nТокени: {a.get("tokens","—")}')
+        buttons.append([InlineKeyboardButton(text=f'{i+1}. {model}'[:60],callback_data=f'tdiag:d:{number}:{i}')])
+    nav=[]
+    if page: nav.append(InlineKeyboardButton(text='⬅️',callback_data=f'tdiag:p:{number}:{page-1}'))
+    if page+1<pages: nav.append(InlineKeyboardButton(text='➡️',callback_data=f'tdiag:p:{number}:{page+1}'))
+    if nav: buttons.append(nav)
+    meta={k:v for k,v in d.items() if k!='attempts'}
+    lines.append('\nДодаткові дані:\n'+json.dumps(meta,ensure_ascii=False,indent=2))
+    buttons.extend(diag_keyboard('text').inline_keyboard)
+    return '\n'.join(lines)[:3900],InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.callback_query(F.data.startswith('tdiag:'),F.from_user.id==OWNER,F.message.chat.type=='private')
+async def text_diag_callback(c:CallbackQuery):
+    match=re.fullmatch(r'tdiag:([pd]):([0-9]{1,18}):([0-9]{1,9})',c.data or '')
+    if not match: return await c.answer()
+    mode,number,index=match.group(1),int(match.group(2)),int(match.group(3))
+    rows=await local_query(history_session,'SELECT data FROM text_diagnostics WHERE number=? AND chat<>0',(number,))
+    if not rows: return await c.answer('Діагностика відсутня',show_alert=True)
+    d=json.loads(rows[0]['data'])
+    await c.answer()
+    if mode=='p':
+        total=db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0]
+        body,keyboard=text_diag_page(number,d,index,total)
+        return await c.message.edit_text(body,parse_mode=None,reply_markup=keyboard)
+    attempts=d.get('attempts',[])
+    if index>=len(attempts): return
+    a=attempts[index]
+    body=f'🔎 #{number} — {a.get("model","—")}\nСтан: {a.get("status","—")}\n\nРезультат ШІ:\n'+(a.get('draft') or 'Текст відсутній або не був збережений.')
+    for start in range(0,len(body),3500):
+        await c.message.answer(body[start:start+3500],parse_mode=None)
 
 def ensure_local_qwen_control():
     db.execute('CREATE TABLE IF NOT EXISTS local_qwen_control (id INTEGER PRIMARY KEY, slots INTEGER NOT NULL)')
@@ -6371,12 +6413,16 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 system_est=round(min(actual,max(0,prompt))*system_size/max(1,user_size))
                 text_charge(day,name,actual,category='retry' if drafts_received else 'user',system_tokens=system_est)
             choice=data['choices'][0]
+            raw_answer=choice.get('message',{}).get('content')
+            attempt['draft']=raw_answer if isinstance(raw_answer,str) else None
             if choice.get('finish_reason') in ('length','max_tokens'):
                 drafts_received+=1
                 attempt['status']='rejected: truncated response'
                 continue
             answer=choice['message']['content']
-            if not isinstance(answer,str) or not answer.strip(): continue
+            if not isinstance(answer,str) or not answer.strip():
+                attempt['status']='empty response'
+                continue
             drafts_received+=1
             if not re.search(r'[А-Яа-яЁёІіЇїЄєҐґ]',answer) and re.search(r'\b(?:sorry|cannot|can.t|unable|won.t)\b',answer,re.I):
                 attempt['status']='rejected: response language'
@@ -6389,6 +6435,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 continue
         except Exception as e:
             text_api_failure(name,503)
+            attempt['status']='error: '+type(e).__name__
             logging.warning('Text AI %s: %s',name,type(e).__name__)
             continue
         if icebreaker and re.search(r'(?i)\b(?:вста(?:ти|в|ла|ли|не|нуть)|встала?\s+б|встали\s+б|встать|встал[аи]?(?:\s+бы)?|прокину(?:тися|вся|лася)|проснуться)\s+(?:спати|спать|заснути|уснуть)\b',answer):
@@ -6424,8 +6471,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             attempt['status']='rejected: missing history'
             continue
         if not icebreaker and context and re.search(r'як там люди|как там люди|хто себе як|кто себя как|хто.*повод|кто.*вед[её]т|атмосфер',question,re.I) and re.search(r'люди.{0,30}різні|люди.{0,30}разные|хтось.{0,30}зайнятий|хтось.{0,30}відпочиває|кто-то.{0,30}отдыхает',answer,re.I):
+            attempt['status']='rejected: generic history analysis'
             continue
         if group and not group_enabled(chat): return
+        attempt['status']='accepted'
         transmitted_input=(local_messages if local else messages)[-1]['content']
         await deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input,day)
         text_api_health[name]=0
