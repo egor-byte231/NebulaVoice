@@ -6611,6 +6611,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if boredom and re.match(r'(?i)^\s*(?:тобі\s+|тебе\s+)?(?:нудно|скучно|нудьга|скука)\s*\?',answer):
             attempt['status']='rejected: redundant question about stated mood'
             continue
+        if boredom and re.search(r'(?i)\b(?:привіт|привет|вітаю|здравствуй|вчора|вчера|позавчора|позавчера|минулого разу|прошлый раз)\b',answer):
+            attempt['status']='rejected: unrelated greeting or invented past'
+            continue
+        if simple and re.search(r'(?i)\b(?:чи|або|или|либо|і|та|но|але|щоб|чтобы|чи підкаже|или подскажет)[\s.!?…]*\Z',answer.strip()):
+            attempt['status']='rejected: unfinished casual thought'
+            continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
         if quality_error:
@@ -6644,6 +6650,13 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         await deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input,day)
         text_api_health[name]=0
         diagnostic['selected']=name+' • '+model
+        return
+    if boredom:
+        answer=random.choice(['То давай щось придумаємо)', 'Може, влаштуємо якусь двіжуху? 😂', 'Ну і чим себе розважити? 😄'])
+        if re.search(r'(?i)скучно|скука|скукота',question):
+            answer=random.choice(['Ну і чим займемось? 😂','То давай щось придумаємо)','Може, якусь двіжуху влаштуємо?'])
+        diagnostic['selected']='local casual fallback'
+        await deliver_text_answer(m,question,answer,diagnostic,icebreaker,question,day)
         return
     diagnostic['status']='failed'
     error_message='Не вдалося підготувати текстову відповідь.' if drafts_received else 'Текстовий ШІ тимчасово недоступний.'
