@@ -41,10 +41,16 @@ def install_playlists(dp, db, owner_id):
         'bass': ('Bass Boost', 'bass=g=7:f=100,alimiter=limit=0.9'),
     }
 
-    def editor_keyboard(user_id, mode='fast'):
-        rows = [[InlineKeyboardButton(text=('✓ ' if key == mode else '') + label, callback_data=f'med:{user_id}:select:{key}')] for key,(label,_) in effects.items()]
-        rows.append([InlineKeyboardButton(text='⬇️ Завантажити', callback_data=f'med:{user_id}:download:{mode}')])
-        rows.append([InlineKeyboardButton(text='Закрити', callback_data=f'med:{user_id}:close:{mode}')])
+    effect_order = ('fast', 'slow', 'night', 'reverb', 'bass', '8d')
+    speed_modes = {'fast', 'slow', 'night', 'reverb'}
+
+    def editor_keyboard(user_id, mask=0):
+        rows = []
+        for key in ('8d', 'fast', 'slow', 'night', 'reverb', 'bass'):
+            bit = 1 << effect_order.index(key)
+            rows.append([InlineKeyboardButton(text=('✅ ' if mask & bit else '▫️ ') + effects[key][0], callback_data=f'med:{user_id}:toggle:{mask}:{key}')])
+        rows.append([InlineKeyboardButton(text='⬇️ Завантажити', callback_data=f'med:{user_id}:download:{mask}')])
+        rows.append([InlineKeyboardButton(text='Скинути', callback_data=f'med:{user_id}:reset:{mask}'), InlineKeyboardButton(text='Закрити', callback_data=f'med:{user_id}:close:{mask}')])
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     @dp.callback_query(F.data.startswith('med:'))
@@ -57,16 +63,28 @@ def install_playlists(dp, db, owner_id):
             if not message.audio:
                 return await callback.answer('Аудіо недоступне.', show_alert=True)
             await callback.answer()
-            return await message.reply('🎛 Редактор аудіо — обери ефект.', reply_markup=editor_keyboard(uid))
-        _, owner, action, mode = callback.data.split(':')
+            return await message.reply('🎛 Редактор аудіо — обери один або кілька ефектів. Повторне натискання вимикає ефект.', reply_markup=editor_keyboard(uid))
+        _, owner, action, raw_mask, *args = callback.data.split(':')
         if owner != str(uid):
             return await callback.answer('Це редактор іншого користувача.', show_alert=True)
-        if mode not in effects:
-            return await callback.answer()
-        if action == 'select':
+        if not raw_mask.isdecimal() or not 0 <= int(raw_mask) < (1 << len(effect_order)):
+            return await callback.answer('Відкрий редактор повторно.', show_alert=True)
+        mask = int(raw_mask)
+        if action in ('toggle', 'reset'):
+            if action == 'reset':
+                new_mask = 0
+            else:
+                if len(args) != 1 or args[0] not in effects:
+                    return await callback.answer()
+                key = args[0]
+                bit = 1 << effect_order.index(key)
+                new_mask = mask ^ bit
+                if key in speed_modes and new_mask & bit:
+                    for other in speed_modes - {key}:
+                        new_mask &= ~(1 << effect_order.index(other))
             await callback.answer()
-            if message.reply_markup != editor_keyboard(uid, mode):
-                await message.edit_reply_markup(reply_markup=editor_keyboard(uid, mode))
+            if message.reply_markup != editor_keyboard(uid, new_mask):
+                await message.edit_reply_markup(reply_markup=editor_keyboard(uid, new_mask))
             return
         if action == 'close':
             await callback.answer()
@@ -74,6 +92,11 @@ def install_playlists(dp, db, owner_id):
         source = message.reply_to_message
         if action != 'download' or not source or not source.audio:
             return await callback.answer('Початкове аудіо недоступне.', show_alert=True)
+        selected = [key for i, key in enumerate(effect_order) if mask & (1 << i)]
+        if not selected:
+            return await callback.answer('Обери хоча б один ефект.', show_alert=True)
+        if len(speed_modes.intersection(selected)) > 1:
+            return await callback.answer('Обери лише один режим швидкості.', show_alert=True)
         audio = source.audio
         if (audio.file_size or 0) > 20 * 1024 * 1024:
             return await callback.answer('Редактор підтримує файли до 20 МБ.', show_alert=True)
@@ -88,7 +111,8 @@ def install_playlists(dp, db, owner_id):
                     with tempfile.TemporaryDirectory(prefix='nebulla-edit-') as tmp:
                         src, dst = Path(tmp)/'input', Path(tmp)/'edited.mp3'
                         await callback.bot.download(audio, destination=src, timeout=60)
-                        label, effect = effects[mode]
+                        label = ' + '.join(effects[key][0] for key in selected)
+                        effect = ','.join(effects[key][1] for key in selected)
                         proc = await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-threads','1','-i',str(src),'-vn','-af',effect,'-ac','2','-c:a','libmp3lame','-b:a','192k','-threads','1',str(dst),stderr=asyncio.subprocess.DEVNULL)
                         try:
                             await asyncio.wait_for(proc.wait(), 120)
@@ -98,7 +122,9 @@ def install_playlists(dp, db, owner_id):
                                 await proc.wait()
                         if proc.returncode or not dst.is_file() or not 0 < dst.stat().st_size < 49*1024*1024:
                             raise RuntimeError('Audio conversion failed')
-                        title = (audio.title or 'Аудіо')[:max(1,63-len(label)-3)] + ' ('+label+')'
+                        short_names = {'fast':'1.25×','slow':'0.8×','night':'Nightcore','reverb':'Slowed+Reverb','bass':'Bass','8d':'8D'}
+                        suffix = ' (' + '+'.join(short_names[key] for key in selected) + ')'
+                        title = (audio.title or 'Аудіо')[:max(1,64-len(suffix))] + suffix
                         await message.reply_audio(FSInputFile(dst), title=title, performer=audio.performer, caption='via by @Nebulavcbot', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button('➕ Додати в плейлист','pick')]]))
                 except Exception:
                     logging.exception('Audio editor failed')
