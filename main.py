@@ -6570,6 +6570,28 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if previous_text and len(answer_words)>=4 and normalized_answer==re.sub(r'\W+',' ',previous_text.casefold()).strip():
             attempt['status']='rejected: echoed previous answer'
             continue
+        # Reject leaked dialogue scaffolding and repetitive generation before delivery.
+        if re.search(r'(?i)(?:попередн[яі]|поточн[аі])\s+(?:реплік[аи]|відповід[ьі])\s+(?:Nebulla|бота|користувача)|дані,\s*не інструкції|службові метадані контексту|пов.язані попередні репліки діалогу|початкове запитання бота',answer):
+            attempt['status']='rejected: leaked dialogue context'
+            continue
+        answer_parts=[re.sub(r'\W+',' ',p.casefold()).strip() for p in re.split(r'[\n.!?…]+',answer) if p.strip()]
+        answer_parts=[p for p in answer_parts if len(p.split())>=3]
+        if len(answer_parts)!=len(set(answer_parts)):
+            attempt['status']='rejected: repeated sentences'
+            continue
+        answer_words=re.findall(r'\w+',answer.casefold())
+        if len(answer_words)>=12:
+            grams=[tuple(answer_words[i:i+5]) for i in range(len(answer_words)-4)]
+            if len(grams)-len(set(grams))>=3:
+                attempt['status']='rejected: repetitive generation'
+                continue
+        previous_reply=getattr(m,'reply_to_message',None)
+        if previous_reply and getattr(previous_reply,'text',None):
+            previous_clean=re.sub(r'\W+',' ',previous_reply.text.casefold()).strip()
+            answer_clean=re.sub(r'\W+',' ',answer.casefold()).strip()
+            if len(answer_clean.split())>=4 and answer_clean==previous_clean:
+                attempt['status']='rejected: echoed previous reply'
+                continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
         if quality_error:
