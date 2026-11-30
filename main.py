@@ -6410,9 +6410,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     # Group rollout excludes routes whose free terms or reliability are not established.
     routes=[r for r in TEXT_ROUTES if r[0]!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1']
     ordered=text_api_order(routes,m.message_id)
-    if simple:
-        ordered=sorted(ordered,key=lambda r: 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B') else 1)
-    ordered=sorted(ordered,key=lambda r: 0 if r[0]=='SenseNova' else 1 if r[0]=='Vireonix' else 2)
+    ordered=sorted(ordered,key=lambda r: 0 if r[0].startswith('Groq ') else 1 if r[0]=='SenseNova' else 2 if r[0]=='Vireonix' else 3)
     drafts_received=0
     for route in ordered+[("Local Qwen",)]:
         if group and not group_enabled(chat): return
