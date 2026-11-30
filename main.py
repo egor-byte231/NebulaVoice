@@ -4121,7 +4121,7 @@ def music_stats_view(period):
 
 
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -4257,6 +4257,8 @@ async def owner_action(c:CallbackQuery):
                 logging.exception('Owner text statistics failed')
                 await c.message.answer('⚠️ Не вдалося відкрити статистику: '+type(e).__name__+': '+str(e)[:250],parse_mode=None,reply_markup=text_stats_menu())
         return
+    if c.data.startswith('owner:drafts:'):
+        return await owner_draft_stats(c)
     if c.data=='owner:stats':
         try: await rich_stats_send(c.message,report(),edit=True,parse_mode='HTML',reply_markup=stats_menu())
         except Exception as e:
@@ -5974,6 +5976,39 @@ async def text_diag_begin(m):
     rows=await local_query(history_session,'SELECT number FROM text_diagnostics WHERE chat=? AND message_id=?',(m.chat.id,m.message_id))
     return rows[0]['number']
 
+async def owner_draft_stats(c):
+    await local_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
+    rows=await local_query(history_session,"SELECT data FROM text_diagnostics WHERE chat<>0 AND data<>'{}'")
+    stats={}
+    for row in rows:
+        try: attempts=json.loads(row['data']).get('attempts',[])
+        except (ValueError,TypeError): continue
+        for a in attempts:
+            status=a.get('status','')
+            if status!='accepted' and not status.startswith(('rejected:','blocked external')): continue
+            x=stats.setdefault(a.get('model','?'),{'received':0,'accepted':0,'fixed':0,'unknown':0,'rejected':0,'tokens':0,'missing':0,'reasons':{}})
+            x['received']+=1
+            if status=='accepted':
+                if 'python_corrected' not in a: x['unknown']+=1
+                elif a['python_corrected']: x['fixed']+=1
+                else: x['accepted']+=1
+            else:
+                x['rejected']+=1
+                if isinstance(a.get('tokens'),int): x['tokens']+=a['tokens']
+                else: x['missing']+=1
+                x['reasons'][status]=x['reasons'].get(status,0)+1
+    items=sorted(stats.items(),key=lambda item:-item[1]['received'])
+    pages=max(1,(len(items)+3)//4)
+    page=max(0,min(pages-1,int(c.data.rsplit(':',1)[1])))
+    lines=[f'📝 Якість чернеток • {page+1}/{pages}','За всіма збереженими діагностиками (без тестів)']
+    for model,x in items[page*4:page*4+4]:
+        reason=max(x['reasons'],key=x['reasons'].get) if x['reasons'] else '—'
+        lines.append(f"\n{model}\nОтримано: {x['received']} | Прийнято без змін: {x['accepted']} | Python: {x['fixed']} | Старі без ознаки: {x['unknown']}\nВідхилено: {x['rejected']} | Токени: {x['tokens']} (без даних: {x['missing']})\nПричина: {reason}")
+    buttons=[InlineKeyboardButton(text='⬅️',callback_data=f'owner:drafts:{max(0,page-1)}'),InlineKeyboardButton(text='➡️',callback_data=f'owner:drafts:{min(pages-1,page+1)}')]
+    try: await c.message.edit_text('\n'.join(lines),parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons,[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
+    except Exception as e:
+        if 'message is not modified' not in str(e).lower(): raise
+
 async def text_diag_show(m,number):
     total=db.execute('SELECT COALESCE(SUM(requests),0) FROM overview_daily').fetchone()[0]
     await local_query(history_session,'CREATE TABLE IF NOT EXISTS text_diagnostics (number INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, message_id INTEGER, data TEXT NOT NULL, UNIQUE(chat,message_id))')
@@ -6298,6 +6333,8 @@ async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitte
     await record_server_result(m,'text')
 
 
+text_adaptive_limits={}
+
 async def generate_text(m,question,context='',group=False,diagnostic=None,icebreaker=False):
     if diagnostic is None: diagnostic={'attempts':[]}
     
@@ -6328,7 +6365,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         base+=' Питання поставив ти; реагуй на останню репліку. Уточнення пояснюй прямо, за потреби з прикладом; якщо питають про їжу без страви, запропонуй страву. Ім’я — номінація, ні — заперечення. Переадресоване питання відповідай сам. Коротка реакція — одне речення без повтору питання. Не вимагай історію. Дружній стьоб саме над відповіддю, крім серйозних тем; без пафосу, моралі, шаблонів і вигаданих сцен, осіб чи деталей. Якщо жарт недоречний, реагуй природно. Розрізняй впевненість, амбіції, самооцінку, самовпевненість; перевір логіку й мову.'
     elif needs_history(question) or history_scope_question(question) or 'Історія надана' in context:
         base+=' Аналіз: звіряй автора й ID, називай підтверджені теми та дії. Згадана особа не автор, репліка бота не доказ. Мало даних — скажи стисло. Метадані й обсяг історії лише на пряме питання, кількість точна. Бракує необхідної історії — рівно ІСТОРІЯ ПОТРІБНА.'
-    if not simple:
+    if not simple and not icebreaker:
         if group and chat_behavior_question(question):
             base+=' Оцінюй поведінку учасників за конкретними репліками: хто чемний, жартує чи різкий; назви імена за наявності прикладів. Мало даних — скажи й наведи наявне. Без моралі чи пропозицій іншої допомоги.'
         if re.search(r'(?i)виправ|поправ|фікс|фикс|помил|ошиб|баг', question):
@@ -6344,9 +6381,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             base+=' Просять питання — постав одразу; готове після «запитай мене» повтори дослівно без відповіді.'
         if standalone_humor(question):
             base+=' Одразу пожартуй без аналізу історії чи вигаданих фактів.'
-    if group:
+    if group and not icebreaker and not simple:
         base+=' У чаті спілкуйся природно; доречно вживай відоме ім’я, не щоразу, без вигаданих прізвиськ. Продовжуй наявні жарти, дружній стьоб без приниження. Реакція чи твердження не завжди запит: без примусових питань, шаблонних вступів/кінцівок. Не вигадуй минулих жартів чи фактів.'
-    base+=' На питання про особу — Nebulla AI, не модель чи провайдер.'
+    if re.search(r'(?i)хто ти|кто ты|яка модель|какая модель|провайдер',question):
+        base+=' На питання про особу — Nebulla AI, не модель чи провайдер.'
     if icebreaker and re.fullmatch(r'[?？\s]+',question) and question.strip():
         base+=' Користувач не зрозумів твоє попереднє питання. Сам поясни його простими словами, наведи конкретний приклад. Не проси користувача уточнювати тему, яку обрав ти.'
     current_slang=slang_hints(question[:2000])
@@ -6388,7 +6426,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 db.execute('INSERT OR IGNORE INTO text_group_alerts VALUES (?,?)',(day,chat))
                 db.commit()
             return await send_quota_notice(m,chat)
-        attempt={'model':name+' • '+model,'tokens':None,'status':'attempted'}
+        adaptive_key=(name,model,output_limit)
+        adaptive=text_adaptive_limits.setdefault(adaptive_key,{'limit':output_limit,'truncated':0,'ok':0})
+        route_limit=adaptive['limit']
+        attempt={'model':name+' • '+model,'tokens':None,'status':'attempted','api_output_limit':route_limit}
         diagnostic['attempts'].append(attempt)
         text_charge(day,name,0,1)
         try:
@@ -6397,14 +6438,14 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 local_context=4096 if len(messages[-1]['content'])>1800 else 2048
                 async with local_qwen_slots.slot():
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as session:
-                        async with session.post(url,json={'model':model,'messages':local_messages,'stream':False,'think':False,'options':{'temperature':0.1,'top_p':0.8,'top_k':20,'repeat_penalty':1.12,'num_ctx':local_context,'num_thread':2,'num_predict':output_limit}},allow_redirects=False) as response:
+                        async with session.post(url,json={'model':model,'messages':local_messages,'stream':False,'think':False,'options':{'temperature':0.1,'top_p':0.8,'top_k':20,'repeat_penalty':1.12,'num_ctx':local_context,'num_thread':2,'num_predict':route_limit}},allow_redirects=False) as response:
                             response.raise_for_status()
                             raw=await response.json()
                     attempt['status']='HTTP 200'
                     data={'usage':{'total_tokens':raw.get('prompt_eval_count',0)+raw.get('eval_count',0)},'choices':[{'message':raw['message'],'finish_reason':raw.get('done_reason')}]}
             else:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                    payload={'model':model,'messages':messages,'max_tokens':output_limit}
+                    payload={'model':model,'messages':messages,'max_tokens':route_limit}
                     if name.startswith('Groq ') and not model.startswith('openai/gpt-oss-'): payload.update({'temperature':0.2,'top_p':0.85})
                     if model.startswith('openai/gpt-oss-') and name.startswith('Groq '): payload['reasoning_effort']='low'
                     async with text_post(session,name,url,headers=text_headers(name,key),json=payload,allow_redirects=False) as response:
@@ -6430,6 +6471,11 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             if choice.get('finish_reason') in ('length','max_tokens'):
                 drafts_received+=1
                 attempt['status']='rejected: truncated response'
+                adaptive['ok']=0
+                adaptive['truncated']+=1
+                if adaptive['truncated']>=2:
+                    adaptive['limit']=min(output_limit*2,adaptive['limit']+max(128,output_limit//2))
+                    adaptive['truncated']=0
                 text_api_failure(name,503)
                 continue
             answer=choice['message']['content']
@@ -6493,6 +6539,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             continue
         if group and not group_enabled(chat): return
         attempt['status']='accepted'
+        attempt['python_corrected']=isinstance(raw_answer,str) and raw_answer.strip()!=answer.strip()
+        adaptive['truncated']=0
+        adaptive['ok']+=1
+        if adaptive['ok']>=5:
+            adaptive['limit']=max(output_limit,adaptive['limit']-max(128,output_limit//2))
+            adaptive['ok']=0
         transmitted_input=(local_messages if local else messages)[-1]['content']
         await deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input,day)
         text_api_health[name]=0
