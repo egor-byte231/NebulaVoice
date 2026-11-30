@@ -690,6 +690,7 @@ async def diag_select(c:CallbackQuery):
 broadcast_draft=None
 broadcast_running=False
 db.execute('CREATE TABLE IF NOT EXISTS broadcast_chats (chat INTEGER PRIMARY KEY)')
+db.execute('CREATE TABLE IF NOT EXISTS broadcast_pins (chat INTEGER, message_id INTEGER, expires REAL, PRIMARY KEY(chat,message_id))')
 db.commit()
 
 @dp.message.outer_middleware()
@@ -702,19 +703,53 @@ async def broadcast_observe(handler,event,data):
 def broadcast_keyboard(stage,nonce):
     rows=[]
     if stage=='draft':
+        hours=(broadcast_draft or {}).get('pin_hours',0)
+        rows.append([InlineKeyboardButton(text=f'📌 Закріпити: {hours:g} год.' if hours else '📌 Закріпити повідомлення',callback_data='broadcast:pin:'+nonce)])
+        if hours:
+            rows.append([InlineKeyboardButton(text='Без закріплення',callback_data='broadcast:nopin:'+nonce)])
         rows.append([InlineKeyboardButton(text='📢 Опублікувати',callback_data='broadcast:preview:'+nonce)])
     elif stage=='preview':
         rows.append([InlineKeyboardButton(text='✅ Підтвердити розсилку',callback_data='broadcast:send:'+nonce)])
     rows.append([InlineKeyboardButton(text='❌ Скасувати',callback_data='broadcast:cancel:'+nonce)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-def broadcast_body(body):
-    return '📢 <b>Оповіщення від Nebulla</b>\n\n'+html.escape(body)
+def broadcast_body(body, hours=0, expires=None):
+    result='📢 <b>Оповіщення від Nebulla</b>\n\n'+html.escape(body)
+    if hours and expires:
+        from zoneinfo import ZoneInfo
+        date=datetime.datetime.fromtimestamp(expires,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
+        result+=f'\n\n📌 Бот автоматично відкріпить повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори можуть відкріпити його в будь-який момент.'
+    return result
+
+async def broadcast_unpin_monitor():
+    while True:
+        for chat,mid,expires in db.execute('SELECT chat,message_id,expires FROM broadcast_pins WHERE expires<=?',(time.time(),)).fetchall():
+            try:
+                await bot.unpin_chat_message(chat_id=chat,message_id=mid)
+            except TelegramBadRequest as error:
+                if not any(x in str(error).lower() for x in ('not pinned','message to unpin not found','message not found')):
+                    logging.warning('Broadcast unpin deferred: %s',error)
+                    continue
+            except Exception:
+                logging.warning('Broadcast unpin deferred for %s',chat)
+                continue
+            with db: db.execute('DELETE FROM broadcast_pins WHERE chat=? AND message_id=?',(chat,mid))
+        await asyncio.sleep(15)
+
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='pin_hours' and not m.text.startswith('/'))
+async def broadcast_pin_capture(m:Message):
+    try:
+        hours=float(m.text.strip().replace(',','.'))
+        if not 0.0166666667 <= hours <= 720: raise ValueError()
+    except ValueError:
+        return await m.answer('Введи кількість годин від 0.017 до 720, наприклад 6 або 0.5.')
+    broadcast_draft.update(pin_hours=hours,stage='draft')
+    await m.answer(f'📌 Закріплення: {hours:g} год.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and not m.text.startswith('/'))
 async def broadcast_capture(m:Message):
-    if len(m.text.encode('utf-16-le'))//2>3900:
-        return await m.answer('Максимум 3900 символів. Надішли коротший текст.')
+    if len(m.text.encode('utf-16-le'))//2>3700:
+        return await m.answer('Максимум 3700 символів. Надішли коротший текст.')
     broadcast_draft.update(body=m.text,stage='draft')
     await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
@@ -729,12 +764,22 @@ async def broadcast_action(c:CallbackQuery):
         broadcast_draft=None
         await c.answer('Скасовано')
         return await c.message.edit_reply_markup(reply_markup=None)
+    if action=='pin' and d['stage']=='draft':
+        d['stage']='pin_hours'
+        await c.answer()
+        await c.message.edit_reply_markup(reply_markup=None)
+        return await c.message.answer('На скільки годин закріпити? Наприклад, 6 або 0.5.',reply_markup=broadcast_keyboard('pin_hours',nonce))
+    if action=='nopin' and d['stage']=='draft':
+        d['pin_hours']=0
+        await c.answer()
+        return await c.message.edit_reply_markup(reply_markup=broadcast_keyboard('draft',nonce))
     if action=='preview' and d['stage']=='draft':
         d['stage']='preview'
         await c.answer()
         await c.message.edit_reply_markup(reply_markup=None)
-        await c.message.answer('👥 Попередній вигляд у групах:')
-        await c.message.answer(broadcast_body(d['body']),parse_mode='HTML')
+        hours=d.get('pin_hours',0)
+        await c.message.answer('👥 Попередній вигляд у групах (за наявності прав; дата орієнтовна):' if hours else '👥 Попередній вигляд у групах:')
+        await c.message.answer(broadcast_body(d['body'],hours,time.time()+hours*3600),parse_mode='HTML')
         await c.message.answer('👤 Попередній вигляд у ЛС:')
         await c.message.answer(broadcast_body(d['body']),parse_mode='HTML')
         return await c.message.answer('Надіслати оповіщення всім відомим групам і користувачам ЛС?',reply_markup=broadcast_keyboard('preview',nonce))
@@ -754,17 +799,38 @@ async def broadcast_action(c:CallbackQuery):
         chats.difference_update(chat for chat,present in membership.items() if not present)
         chats.discard(0)
         counts={'groups':[0,0],'private':[0,0]}
+        pinned=0
+        pin_failed=0
+        hours=d.get('pin_hours',0)
         await c.message.answer(f'⏳ Розсилка: {len(chats)} отримувачів.')
         for chat in sorted(chats):
             scope='groups' if chat<0 else 'private'
             try:
-                await bot.send_message(chat,broadcast_body(d['body']),parse_mode='HTML')
+                sent=await bot.send_message(chat,broadcast_body(d['body']),parse_mode='HTML')
                 counts[scope][0]+=1
+                if hours and scope=='groups' and sent.chat.type in ('group','supergroup'):
+                    try:
+                        member=await bot.get_chat_member(chat,bot.id)
+                        if member.status=='creator' or (member.status=='administrator' and getattr(member,'can_pin_messages',False)):
+                            expires=time.time()+hours*3600
+                            with db: db.execute('INSERT OR REPLACE INTO broadcast_pins VALUES (?,?,?)',(chat,sent.message_id,expires))
+                            try:
+                                await bot.pin_chat_message(chat,sent.message_id,disable_notification=True)
+                            except Exception:
+                                with db: db.execute('DELETE FROM broadcast_pins WHERE chat=? AND message_id=?',(chat,sent.message_id))
+                                raise
+                            pinned+=1
+                            await bot.edit_message_text(broadcast_body(d['body'],hours,expires),chat_id=chat,message_id=sent.message_id,parse_mode='HTML')
+                        else:
+                            pin_failed+=1
+                    except Exception:
+                        pin_failed+=1
+                        logging.warning('Broadcast pin or footer failed for %s',chat,exc_info=True)
             except Exception:
                 counts[scope][1]+=1
                 logging.warning('Broadcast delivery failed for chat %s',chat)
             await asyncio.sleep(0.12)
-        await c.message.answer(f"📢 Розсилку завершено.\n👥 Групи: ✅ {counts['groups'][0]} · ❌ {counts['groups'][1]}\n👤 ЛС: ✅ {counts['private'][0]} · ❌ {counts['private'][1]}")
+        await c.message.answer(f"📢 Розсилку завершено.\n👥 Групи: ✅ {counts['groups'][0]} · ❌ {counts['groups'][1]}\n👤 ЛС: ✅ {counts['private'][0]} · ❌ {counts['private'][1]}"+(f'\n📌 Закріплено: {pinned} · без закріплення або помилка підпису: {pin_failed}' if hours else ''))
     finally:
         broadcast_running=False
 
@@ -7711,6 +7777,7 @@ async def main():
     from music_search import music_cache_alert_monitor
     tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
     tasks.append(asyncio.create_task(daily_report_monitor()))
+    tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
     if False:
