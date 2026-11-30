@@ -18,24 +18,23 @@ def load_model():
     global _model
     with _model_lock:
         if _model is None:
-            import onnxruntime as ort
-            from transformers import AutoImageProcessor
-            path = Path(__file__).resolve().parent / 'models' / 'haywoodsloan'
-            config = json.loads((path / 'config.json').read_text())
-            labels = config.get('id2label', {})
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 1
-            opts.inter_op_num_threads = 1
-            session = ort.InferenceSession(str(path / 'model_int8.onnx'), sess_options=opts, providers=['CPUExecutionProvider'])
+            import torch
+            from transformers import AutoImageProcessor, AutoModelForImageClassification
+            path = Path(__file__).resolve().parent / 'models' / 'haywoodsloan-original'
+            torch.set_num_threads(1)
+            model = AutoModelForImageClassification.from_pretrained(str(path), local_files_only=True).to(device='cpu', dtype=torch.float32)
+            model.eval()
+            labels = {str(k):v for k,v in model.config.id2label.items()}
             processor = AutoImageProcessor.from_pretrained(str(path), local_files_only=True)
-            _model = session, processor, labels
+            _model = model, processor, labels
         return _model
 
 def model_score(data):
     import numpy as np
     from PIL import Image
     started = time.perf_counter()
-    session, processor, labels = load_model()
+    import torch
+    model, processor, labels = load_model()
     load_ms = (time.perf_counter() - started) * 1000
     ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial','ai generated','ai generated image','ai-generated image','fake image'}]
     if len(ai) != 1 or ai[0] not in (0,1):
@@ -59,11 +58,13 @@ def model_score(data):
         ]
         for name,box in regions:
             started = time.perf_counter()
-            x = processor(images=rgb.crop(box), return_tensors='np')['pixel_values'].astype(np.float32)
+            inputs = processor(images=rgb.crop(box), return_tensors='pt')
+            x = inputs['pixel_values']
             prep_ms += (time.perf_counter()-started)*1000
             logging.info('Haywoodsloan inference start region=%s bytes=%d shape=%s', name,len(data),x.shape)
             started = time.perf_counter()
-            logits = np.asarray(session.run(None,{session.get_inputs()[0].name:x})[0]).reshape(-1)
+            with torch.inference_mode():
+                logits = model(**inputs).logits.detach().cpu().numpy().reshape(-1)
             elapsed = (time.perf_counter()-started)*1000
             inference_ms += elapsed
             if len(logits)!=2 or not np.isfinite(logits).all():
@@ -180,7 +181,7 @@ def inspect_image(data, label=None, details=False):
         score,counts=calibrated_score(db,features,digest)
         cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(digest,label,json.dumps(features)))
         sample=cur.lastrowid
-    lines=[f"🔎 Nebulla Watermark Detector • v0.7 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    lines=[f"🔎 Nebulla Watermark Detector • v0.8 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
     lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Статистичні ознаки самі по собі не доводять походження."])
@@ -192,16 +193,16 @@ def inspect_image(data, label=None, details=False):
             verdict="Ймовірно не створено ШІ."
     try:
         probability, diagnostics = model_score(data)
-        lines.extend([f"Завантаження/доступ до моделі: {diagnostics['load_ms']:.2f} мс", f"Підготовка для ШІ: {diagnostics['prep_ms']:.2f} мс", f"ONNX inference: {diagnostics['inference_ms']:.2f} мс", f"Логіти: {diagnostics['logits']}", f"Вхідний тензор: {diagnostics['shape']}"])
+        lines.extend([f"Завантаження/доступ до моделі: {diagnostics['load_ms']:.2f} мс", f"Підготовка для ШІ: {diagnostics['prep_ms']:.2f} мс", f"PyTorch inference: {diagnostics['inference_ms']:.2f} мс", f"Логіти: {diagnostics['logits']}", f"Вхідний тензор: {diagnostics['shape']}"])
         scores = [v[1] for v in diagnostics['regions']]
         verdict = "Ймовірно створено ШІ." if min(scores)>=.8 else "Ймовірно не створено ШІ." if max(scores)<=.2 else "Походження невизначене."
-        model_line = f"Haywoodsloan INT8: ціле фото {probability:.8%}; діапазон 6 оцінок {min(scores):.4%}–{max(scores):.4%} (не калібровані ймовірності)"
+        model_line = f"Haywoodsloan FP32: ціле фото {probability:.8%}; діапазон 6 оцінок {min(scores):.4%}–{max(scores):.4%} (не калібровані ймовірності)"
         lines.append("Аналіз 6 областей:")
         for name,score,raw,elapsed in diagnostics['regions']:
             lines.append(f"{name}: {score:.8%} | {elapsed:.2f} мс | {raw}")
     except Exception:
         logging.exception("Haywoodsloan inference unavailable")
-        model_line = "Haywoodsloan INT8: недоступна; лише статистичний аналіз"
+        model_line = "Haywoodsloan FP32: недоступна; лише статистичний аналіз"
     lines.append(model_line)
     lines.extend([f"SHA-256: {digest}", f"Отримано байтів: {len(data)}", f"Аналіз на VPS: {(time.perf_counter()-started)*1000:.2f} мс"])
     if details:
