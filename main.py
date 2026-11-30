@@ -395,6 +395,8 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
             pending.append(button)
             if len(pending)==2: rows.append(pending); pending=[]
     if pending: rows.append(pending)
+    if owner and page in ('root','owner'):
+        rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
