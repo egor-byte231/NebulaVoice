@@ -6367,7 +6367,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     ordered=text_api_order(routes,m.message_id)
     if simple:
         ordered=sorted(ordered,key=lambda r: 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B') else 1)
-    ordered=sorted(ordered,key=lambda r:(text_api_health.get(r[0],0), 0 if r[0] in ('Groq 1','Groq 2','Groq 1 20B','Groq 2 20B','Groq 1 Qwen','Groq 2 Qwen') else 1 if r[0] in ('OpenRouter','DreamPrompting') else 2 if r[0] not in ('SenseNova','Groq 1 ALLAM','Groq 2 ALLAM') else 3))
+    ordered=sorted(ordered,key=lambda r: 0 if r[0]=='SenseNova' else 1 if r[0]=='Vireonix' else 2)
     drafts_received=0
     for route in ordered+[("Local Qwen",)]:
         if group and not group_enabled(chat): return
