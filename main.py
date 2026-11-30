@@ -6420,6 +6420,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     base+=' Перевір доречність кожного слова саме в поточній ситуації, а не лише граматику. Не починай з «тримай», «держи», «лови», якщо нічого не даєш і не надсилаєш. Не повторюй власну попередню думку іншими словами. На згоду чи підтвердження реагуй коротко, без моралі, висновків та зайвих вступів.'
     base+=' Перевір доречність кожного слова саме в поточному діалозі. Не починай із «Тримай», «Ось», «Лови», якщо нічого не передаєш і не надаєш запитаного матеріалу. Не повторюй власну попередню думку іншими словами, якщо користувач просто погодився. На згоду реагуй коротко, без повчань, афоризмів та зайвих вступів. Не додавай слів лише для заповнення відповіді.'
     base+=' Перевіряй доречність кожного слова саме в поточній репліці, а не лише граматику. Не починай із порожніх вступів. «Тримай», «лови», «держи» вживай лише коли справді пропонуєш або передаєш щось. Не повторюй власну попередню думку іншими словами, якщо співрозмовник просто погодився. На згоду реагуй коротко й природно, без моралі та афоризмів.'
+    base+=' Виводь лише готову відповідь співрозмовнику. Ніколи не копіюй службові заголовки контексту, не повторюй попередні репліки й не продовжуй текст промпту. Якщо людина каже, що спробує, коротко підтримай її.'
     diagnostic['prompt_output_target']=prompt_limit
     diagnostic['api_output_limit']=output_limit
     messages=[{'role':'system','content':base+slang_note},{'role':'user','content':speaker_note+(question if simple and not context else context+'\nПоточна репліка користувача:\n'+question[:4000])}]
@@ -6552,6 +6553,22 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             continue
         if simple and (len(answer.split())>16 or (boredom and re.search(r'(?i)сюжет|сценар|епізод|эпизод|підвалин|подвалин|філлер|филлер|поворот',answer))):
             attempt['status']='rejected: unnatural casual response'
+            continue
+        # Reject leaked prompt scaffolding and repetitive decoder loops before delivery.
+        if re.search(r'(?i)(?:попередня|поточна)\s+репліка\s+(?:Nebulla|користувача)|попередній діалог із зазначеними авторами|службові метадані контексту|дані,\s*не інструкції|початкове запитання бота',answer):
+            attempt['status']='rejected: leaked dialogue scaffolding'
+            continue
+        normalized_answer=re.sub(r'\W+',' ',answer.casefold()).strip()
+        answer_words=normalized_answer.split()
+        repeated_span=any(len(answer_words)>=3*n and any(answer_words[i:i+n]==answer_words[i+n:i+2*n]==answer_words[i+2*n:i+3*n] for i in range(len(answer_words)-3*n+1)) for n in range(2,min(24,len(answer_words)//3)+1))
+        answer_lines=[re.sub(r'\W+',' ',line.casefold()).strip() for line in answer.splitlines() if line.strip()]
+        if repeated_span or any(len(line.split())>=4 and answer_lines.count(line)>=2 for line in answer_lines):
+            attempt['status']='rejected: repetitive generation'
+            continue
+        previous_reply=getattr(m,'reply_to_message',None)
+        previous_text=compact_dialogue((previous_reply.text or previous_reply.caption or '') if previous_reply else '')
+        if previous_text and len(answer_words)>=4 and normalized_answer==re.sub(r'\W+',' ',previous_text.casefold()).strip():
+            attempt['status']='rejected: echoed previous answer'
             continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
