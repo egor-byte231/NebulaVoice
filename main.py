@@ -7096,12 +7096,19 @@ async def handle_ai_text(m,raw):
     if False and await cloud_text_probe():
         return await submit_cloud_text(m,question,group,replied,reply)
     if test_route('text',m): return await m.reply('Тест текстової моделі потребує доступного Cloudflare.')
+    typing_status=None
     slot_context=text_slots.slot()
-    await slot_context.__aenter__()
-    diagnostic['wait_seconds']=round(time.monotonic()-diag_started,3)
+    slot_entered=False
     job=asyncio.current_task()
-    group_busy.add(job)
     try:
+        try:
+            typing_status=await m.reply('Друкую...',parse_mode=None)
+        except Exception:
+            logging.warning('Could not send text typing status',exc_info=True)
+        await slot_context.__aenter__()
+        slot_entered=True
+        diagnostic['wait_seconds']=round(time.monotonic()-diag_started,3)
+        group_busy.add(job)
         context=''
         history=[]
         if not icebreaker:
@@ -7161,12 +7168,15 @@ async def handle_ai_text(m,raw):
             diagnostic['context_policy']='classifier'
             await generate_text(m,question,selected_context(size),group,diagnostic=diagnostic)
     finally:
+        if typing_status is not None:
+            try: await typing_status.delete()
+            except Exception: logging.warning('Could not delete text typing status',exc_info=True)
         diagnostic['elapsed_seconds']=round(time.monotonic()-diag_started,3)
         if diag_id is not None:
             try: await local_query(history_session,'UPDATE text_diagnostics SET data=? WHERE number=?',(json.dumps(diagnostic,ensure_ascii=False),diag_id))
             except Exception: logging.warning('Text diagnostic save failed')
         group_busy.discard(job)
-        await slot_context.__aexit__(None,None,None)
+        if slot_entered: await slot_context.__aexit__(None,None,None)
         try:
             failed=[a for a in diagnostic.get('attempts',[]) if a.get('status')!='accepted']
             if failed or diagnostic.get('status')=='failed':
