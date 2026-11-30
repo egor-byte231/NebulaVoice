@@ -6422,6 +6422,11 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     else:
         base+=' Пиши просто, грамотно й природно. Остання репліка важливіша за стару тему. У побутовій розмові достатньо 2–15 слів, доречний гумор без примусу; не нав’язуй поради, не повторюй себе. На змістовний запит відповідай по суті. Виводь лише готову завершену відповідь, без службових підписів.'
     base+=' Не припускай інтереси чи професію співрозмовника. Програмування, ШІ та технології пропонуй лише за явного інтересу до них у поточному діалозі. Для загальних розмов обирай різноманітні повсякденні теми. Якщо твою пропозицію ставлять під сумнів, не виправдовуй її штучно: визнай невдалий вибір або зміни тему.'
+    rejects_tech=bool(re.search(r'(?i)\b(?:не\s+(?:кодер|програміст|программист|айтішник|айтишник)|не\s+(?:цікавлюся|интересуюсь|люблю|хочу)\s+(?:код|програм|технолог)|не\s+про\s+код)',question))
+    if rejects_tech:
+        context=''
+        base='Ти Nebulla AI. Співрозмовник відкинув тему. Коротко й природно прийми це, за бажанням з легким гумором. Не пропонуй іншу версію відкинутої теми. Одна завершена фраза мовою користувача.'
+        diagnostic['context_policy']='topic_rejection'
     generation_target={256:128,512:256,1024:768,2048:1536}[output_limit]
     base+=f' Намагайся вкласти всю генерацію, включно з міркуваннями, у {generation_target} токенів. За потреби використовуй запас до {output_limit}, щоб завершити думку. Видима відповідь — максимум {prompt_limit} токенів; короткі розмовні відповіді залишай короткими.'
     diagnostic['generation_target']=generation_target
@@ -6630,6 +6635,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             if not answer:
                 attempt['status']='rejected: empty casual reply'
                 continue
+        if rejects_tech and re.search(r'(?i)\b(?:програм\w*|код\w*|баг\w*|стартап\w*|технолог\w*|айті\w*|айти\w*)',answer):
+            attempt['status']='rejected: continued rejected topic'
+            continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
         if quality_error:
