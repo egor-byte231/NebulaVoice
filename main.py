@@ -6606,6 +6606,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if re.search(r'(?i)(?:^|\s)(?:поточ|поперед|реплік)\Z',answer.strip()):
             attempt['status']='rejected: incomplete response'
             continue
+        if simple and re.search(r'(?i)\bдавай(?:те)?\s+(?:(?:щось|что-нибудь|что-то|разом|вместе|просто)\s+){0,3}(?:підкинути|придумати|зробити|поговорити|пограти|розважитися|подумати|відпочити)\b',answer):
+            attempt['status']='rejected: unnatural grammatical construction'
+            continue
+        if boredom and re.match(r'(?i)^\s*(?:тобі\s+|тебе\s+)?(?:нудно|скучно|нудьга|скука)\s*\?',answer):
+            attempt['status']='rejected: redundant question about stated mood'
+            continue
         diagnostic['output_slang']=slang_hints(answer,fuzzy=False)
         quality_error=text_answer_quality(answer,question)
         if quality_error:
