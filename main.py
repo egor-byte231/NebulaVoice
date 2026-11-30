@@ -6431,9 +6431,19 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         text_api_health[name]=0
         diagnostic['selected']=name+' • '+model
         return
-    if not drafts_received:
-        return await m.reply('Текстовий ШІ тимчасово недоступний.')
-    await m.reply('Не вдалося підготувати текстову відповідь.')
+    diagnostic['status']='failed'
+    error_message='Не вдалося підготувати текстову відповідь.' if drafts_received else 'Текстовий ШІ тимчасово недоступний.'
+    diagnostic['error']=error_message
+    inline=bool(getattr(m,'inline_message_id',None))
+    if diagnostic.get('number') is None and not inline:
+        try:
+            diagnostic['number']=await text_diag_begin(m)
+        except Exception:
+            logging.exception('Text diagnostic allocation failed')
+    suffix=' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''
+    body=html.escape(error_message)+'\n\n<blockquote>'+html.escape(DISCLAIMER+suffix)+'</blockquote>'
+    keyboard=None if inline or not display_enabled(chat,'text_app') else miniapp.keyboard(m)
+    await m.reply(body,parse_mode='HTML',reply_markup=keyboard)
 def premium_price(chat):
     return 150 if chat>0 else 200
 
