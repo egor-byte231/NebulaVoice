@@ -7,6 +7,7 @@ import hashlib
 import sqlite3
 import math
 import threading
+import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -33,19 +34,27 @@ def load_model():
 def model_score(data):
     import numpy as np
     from PIL import Image
+    started = time.perf_counter()
     session, processor, labels = load_model()
+    load_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     with Image.open(io.BytesIO(data)) as im:
         if im.width * im.height > 25_000_000:
             raise ValueError('Image too large')
         x = processor(images=im.convert('RGB'), return_tensors='np')['pixel_values'].astype(np.float32)
+    prep_ms = (time.perf_counter() - started) * 1000
+    logging.info('Tamarillo inference start bytes=%d shape=%s', len(data), x.shape)
+    started = time.perf_counter()
     logits = np.asarray(session.run(None, {session.get_inputs()[0].name: x})[0]).reshape(-1)
+    inference_ms = (time.perf_counter() - started) * 1000
+    logging.info('Tamarillo inference finished %.2f ms logits=%s', inference_ms, logits.tolist())
     if len(logits) != 2 or not np.isfinite(logits).all():
         raise ValueError('Unexpected model output')
     ai = [int(k) for k,v in labels.items() if str(v).lower().strip() in {'ai','fake','synthetic','generated','ai-generated','ai_generated','artificial'}]
     if len(ai) != 1 or ai[0] not in (0,1):
         raise ValueError(f'Unrecognized model labels: {labels}')
     p = np.exp(logits - logits.max())
-    return float(p[ai[0]] / p.sum()), labels
+    return float(p[ai[0]] / p.sum()), {'load_ms':load_ms, 'prep_ms':prep_ms, 'inference_ms':inference_ms, 'logits':{str(labels.get(str(i), i)):float(v) for i,v in enumerate(logits)}, 'shape':str(x.shape)}
 
 from aiogram import F
 from aiogram.filters import Command
@@ -98,6 +107,7 @@ def calibrated_score(db, features, digest):
     return float(dr/max(da+dr,1e-9)),counts
 
 def inspect_image(data, label=None, details=False):
+    started = time.perf_counter()
     import numpy as np
     from PIL import Image, ExifTags
     with Image.open(io.BytesIO(data)) as im:
@@ -151,7 +161,7 @@ def inspect_image(data, label=None, details=False):
         score,counts=calibrated_score(db,features,digest)
         cur=db.execute("INSERT INTO samples(sha256,label,features) VALUES(?,?,?)",(digest,label,json.dumps(features)))
         sample=cur.lastrowid
-    lines=[f"🔎 Nebulla Watermark Detector • v0.4 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
+    lines=[f"🔎 Nebulla Watermark Detector • v0.5 • #{sample}",f"Формат: {fmt}, {size[0]} × {size[1]}",f"C2PA: {c2['status']}",f"Стан валідації: {c2.get('validation_state') or 'невідомий'}",f"EXIF: {str(exif)[:350]}",f"XMP: {'є' if xmp else 'немає'}",f"Текстові метадані: {str(metadata)[:350]}"]
     for name,v in channels.items():
         lines.append(f"{name}: FFT {v['fft_peak']:.2f} | LSB {v['lsb_ones']:.3f} | LSB transitions {v['lsb_horizontal_changes']:.3f} | DCT {v['dct_high_fraction']:.4f}")
     lines.extend([f"Мітка тесту: {label or 'невідома'}","SynthID: не перевірено (закритий декодер).","Статистичні ознаки самі по собі не доводять походження."])
@@ -162,13 +172,15 @@ def inspect_image(data, label=None, details=False):
         elif score<=.2:
             verdict="Ймовірно не створено ШІ."
     try:
-        probability, model_labels = model_score(data)
+        probability, diagnostics = model_score(data)
+        lines.extend([f"Завантаження/доступ до моделі: {diagnostics['load_ms']:.2f} мс", f"Підготовка для ШІ: {diagnostics['prep_ms']:.2f} мс", f"ONNX inference: {diagnostics['inference_ms']:.2f} мс", f"Логіти: {diagnostics['logits']}", f"Вхідний тензор: {diagnostics['shape']}"])
         verdict = "Ймовірно створено ШІ." if probability >= .8 else "Ймовірно не створено ШІ." if probability <= .2 else "Походження невизначене."
-        model_line = f"Tamarillo Base: {probability:.1%} (оцінка моделі, не калібрована ймовірність)"
+        model_line = f"Tamarillo Base: {probability:.8%} (оцінка моделі, не калібрована ймовірність)"
     except Exception:
         logging.exception("Tamarillo inference unavailable")
         model_line = "Tamarillo Base: недоступна; лише статистичний аналіз"
     lines.append(model_line)
+    lines.extend([f"SHA-256: {digest}", f"Отримано байтів: {len(data)}", f"Аналіз на VPS: {(time.perf_counter()-started)*1000:.2f} мс"])
     if details:
         lines.extend([f"Додаткові ознаки: {extra}",f"Калібрування AI/real: {counts}",f"Індекс схожості: {score}",verdict])
         return "\n".join(lines)
@@ -180,6 +192,7 @@ def register_detector(dp, bot, owner):
     gate = asyncio.Semaphore(2)
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-detector")
     pending = 0
+    free_slots = set(range(1,5))
 
     @dp.message(Command("detect", "detect_debug"), F.from_user.id == owner)
     async def detect(m):
@@ -196,11 +209,17 @@ def register_detector(dp, bot, owner):
             await m.reply("Усі 4 слоти зайняті. Спробуй пізніше.")
             return
         pending += 1
+        slot = min(free_slots)
+        free_slots.remove(slot)
+        received = time.perf_counter()
         try:
             async with gate:
                 try:
+                    download_started = time.perf_counter()
+                    queue_ms = (download_started - received)*1000
                     buf = io.BytesIO()
                     await bot.download(media, destination=buf, timeout=30)
+                    download_ms = (time.perf_counter()-download_started)*1000
                     if buf.tell() > MAX_BYTES:
                         raise ValueError("Файл завеликий")
                     args = (m.text or "").split(maxsplit=1)
@@ -210,11 +229,16 @@ def register_detector(dp, bot, owner):
                         return
                     details = args[0].split("@")[0].lower() == "/detect_debug"
                     result = await asyncio.get_running_loop().run_in_executor(pool, inspect_image, buf.getvalue(), label, details)
+                    total_ms = (time.perf_counter()-received)*1000
+                    logging.info('Detector slot=%d bytes=%d download_ms=%.2f total_ms=%.2f', slot, buf.tell(), download_ms, total_ms)
+                    if details:
+                        result += f'\nСлот: {slot}/4\nОчікування: {queue_ms:.2f} мс\nЗавантаження фото: {download_ms:.2f} мс\nЗагальний час до відповіді: {total_ms:.2f} мс'
                     await m.reply(result, parse_mode=None)
                 except Exception:
                     logging.exception("Nebulla detector failed")
                     await m.reply("Не вдалося перевірити зображення.")
         finally:
+            free_slots.add(slot)
             pending -= 1
 
     @dp.message(Command("detect", "detect_debug"))
