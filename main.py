@@ -24,7 +24,7 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
-register_detector(dp, bot, OWNER)
+detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
 ORDER=['groq1','assemblyai','groq2','groq1t','groq2t','cf1','cf2','ovh']
 db=sqlite3.connect('state.db')
 from azure_runtime import RuntimeSettings, SlotGate
@@ -5258,6 +5258,7 @@ async def mini_query(sql,params=()):
 
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 miniapp.audience_open=overview_webapp
+miniapp.detector_upload=detector_upload
 mini_billing_locks=tuple(asyncio.Lock() for _ in range(64))
 
 @dp.message(F.write_access_allowed)
