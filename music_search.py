@@ -492,7 +492,7 @@ async def report_music_error(message, owner_id, details):
         logging.warning('Could not notify owner about music error (%s)', type(error).__name__)
 
 
-async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None):
+async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None, queue_status=None):
     query = query.strip()
     if not query or len(query) > 160:
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
@@ -533,16 +533,16 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                 write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
             return 'sent', metadata['provider']
         logging.info('Music cache miss key=%s message=%s: %s', key[1][:12], message.message_id, cache_reason)
-        return await download_music(message, query, key, owner_id, reply_markup)
+        return await download_music(message, query, key, owner_id, reply_markup, queue_status)
 
 
-async def download_music(message: Message, query: str, key, owner_id, reply_markup):
+async def download_music(message: Message, query: str, key, owner_id, reply_markup, queue_status=None):
     if SEARCH_SLOTS.locked():
         await message.reply(MUSIC_UNAVAILABLE)
         return 'busy', ''
 
     async with SEARCH_SLOTS:
-        status = await message.reply('Завантажую...')
+        status = queue_status or await message.reply('Завантажую...')
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
                 searches = {'Audius': audius(session, query), 'Openverse': openverse(session, query)}
@@ -596,6 +596,8 @@ async def download_music(message: Message, query: str, key, owner_id, reply_mark
                 await message.reply(MUSIC_UNAVAILABLE)
                 return 'sign_in', 'YouTube Music'
             except (OSError, RuntimeError, asyncio.TimeoutError) as error:
+                if queue_status is not None and 'SIGTERM' in str(error):
+                    raise asyncio.CancelledError() from error
                 logging.warning('YouTube music search failed (%s)', type(error).__name__)
                 failed.append(f'YouTube Music: {music_error_detail(error)}')
 
@@ -610,7 +612,8 @@ async def download_music(message: Message, query: str, key, owner_id, reply_mark
             await message.reply('Повного аудіофайлу для цього запиту не знайдено.')
             return 'not_found', ''
         finally:
-            try:
-                await status.delete()
-            except TelegramAPIError:
-                logging.warning('Could not delete music search status')
+            if queue_status is None:
+                try:
+                    await status.delete()
+                except TelegramAPIError:
+                    logging.warning('Could not delete music search status')
