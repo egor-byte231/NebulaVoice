@@ -1,0 +1,40 @@
+name: Publish Nebulla worker
+
+on:
+  push:
+    branches: [azure-vps]
+    paths:
+      - 'video_worker/**'
+      - '.github/workflows/nebulla-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/azure-vps'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify worker image
+        env:
+          IMAGE: ghcr.io/egor-byte231/nebulla-worker
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --tag "$IMAGE:$GITHUB_SHA" video_worker
+          docker run --rm "$IMAGE:$GITHUB_SHA" ffmpeg -version
+          docker run --rm --network none \
+            -e OWNER_ID=1 -e BOT_TOKEN=test -e WORKER_SECRET=test \
+            "$IMAGE:$GITHUB_SHA" python -c 'import main; main.clean_video_tmp()'
+      - name: Publish to GitHub Container Registry
+        env:
+          IMAGE: ghcr.io/egor-byte231/nebulla-worker
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
