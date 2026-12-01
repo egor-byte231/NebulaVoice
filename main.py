@@ -338,7 +338,7 @@ HELP_PAGES={
 'audio':('🎙 Транскрипція','Надішли голосове або відеокружечок у ЛС чи групу. Бот автоматично перетворює мовлення на текст, зберігаючи мову, сленг і суржик. Можливі помилки через шум.'),
 'text':('💬 Текстовий ШІ','Згадай @Nebulavcbot або відповідай на повідомлення бота. ШІ підтримує діалог, розуміє сленг та може використовувати до 50 повідомлень історії. Контекст може передаватися зовнішнім API.'),
 'music':('🎵 Пошук музики','Напиши «найти назва пісні» у ЛС або групі. Можна додати виконавця, наприклад «найти Miyagi I Got Love». Поки бот шукає аудіо, він показує «Завантажую...». Коли файл доступний, бот надішле його в чат.'),
-'activity':('🎲 Активність груп','У групах, де адміністратор увімкнув функцію, бот ставить випадкові запитання активним учасникам і підтримує діалог через Reply. Останні 10 запитань і учасників не повторюються. Діє нічний режим за Києвом.'),
+'activity':('🎲 Активність груп','Бот автоматично ставить випадкові запитання активним учасникам групи та підтримує діалог через Reply. Функція вмикається при додаванні бота. Адміністратори можуть вимкнути або знову увімкнути запитання кнопкою нижче. Діє нічний режим за Києвом.'),
 'limits':('📊 Ліміти та статистика','/limit — використані та доступні токени. У ЛС /ai_stats — особиста статистика. Free: 10 000 у ЛС, 40 000 у групі. Premium: 40 000 у ЛС, 100 000 у групі. Скидання о 00:00 UTC. Переданий контекст враховується в обліку.'),
 'premium':('⭐ Premium','/premium — придбати Premium у ЛС. Груповий Premium оформлює адміністратор. Ціна за 30 днів: 150 ⭐ у ЛС, 200 ⭐ у групі. Без автоматичного продовження. /paysupport — підтримка платежів у ЛС.'),
 'mini':('📱 Mini App','Відкривай Mini App кнопкою нижче або під повідомленнями бота. Там можна переглядати статистику, ліміти, доступні налаштування та бонуси.'),
@@ -406,6 +406,15 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         rows.extend(display_keyboard(user_id).inline_keyboard)
     if page=='admin_display' and admin_chat is not None:
         rows.extend(display_keyboard(admin_chat).inline_keyboard)
+    if page in ('activity','admin_activity') and admin:
+        target=admin_chat if admin_chat is not None else chat_id
+        if target is not None and target<0:
+            icebreaker_schema()
+            setting=db.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(target,)).fetchone()
+            active=bool(setting and setting[0])
+            body+='\n\nСтатус: '+('увімкнено' if active else 'вимкнено')
+            action='off' if active else 'on'
+            rows.append([InlineKeyboardButton(text='🔕 Вимкнути питання в групі' if active else '🔔 Увімкнути питання в групі',callback_data='helpnav:questions_'+action+'_'+page+(':'+str(admin_chat) if admin_chat is not None else ''))])
     if page=='quiet':
         active=silent_add_enabled(user_id)
         rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
@@ -432,6 +441,12 @@ async def help_navigation(c:CallbackQuery):
     if len(parts)==3 and c.message.chat.type=='private' and re.fullmatch(r'-[0-9]+',parts[2]):
         admin_chat=int(parts[2])
         access=await help_access(c.message.chat,c.from_user,admin_chat)
+    if page in ('questions_on_activity','questions_off_activity','questions_on_admin_activity','questions_off_admin_activity'):
+        target=admin_chat if admin_chat is not None else c.message.chat.id
+        if not access[1] or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
+        on=int(page.startswith('questions_on_'))
+        icebreaker_set_enabled(target,on)
+        page=page.split('_',2)[2]
     if page=='quiet_toggle':
         if not access[2]: return await c.answer('Недоступно',show_alert=True)
         active=silent_add_enabled(c.from_user.id)
@@ -5864,13 +5879,16 @@ async def question_owner_settings(m:Message):
     fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
     await m.answer('⚙️ Автоматичні запитання (Europe/Kyiv)\nНіч: '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nЛіміт за ніч на групу: {limit}\nІнтервал: {lo}–{hi} хв\n/questions_night 00:00 07:00\n/questions_night_limit 2\n/questions_interval 30 90')
 
+def icebreaker_set_enabled(chat_id,on):
+    icebreaker_schema()
+    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(chat_id,on,time.time()))
+    db.commit()
+
 @dp.message(Command('questions_on','questions_off'),F.chat.type.in_({'group','supergroup'}))
 async def icebreaker_control(m:Message):
     if not await group_admin(m): return
-    icebreaker_schema()
     on=int(m.text.split()[0].split('@')[0]=='/questions_on')
-    db.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(m.chat.id,on,time.time()))
-    db.commit()
+    icebreaker_set_enabled(m.chat.id,on)
     await m.reply('💬 Питання для активності увімкнено.' if on else '💬 Питання для активності вимкнено.')
 
 @dp.message.outer_middleware()
