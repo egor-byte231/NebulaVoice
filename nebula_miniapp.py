@@ -73,6 +73,8 @@ class MiniApp:
                     raise
         username = (await self.bot.get_me()).username
         app = web.Application(client_max_size=32 * 1024)
+        from nebulla_music import install_music_routes
+        install_music_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
         app.router.add_get('/detector', self.detector_page)
