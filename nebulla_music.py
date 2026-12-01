@@ -6,6 +6,7 @@ from pathlib import Path
 from aiohttp import web
 from aiogram.types import InlineKeyboardButton, WebAppInfo
 from music_search import music_cache_path
+from music_playlists import clean_track_query
 
 def music_button(message, username):
     if not message.from_user or message.from_user.id != int(os.getenv('OWNER_ID') or '0'):
@@ -30,6 +31,19 @@ def install_music_routes(app, mini):
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
 
+    def cache_key(query):
+        return (mini.bot.id, hashlib.sha256(('music-match-v4:'+' '.join(clean_track_query(query).casefold().split())).encode()).hexdigest())
+
+    async def cover(request):
+        authorize(request)
+        digest = request.match_info['digest']
+        if not re.fullmatch('[a-f0-9]{64}', digest):
+            raise web.HTTPNotFound()
+        path = music_cache_path((mini.bot.id,digest),'.jpg')
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+
     async def library(request):
         authorize(request)
         tables = await mini.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('music_playlists','music_playlist_tracks')")
@@ -37,6 +51,10 @@ def install_music_routes(app, mini):
             return web.json_response({'playlists': []})
         playlists = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? ORDER BY id', (mini.owner_id,))
         tracks = await mini.query('SELECT t.id,t.playlist_id,t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=? ORDER BY t.id', (mini.owner_id,))
+        tracks = [dict(t) for t in tracks]
+        for t in tracks:
+            t['query'] = clean_track_query(t['query'])
+            t['cover'] = cache_key(t['query'])[1]
         return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
 
     async def audio(request):
@@ -48,12 +66,11 @@ def install_music_routes(app, mini):
         if not rows:
             raise web.HTTPNotFound()
         row = rows[0]
-        key = (mini.bot.id, hashlib.sha256(('music-match-v4:'+' '.join(row['query'].casefold().split())).encode()).hexdigest())
-        if not row['file_id']:
-            for ext in ('.mp3','.m4a'):
-                path = music_cache_path(key,ext)
-                if path.is_file():
-                    return web.FileResponse(path,headers={'Cache-Control':'private, no-store'})
+        key = cache_key(row['query'])
+        for ext in ('.mp3','.m4a'):
+            path = music_cache_path(key,ext)
+            if path.is_file():
+                return web.FileResponse(path,headers={'Cache-Control':'private, no-store'})
         if row['file_id']:
             import io
             try:
@@ -71,4 +88,5 @@ def install_music_routes(app, mini):
 
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
+    app.router.add_get('/music/cover/{digest}',cover)
     app.router.add_get('/music/audio/{id}',audio)
