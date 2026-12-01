@@ -241,34 +241,37 @@ def install_music_routes(app, mini):
                     return web.json_response({'directUrl':direct})
         except (ValueError,AttributeError):
             logging.warning('Invalid NEBULA_MUSIC_VIDEO_MAP configuration')
-        if query in video_cache:
-            return web.json_response({'videoId':video_cache[query]})
+        # Search openly licensed video files via Wikimedia Commons.
+        meta=read_music_metadata(None,cache_key(query)) or {}
+        title=meta.get('title') or query
+        artist=meta.get('performer') or ''
+        canonical=' '.join(filter(None,[artist,title]))
         if video_slots.locked():
             raise web.HTTPTooManyRequests()
         async with video_slots:
             try:
-                meta=read_music_metadata(None,cache_key(query)) or {}
-                canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
-                def search_video():
-                    from ytmusicapi import YTMusic
-                    candidates=YTMusic().search(canonical+' official music video',filter='videos',limit=20)
-                    valid=[x for x in candidates if re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or '') and music_match_score(x,canonical)>=55]
-                    return max(valid,key=lambda x:music_match_score(x,canonical)+ (25 if re.search(r'official|клип|кліп',x.get('title',''),re.I) else 0),default=None)
-                song = await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
-                if not song:
-                    song=await asyncio.wait_for(find_youtube_song(canonical),timeout=25)
-                vid = (song or {}).get('videoId','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
-                    raise web.HTTPNotFound()
-            except web.HTTPException:
-                raise
+                params={'action':'query','generator':'search','gsrsearch':canonical+' filetype:video','gsrnamespace':'6','gsrlimit':'10','prop':'imageinfo','iiprop':'url|mime|extmetadata','format':'json'}
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12),headers={'User-Agent':'NebullaMusic/1.0 (Telegram @Nebulavcbot)'}) as session:
+                    async with session.get('https://commons.wikimedia.org/w/api.php',params=params) as response:
+                        response.raise_for_status()
+                        data=await response.json()
+                def words(value):
+                    return set(re.findall(r'\w+',value.casefold()))
+                required=words(title)
+                artist_words=words(artist)
+                for page in data.get('query',{}).get('pages',{}).values():
+                    name=words(page.get('title',''))
+                    if not required or not required.issubset(name) or not artist_words or not artist_words.intersection(name):
+                        continue
+                    info=(page.get('imageinfo') or [{}])[0]
+                    license_name=info.get('extmetadata',{}).get('LicenseShortName',{}).get('value','')
+                    url=info.get('url','')
+                    if not license_name or info.get('mime') not in ('video/webm','video/mp4','video/ogg') or urlsplit(url).hostname!='upload.wikimedia.org':
+                        continue
+                    return web.json_response({'directUrl':url,'source':page.get('title'),'license':license_name,'sourceUrl':info.get('descriptionurl','')})
             except Exception as error:
-                logging.warning('Music video lookup failed: %s',type(error).__name__)
-                raise web.HTTPBadGateway() from None
-            if len(video_cache)>=256:
-                video_cache.clear()
-            video_cache[query]=vid
-            return web.json_response({'videoId':vid})
+                logging.warning('Direct music video lookup failed: %s',type(error).__name__)
+        raise web.HTTPNotFound(text='No authorized direct video found')
 
     app.router.add_get('/music/video/{id}',video)
     app.router.add_get('/music',page)
