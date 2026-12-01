@@ -5340,6 +5340,16 @@ async def mini_query(sql,params=()):
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
+
+@dp.message(Command('webapp'))
+async def music_webapp_command(m: Message):
+    from nebulla_music import music_button
+    if not m.from_user or m.from_user.id != OWNER:
+        return
+    button = music_button(m, miniapp.username)
+    if button is None:
+        return await m.answer('Nebulla Music ще не налаштовано.')
+    await m.answer('🎧 Nebulla Music', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
 mini_billing_locks=tuple(asyncio.Lock() for _ in range(64))
 
 @dp.message(F.write_access_allowed)
@@ -7179,6 +7189,10 @@ async def process_music_job(m:Message,status=None):
     outcome, provider = 'error', ''
     try:
         keyboard = add_to_playlist_keyboard()
+        from nebulla_music import music_button
+        button = music_button(m, miniapp.username)
+        if button:
+            keyboard.inline_keyboard.append([button])
         outcome, provider = await search_music(m, clean_track_query(m.text or ''), db, OWNER, keyboard,queue_status=status)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
