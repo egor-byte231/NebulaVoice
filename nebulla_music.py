@@ -43,41 +43,87 @@ def install_music_routes(app, mini):
         return (mini.bot.id, hashlib.sha256(('music-match-v4:'+' '.join(clean_track_query(query).casefold().split())).encode()).hexdigest())
 
     cover_slots = asyncio.Semaphore(2)
+
+    async def catalog(query, category):
+        from ytmusicapi import YTMusic
+        def search():
+            return YTMusic().search(query, filter=category, limit=15)
+        return await asyncio.wait_for(asyncio.to_thread(search), timeout=15)
+
     async def hd_cover(key, query):
         path = music_cache_path(key,'.hd.jpg')
         if path.is_file():
             return path
         async with cover_slots:
-            if path.is_file():
-                return path
-            song = await asyncio.wait_for(find_youtube_song(query),timeout=25)
-            if not song:
+            songs = await catalog(query,'songs')
+            ranked = sorted(songs,key=lambda x:music_match_score(x,query),reverse=True)
+            if not ranked:
                 return None
-            urls = []
+            song = ranked[0]
+            if music_match_score(song,query)<45:
+                return None
+            urls=[]
             for item in sorted(song.get('thumbnails') or [],key=lambda t:(t.get('width') or 0)*(t.get('height') or 0),reverse=True):
-                url = item.get('url') or ''
+                url=item.get('url') or ''
                 if https_url(url,'googleusercontent.com') or https_url(url,'ggpht.com'):
-                    urls.append(re.sub(r'=w\d+-h\d+[^&]*
+                    urls.append(re.sub(r'=w\d+-h\d+[^&]*$', '=w1000-h1000',url))
+                    urls.append(url)
+            from PIL import Image
+            import io
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+                for url in dict.fromkeys(urls[:6]):
+                    try:
+                        async with session.get(url,allow_redirects=False) as response:
+                            if response.status!=200:
+                                continue
+                            data=bytearray()
+                            async for chunk in response.content.iter_chunked(65536):
+                                data.extend(chunk)
+                                if len(data)>3000000:
+                                    break
+                            if len(data)>3000000:
+                                continue
+                        with Image.open(io.BytesIO(data)) as img:
+                            logging.info('Music artwork candidate dimensions: %s',img.size)
+                            if min(img.size)<600 or max(img.size)>4096:
+                                continue
+                            path.parent.mkdir(parents=True,exist_ok=True)
+                            with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as temp:
+                                tmp=Path(temp.name)
+                                try:
+                                    img.convert('RGB').save(temp,format='JPEG',quality=92)
+                                    temp.flush()
+                                    os.replace(tmp,path)
+                                finally:
+                                    tmp.unlink(missing_ok=True)
+                            return path
+                    except (OSError,ValueError,aiohttp.ClientError,asyncio.TimeoutError):
+                        continue
+        return None
+
+    async def cover(request):
         authorize(request)
-        digest = request.match_info['digest']
-        if not re.fullmatch('[a-f0-9]{64}', digest):
+        digest=request.match_info['digest']
+        if not re.fullmatch('[a-f0-9]{64}',digest):
             raise web.HTTPNotFound()
-        path = music_cache_path((mini.bot.id,digest),'.jpg')
-        hd = music_cache_path((mini.bot.id,digest),'.hd.jpg')
+        key=(mini.bot.id,digest)
+        hd=music_cache_path(key,'.hd.jpg')
         if hd.is_file():
             return web.FileResponse(hd)
         if request.query.get('hd')=='1':
             rows=await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=?',(mini.owner_id,))
             query=next((clean_track_query(r['query']) for r in rows if cache_key(r['query'])[1]==digest),None)
             if query:
-                meta=read_music_metadata(None,(mini.bot.id,digest)) or {}
-                query=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
+                meta=read_music_metadata(None,key) or {}
+                canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
                 try:
-                    hd=await hd_cover((mini.bot.id,digest),query)
+                    hd=await hd_cover(key,canonical)
                     if hd:
                         return web.FileResponse(hd)
+                    logging.info('Music HD artwork unavailable')
                 except Exception as error:
-                    logging.warning('HD cover lookup failed: %s',type(error).__name__)
+                    logging.warning('Music HD artwork failed: %s',music_error_detail(error))
+        path=music_cache_path(key,'.jpg')
         if not path.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(path)
@@ -365,7 +411,14 @@ def install_music_routes(app, mini):
             raise web.HTTPTooManyRequests()
         async with video_slots:
             try:
-                song = await asyncio.wait_for(find_youtube_song(query), timeout=25)
+                meta=read_music_metadata(None,cache_key(query)) or {}
+                canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
+                candidates=await catalog(canonical+' official music video','videos')
+                valid=[x for x in candidates if re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or '') and music_match_score(x,canonical)>=45]
+                song=max(valid,key=lambda x:music_match_score(x,canonical)+(20 if 'official' in x.get('title','').lower() else 0),default=None)
+                if not song:
+                    logging.info('Music video catalog returned no matching candidate')
+                    song=await asyncio.wait_for(find_youtube_song(canonical),timeout=25)
                 vid = (song or {}).get('videoId','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
                     raise web.HTTPNotFound()
