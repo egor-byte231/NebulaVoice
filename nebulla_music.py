@@ -230,6 +230,17 @@ def install_music_routes(app, mini):
         query = clean_track_query(rows[0]['query'])
         if not query or len(query)>160:
             raise web.HTTPBadRequest()
+        # Direct videos must be supplied by the operator from an authorized HTTPS source.
+        import json
+        from urllib.parse import urlsplit
+        try:
+            direct = json.loads(os.getenv('NEBULA_MUSIC_VIDEO_MAP','{}')).get(cache_key(query)[1])
+            if isinstance(direct,str):
+                parsed=urlsplit(direct)
+                if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password:
+                    return web.json_response({'directUrl':direct})
+        except (ValueError,AttributeError):
+            logging.warning('Invalid NEBULA_MUSIC_VIDEO_MAP configuration')
         if query in video_cache:
             return web.json_response({'videoId':video_cache[query]})
         if video_slots.locked():
