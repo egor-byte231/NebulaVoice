@@ -718,7 +718,7 @@ def broadcast_body(body, hours=0, expires=None):
     if hours and expires:
         from zoneinfo import ZoneInfo
         date=datetime.datetime.fromtimestamp(expires,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
-        result+=f'\n\n📌 Бот автоматично відкріпить повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори можуть відкріпити його в будь-який момент.'
+        result+=f'\n\n<blockquote>📌 Бот автоматично відкріпить це повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори групи можуть відкріпити його в будь-який момент.</blockquote>'
     return result
 
 async def broadcast_unpin_monitor():
