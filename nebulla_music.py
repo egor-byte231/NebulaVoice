@@ -1,11 +1,14 @@
 """Owner-only music web app, sharing the existing HTTPS listener."""
+import asyncio
+import logging
 import hashlib
+from types import SimpleNamespace
 import os
 import re
 from pathlib import Path
 from aiohttp import web
 from aiogram.types import InlineKeyboardButton, WebAppInfo
-from music_search import music_cache_path
+from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS
 from music_playlists import clean_track_query
 
 def music_button(message, username):
@@ -20,6 +23,8 @@ def music_button(message, username):
     return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}/{short}')
 
 def install_music_routes(app, mini):
+    recovery_slots = asyncio.Semaphore(1)
+
     def authorize(request):
         try:
             user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
@@ -54,7 +59,11 @@ def install_music_routes(app, mini):
         tracks = [dict(t) for t in tracks]
         for t in tracks:
             t['query'] = clean_track_query(t['query'])
-            t['cover'] = cache_key(t['query'])[1]
+            key = cache_key(t['query'])
+            t['cover'] = key[1]
+            meta = read_music_metadata(None, key) or {}
+            t['title'] = meta.get('title') or t['query']
+            t['artist'] = meta.get('performer') or ''
         return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
 
     async def audio(request):
@@ -75,18 +84,53 @@ def install_music_routes(app, mini):
             import io
             try:
                 info = await mini.bot.get_file(row['file_id'])
-                if not info.file_size or info.file_size > 20*1024*1024:
+                if info.file_size and info.file_size > 20*1024*1024:
                     raise web.HTTPNotFound(text='Telegram file unavailable or too large')
                 buf = io.BytesIO()
                 await mini.bot.download_file(info.file_path,destination=buf,timeout=60)
                 return web.Response(body=buf.getvalue(),content_type='audio/mpeg',headers={'Cache-Control':'private, no-store'})
-            except web.HTTPException:
-                raise
-            except Exception:
-                raise web.HTTPNotFound(text='Telegram audio unavailable') from None
-        raise web.HTTPNotFound(text='Track is not cached; search for it in the bot first')
+            except Exception as error:
+                logging.warning('Music web Telegram fallback failed: %s', type(error).__name__)
+        raise web.HTTPNotFound(text='Audio not cached; recovery required')
+
+    async def recover(request):
+        authorize(request)
+        raw = request.match_info['id']
+        if not re.fullmatch(r'[0-9]{1,18}',raw):
+            raise web.HTTPNotFound()
+        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        if not rows:
+            raise web.HTTPNotFound()
+        query = clean_track_query(rows[0]['query'])
+        if not query or len(query)>160:
+            raise web.HTTPBadRequest()
+        key = cache_key(query)
+        class LocalTarget:
+            bot = mini.bot
+            async def reply_audio(self, file, **kwargs):
+                return SimpleNamespace(audio=SimpleNamespace(title=kwargs.get('title'), performer=kwargs.get('performer'), mime_type='audio/mpeg'))
+        class Status:
+            async def edit_text(self, *args, **kwargs):
+                return None
+        if recovery_slots.locked():
+            raise web.HTTPTooManyRequests(text='Another track is being recovered')
+        async with recovery_slots:
+            async with QUERY_LOCKS.setdefault(key, asyncio.Lock()):
+                if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
+                    return web.json_response({'ok':True})
+                try:
+                    sent = await send_youtube_mp3(LocalTarget(), query, key, Status(), None)
+                    if sent:
+                        write_music_metadata(key, sent, '', 'YouTube Music')
+                    if not any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
+                        raise RuntimeError('No cached audio')
+                except Exception as error:
+                    logging.warning('Music web recovery failed: %s', type(error).__name__)
+                    raise web.HTTPBadGateway(text='Music recovery failed') from None
+        return web.json_response({'ok':True})
 
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
     app.router.add_get('/music/cover/{digest}',cover)
     app.router.add_get('/music/audio/{id}',audio)
+    app.router.add_post('/music/recover/{id}',recover)
