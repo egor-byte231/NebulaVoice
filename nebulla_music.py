@@ -119,14 +119,22 @@ def install_music_routes(app, mini):
                 if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
                     return web.json_response({'ok':True})
                 try:
-                    sent = await send_youtube_mp3(LocalTarget(), query, key, Status(), None)
+                    variants = [query]
+                    alternate = query.casefold().replace('мияги','Miyagi').replace('ай гот лав','I Got Love').replace('ай гат лав','I Got Love')
+                    if alternate.casefold() != query.casefold():
+                        variants.insert(0, alternate)
+                    sent = None
+                    for variant in variants:
+                        sent = await send_youtube_mp3(LocalTarget(), variant, key, Status(), None)
+                        if sent:
+                            break
                     if sent:
                         write_music_metadata(key, sent, '', 'YouTube Music')
                     if not any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
-                        raise RuntimeError('No cached audio')
+                        raise RuntimeError('No matching downloadable audio found')
                 except Exception as error:
                     logging.warning('Music web recovery failed: %s', music_error_detail(error))
-                    raise web.HTTPBadGateway(text=music_error_detail(error)) from None
+                    return web.json_response({'error':music_error_detail(error)},status=422)
         return web.json_response({'ok':True})
 
     video_slots = asyncio.Semaphore(1)
