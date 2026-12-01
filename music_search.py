@@ -144,13 +144,61 @@ class YouTubeSignInRequired(RuntimeError):
     pass
 
 
+def music_tokens(value):
+    # Compare Cyrillic and Latin spellings, including common artist aliases.
+    aliases = {'мияги': 'miyagi', 'міягі': 'miyagi', 'миягі': 'miyagi', 'бум': 'boom'}
+    mapping = dict(zip('абвгдеёзийклмнопрстуфхцчшщъыьэюяіїєґ',
+                       ['a','b','v','g','d','e','e','z','i','y','k','l','m','n','o','p','r','s','t','u','f','kh','ts','ch','sh','shch','','y','','e','yu','ya','i','yi','ye','g']))
+    return [aliases.get(word, ''.join(mapping.get(c,c) for c in word))
+            for word in normalize(value).split()]
+
+
+def music_match_score(song, query):
+    from collections import Counter
+    q = Counter(music_tokens(query))
+    title = Counter(music_tokens(song.get('title') or ''))
+    artists = [Counter(music_tokens(a.get('name') or '')) for a in song.get('artists') or []]
+    if not q or not title:
+        return 0
+    variants = {'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka'}
+    if (set(title) & variants) - set(q):
+        return 0
+    combined = Counter()
+    for artist in artists:
+        combined.update(artist)
+    # Require the complete title and all requested words, regardless of order.
+    if title == q:
+        return 95
+    for artist in artists + [combined]:
+        if artist and title + artist == q:
+            return 100
+        if artist and not (title - q) and not (q - (title + artist)) and (q - title):
+            return 90
+    return 0
+
+
 async def find_youtube_song(query):
     try:
         from ytmusicapi import YTMusic
-        songs = await asyncio.to_thread(lambda: YTMusic().search(query, filter='songs', limit=5))
+        def search():
+            client = YTMusic()
+            candidates = {}
+            transliterated = ' '.join(music_tokens(query))
+            for variant in dict.fromkeys((query, transliterated)):
+                try:
+                    songs = client.search(variant, filter='songs', limit=20)
+                except Exception:
+                    if not candidates and variant == transliterated:
+                        raise
+                    continue
+                for song in songs:
+                    if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or ''):
+                        candidates[song['videoId']] = song
+            ranked = sorted(candidates.values(), key=lambda song: music_match_score(song, query), reverse=True)
+            return ranked[0] if ranked and music_match_score(ranked[0], query) >= 90 else None
+        return await asyncio.to_thread(search)
     except Exception as error:
         raise RuntimeError('YouTube Music catalog search failed') from error
-    return next((song for song in songs if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or '')), None)
 
 
 def song_title(title):
@@ -501,7 +549,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
     normalized_query = ' '.join(query.casefold().split())
-    key = (message.bot.id, hashlib.sha256(normalized_query.encode()).hexdigest())
+    key = (message.bot.id, hashlib.sha256(('music-match-v2:' + normalized_query).encode()).hexdigest())
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         cache_reason = 'audio file missing'
