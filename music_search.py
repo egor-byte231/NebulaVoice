@@ -155,19 +155,36 @@ def music_tokens(value):
 
 
 def music_match_score(song, query):
-    q = set(music_tokens(query))
-    title = set(music_tokens(song.get('title') or ''))
-    artist = set(music_tokens(' '.join(a.get('name') or '' for a in song.get('artists') or [])))
+    from difflib import SequenceMatcher
+    q = music_tokens(query)
+    title = music_tokens(song.get('title') or '')
+    artist = music_tokens(' '.join(a.get('name') or '' for a in song.get('artists') or []))
     if not q or not title:
         return 0
     variants = {'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka','bass','boosted'}
-    if (title & variants) - q:
+    if (set(title) & variants) - set(q):
         return 0
-    if not q <= title | artist or not q & title:
+
+    def similarity(a, b):
+        if a == b:
+            return 1.0
+        if min(len(a), len(b)) < 4:
+            return 0.0
+        ratio = SequenceMatcher(None, a, b, autojunk=False).ratio()
+        return ratio if ratio >= 0.65 else 0.0
+
+    remaining = list(title + artist)
+    matches = []
+    for word in q:
+        if not remaining:
+            matches.append(0.0)
+            continue
+        index = max(range(len(remaining)), key=lambda i: similarity(word, remaining[i]))
+        matches.append(similarity(word, remaining.pop(index)))
+    title_match = max(similarity(word, candidate) for word in q for candidate in title)
+    if title_match < 0.65:
         return 0
-    if q <= title:
-        return 95 if q == title else 85
-    return 100 if q == title | artist else 90
+    return round(100 * sum(matches) / len(q))
 
 
 async def find_youtube_song(query):
@@ -176,7 +193,7 @@ async def find_youtube_song(query):
     def rank(candidates):
         ranked = sorted(candidates, key=lambda song: music_match_score(song, query), reverse=True)
         logging.info('Music catalog candidates: %s', [(song.get('title'), music_match_score(song, query)) for song in ranked[:10]])
-        return ranked[0] if ranked and music_match_score(ranked[0], query) >= 85 else None
+        return ranked[0] if ranked and music_match_score(ranked[0], query) >= 70 else None
 
     def search():
         from ytmusicapi import YTMusic
@@ -588,7 +605,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
     normalized_query = ' '.join(query.casefold().split())
-    key = (message.bot.id, hashlib.sha256(('music-match-v3:' + normalized_query).encode()).hexdigest())
+    key = (message.bot.id, hashlib.sha256(('music-match-v4:' + normalized_query).encode()).hexdigest())
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         cache_reason = 'audio file missing'
