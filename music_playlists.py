@@ -30,7 +30,7 @@ def add_to_playlist_keyboard():
 def install_playlists(dp, db, owner_id):
     pending = {}
     picks = {}
-    edit_slots = asyncio.Semaphore(1)
+    edit_slots = asyncio.Semaphore(2)
     active_editors = set()
     effects = {
         'fast': ('Прискорити 1.25×', 'atempo=1.25'),
