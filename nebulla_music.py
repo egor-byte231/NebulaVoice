@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from aiohttp import web
 from aiogram.types import InlineKeyboardButton, WebAppInfo
-from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS, find_youtube_song
+from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS, find_youtube_song, music_error_detail
 from music_playlists import clean_track_query
 
 def music_button(message, username):
@@ -125,8 +125,8 @@ def install_music_routes(app, mini):
                     if not any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
                         raise RuntimeError('No cached audio')
                 except Exception as error:
-                    logging.warning('Music web recovery failed: %s', type(error).__name__)
-                    raise web.HTTPBadGateway(text='Music recovery failed') from None
+                    logging.warning('Music web recovery failed: %s', music_error_detail(error))
+                    raise web.HTTPBadGateway(text=music_error_detail(error)) from None
         return web.json_response({'ok':True})
 
     video_slots = asyncio.Semaphore(1)
