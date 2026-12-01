@@ -146,11 +146,12 @@ class YouTubeSignInRequired(RuntimeError):
 
 def music_tokens(value):
     # Compare Cyrillic and Latin spellings, including common artist aliases.
-    aliases = {'мияги': 'miyagi', 'міягі': 'miyagi', 'миягі': 'miyagi', 'бум': 'boom'}
+    aliases = {'мияги': 'miyagi', 'міягі': 'miyagi', 'миягі': 'miyagi', 'бум': 'boom', 'bum': 'boom', 'badaboom': 'badaboom', 'badabum': 'badaboom'}
     mapping = dict(zip('абвгдеёзийклмнопрстуфхцчшщъыьэюяіїєґ',
                        ['a','b','v','g','d','e','e','z','i','y','k','l','m','n','o','p','r','s','t','u','f','kh','ts','ch','sh','shch','','y','','e','yu','ya','i','yi','ye','g']))
-    return [aliases.get(word, ''.join(mapping.get(c,c) for c in word))
-            for word in normalize(value).split()]
+    words = [aliases.get(word, ''.join(mapping.get(c,c) for c in word))
+             for word in normalize(value).split()]
+    return ' '.join(words).replace('bada boom','badaboom').replace('bada bum','badaboom').split()
 
 
 def music_match_score(song, query):
@@ -184,7 +185,7 @@ async def find_youtube_song(query):
             client = YTMusic()
             candidates = {}
             transliterated = ' '.join(music_tokens(query))
-            for variant in dict.fromkeys((query, transliterated)):
+            for variant in dict.fromkeys((query, transliterated, transliterated.replace('badaboom', 'bada boom'), transliterated.replace('badaboom', 'bada bum'))):
                 try:
                     songs = client.search(variant, filter='songs', limit=20)
                 except Exception:
@@ -195,6 +196,7 @@ async def find_youtube_song(query):
                     if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or ''):
                         candidates[song['videoId']] = song
             ranked = sorted(candidates.values(), key=lambda song: music_match_score(song, query), reverse=True)
+            logging.info('Music catalog candidates: %s', [(song.get('title'), [a.get('name') for a in song.get('artists') or []], music_match_score(song, query)) for song in ranked[:10]])
             return ranked[0] if ranked and music_match_score(ranked[0], query) >= 90 else None
         return await asyncio.to_thread(search)
     except Exception as error:
