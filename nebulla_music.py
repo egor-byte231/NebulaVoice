@@ -270,6 +270,40 @@ def install_music_routes(app, mini):
             video_cache[query]=vid
             return web.json_response({'videoId':vid})
 
+    lyric_slots = asyncio.Semaphore(2)
+
+    async def lyrics(request):
+        authorize(request)
+        raw = request.match_info['id']
+        if not re.fullmatch(r'[0-9]{1,18}', raw):
+            raise web.HTTPNotFound()
+        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        if not rows:
+            raise web.HTTPNotFound()
+        query = clean_track_query(rows[0]['query'])
+        meta = read_music_metadata(None,cache_key(query)) or {}
+        title, artist = meta.get('title'), meta.get('performer')
+        if not title or not artist:
+            return web.json_response({})
+        params = {'track_name':title,'artist_name':artist}
+        try:
+            duration = float(request.query.get('duration','0'))
+            if 0 < duration < 7200:
+                params['duration'] = round(duration)
+        except ValueError:
+            pass
+        try:
+            async with lyric_slots:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10),headers={'User-Agent':'NebullaMusic/1.0'}) as session:
+                    async with session.get('https://lrclib.net/api/get',params=params) as response:
+                        if response.status != 200:
+                            return web.json_response({})
+                        data = await response.json()
+            return web.json_response({'synced':data.get('syncedLyrics'),'plain':data.get('plainLyrics'),'instrumental':data.get('instrumental',False)})
+        except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+            return web.json_response({})
+
+    app.router.add_get('/music/lyrics/{id}',lyrics)
     app.router.add_get('/music/video/{id}',video)
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
