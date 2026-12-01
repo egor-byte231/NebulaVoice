@@ -155,52 +155,89 @@ def music_tokens(value):
 
 
 def music_match_score(song, query):
-    from collections import Counter
-    q = Counter(music_tokens(query))
-    title = Counter(music_tokens(song.get('title') or ''))
-    artists = [Counter(music_tokens(a.get('name') or '')) for a in song.get('artists') or []]
+    q = set(music_tokens(query))
+    title = set(music_tokens(song.get('title') or ''))
+    artist = set(music_tokens(' '.join(a.get('name') or '' for a in song.get('artists') or [])))
     if not q or not title:
         return 0
-    variants = {'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka'}
-    if (set(title) & variants) - set(q):
+    variants = {'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka','bass','boosted'}
+    if (title & variants) - q:
         return 0
-    combined = Counter()
-    for artist in artists:
-        combined.update(artist)
-    # Require the complete title and all requested words, regardless of order.
-    if title == q:
-        return 95
-    for artist in artists + [combined]:
-        if artist and title + artist == q:
-            return 100
-        if artist and not (title - q) and not (q - (title + artist)) and (q - title):
-            return 90
-    return 0
+    if not q <= title | artist or not q & title:
+        return 0
+    if q <= title:
+        return 95 if q == title else 85
+    return 100 if q == title | artist else 90
 
 
 async def find_youtube_song(query):
-    try:
+    transliterated = ' '.join(music_tokens(query))
+    queries = list(dict.fromkeys((query, transliterated, transliterated.replace('badaboom', 'bada boom'), transliterated.replace('badaboom', 'bada bum'))))
+    def rank(candidates):
+        ranked = sorted(candidates, key=lambda song: music_match_score(song, query), reverse=True)
+        logging.info('Music catalog candidates: %s', [(song.get('title'), music_match_score(song, query)) for song in ranked[:10]])
+        return ranked[0] if ranked and music_match_score(ranked[0], query) >= 85 else None
+
+    def search():
         from ytmusicapi import YTMusic
-        def search():
-            client = YTMusic()
-            candidates = {}
-            transliterated = ' '.join(music_tokens(query))
-            for variant in dict.fromkeys((query, transliterated, transliterated.replace('badaboom', 'bada boom'), transliterated.replace('badaboom', 'bada bum'))):
+        client = YTMusic()
+        for category in ('songs', 'videos'):
+            for variant in queries:
                 try:
-                    songs = client.search(variant, filter='songs', limit=20)
+                    songs = client.search(variant, filter=category, limit=20)
                 except Exception:
-                    if not candidates and variant == transliterated:
-                        raise
+                    logging.warning('YouTube Music %s search failed', category)
                     continue
-                for song in songs:
-                    if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or ''):
-                        candidates[song['videoId']] = song
-            ranked = sorted(candidates.values(), key=lambda song: music_match_score(song, query), reverse=True)
-            logging.info('Music catalog candidates: %s', [(song.get('title'), [a.get('name') for a in song.get('artists') or []], music_match_score(song, query)) for song in ranked[:10]])
-            return ranked[0] if ranked and music_match_score(ranked[0], query) >= 90 else None
-        return await asyncio.to_thread(search)
-    except Exception as error:
-        raise RuntimeError('YouTube Music catalog search failed') from error
+                valid = [song for song in songs if re.fullmatch(r'[A-Za-z0-9_-]{11}', song.get('videoId') or '')]
+                best = rank(valid)
+                if best:
+                    return best
+        return None
+
+    try:
+        best = await asyncio.to_thread(search)
+        if best:
+            return best
+    except Exception:
+        logging.warning('YouTube Music catalog unavailable; trying YouTube')
+
+    local = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
+    downloader = str(local) if local.is_file() else 'yt-dlp'
+    for variant in queries[:2]:
+        process = await asyncio.create_subprocess_exec(
+            downloader, '--ignore-config', '--flat-playlist', '--skip-download',
+            '--dump-single-json', '--socket-timeout', '10', '--no-warnings',
+            '--', 'ytsearch20:' + variant,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=True)
+        try:
+            output, errors = await asyncio.wait_for(process.communicate(), timeout=35)
+        finally:
+            if process.returncode is None:
+                try: os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                await process.wait()
+        if process.returncode:
+            logging.warning('YouTube fallback search failed: %s', process.returncode)
+            continue
+        try:
+            entries = json.loads(output).get('entries') or []
+        except (ValueError, AttributeError):
+            continue
+        candidates = []
+        for entry in entries:
+            if not entry or not re.fullmatch(r'[A-Za-z0-9_-]{11}', entry.get('id') or ''):
+                continue
+            duration = entry.get('duration')
+            if duration and not 30 <= duration <= 1800:
+                continue
+            candidates.append({'videoId': entry['id'], 'title': entry.get('title') or '',
+                               'artists': [{'name': entry.get('uploader') or entry.get('channel') or ''}],
+                               'source': 'YouTube'})
+        best = rank(candidates)
+        if best:
+            return best
+    return None
 
 
 def song_title(title):
@@ -268,7 +305,7 @@ async def send_youtube_mp3(message: Message, query: str, key, status, reply_mark
     title, performer = youtube_song_labels(song, query)
     await update_music_status(status, title, performer)
 
-    track_url = 'https://music.youtube.com/watch?v=' + song['videoId']
+    track_url = ('https://www.youtube.com/watch?v=' if song.get('source') == 'YouTube' else 'https://music.youtube.com/watch?v=') + song['videoId']
     local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
     downloader = str(local_downloader) if local_downloader.is_file() else 'yt-dlp'
     with tempfile.TemporaryDirectory() as folder:
@@ -551,7 +588,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
         await message.reply('Напиши «найти назва пісні» або «найти виконавець назва». До 160 символів.')
         return 'invalid', ''
     normalized_query = ' '.join(query.casefold().split())
-    key = (message.bot.id, hashlib.sha256(('music-match-v2:' + normalized_query).encode()).hexdigest())
+    key = (message.bot.id, hashlib.sha256(('music-match-v3:' + normalized_query).encode()).hexdigest())
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         cache_reason = 'audio file missing'
