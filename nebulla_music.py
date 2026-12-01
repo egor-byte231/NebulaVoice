@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from aiohttp import web
 from aiogram.types import InlineKeyboardButton, WebAppInfo
-from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS
+from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS, find_youtube_song
 from music_playlists import clean_track_query
 
 def music_button(message, username):
@@ -129,6 +129,41 @@ def install_music_routes(app, mini):
                     raise web.HTTPBadGateway(text='Music recovery failed') from None
         return web.json_response({'ok':True})
 
+    video_slots = asyncio.Semaphore(1)
+    video_cache = {}
+
+    async def video(request):
+        authorize(request)
+        raw = request.match_info['id']
+        if not re.fullmatch(r'[0-9]{1,18}',raw):
+            raise web.HTTPNotFound()
+        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        if not rows:
+            raise web.HTTPNotFound()
+        query = clean_track_query(rows[0]['query'])
+        if not query or len(query)>160:
+            raise web.HTTPBadRequest()
+        if query in video_cache:
+            return web.json_response({'videoId':video_cache[query]})
+        if video_slots.locked():
+            raise web.HTTPTooManyRequests()
+        async with video_slots:
+            try:
+                song = await asyncio.wait_for(find_youtube_song(query), timeout=25)
+                vid = (song or {}).get('videoId','')
+                if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
+                    raise web.HTTPNotFound()
+            except web.HTTPException:
+                raise
+            except Exception as error:
+                logging.warning('Music video lookup failed: %s',type(error).__name__)
+                raise web.HTTPBadGateway() from None
+            if len(video_cache)>=256:
+                video_cache.clear()
+            video_cache[query]=vid
+            return web.json_response({'videoId':vid})
+
+    app.router.add_get('/music/video/{id}',video)
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
     app.router.add_get('/music/cover/{digest}',cover)
