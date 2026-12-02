@@ -22,6 +22,8 @@ logging.basicConfig(level=logging.INFO)
 MODELS={'assemblyai':('assemblyai',1,'universal-3-pro'),'groq1':('groq',1,'whisper-large-v3'),'groq1t':('groq',1,'whisper-large-v3-turbo'),'groq2':('groq',2,'whisper-large-v3'),'groq2t':('groq',2,'whisper-large-v3-turbo'),'cf1':('cf',1,'@cf/openai/whisper-large-v3-turbo'),'cf2':('cf',2,'@cf/openai/whisper-large-v3-turbo'),'ovh':('ovh',1,'solaria-3')}
 NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini':'Gemini','ovh':'OVHcloud Gladia'}[p]} #{n} • {model.split('/')[-1]}" for k,(p,n,model) in MODELS.items()}
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
+from nebulla_mafia import install as install_mafia
+install_mafia(dp, OWNER)
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
