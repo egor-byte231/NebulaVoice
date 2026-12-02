@@ -537,7 +537,7 @@ def read_music_metadata(db, key):
 
 def write_music_metadata(key, sent, caption, provider):
     if sent.audio is None or not any(
-        music_cache_path(key, extension).is_file() for extension in ('.mp3', '.m4a')
+        music_cache_path(key, extension).is_file() for extension in ('.mp3', '.m4a', '.web.m4a')
     ):
         return
     folder = music_cache_folder(key[0])
