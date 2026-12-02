@@ -28,13 +28,61 @@ def music_button(message, username):
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(1)
 
+    import secrets
+    import time
+    handoffs = {}
+    browser_sessions = {}
+
     def authorize(request):
+        token = request.cookies.get('nebulla_session','')
+        session = browser_sessions.get(token)
+        if session and session[1] > time.monotonic() and session[0] == mini.owner_id:
+            return
+
         try:
             user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
         except (ValueError, KeyError, TypeError, OverflowError):
             raise web.HTTPUnauthorized() from None
         if not mini.owner_id or user['id'] != mini.owner_id:
             raise web.HTTPForbidden()
+
+    async def browser_login(request):
+        # Only a valid Telegram Mini App identity can issue a browser login.
+        try:
+            user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
+        except (ValueError, KeyError, TypeError, OverflowError):
+            raise web.HTTPUnauthorized() from None
+        if not mini.owner_id or user['id'] != mini.owner_id:
+            raise web.HTTPForbidden()
+        now=time.monotonic()
+        for store in (handoffs,browser_sessions):
+            for key,value in list(store.items()):
+                if value[1]<=now:
+                    store.pop(key,None)
+        if len(handoffs)>=128:
+            raise web.HTTPTooManyRequests()
+        token=secrets.token_urlsafe(32)
+        handoffs[token]=(user['id'],now+90)
+        return web.json_response({'token':token},headers={'Cache-Control':'no-store'})
+
+    async def browser_exchange(request):
+        try:
+            data=await request.json()
+            token=data.get('token','')
+            if not isinstance(token,str):
+                raise ValueError()
+        except (ValueError,AttributeError):
+            raise web.HTTPBadRequest() from None
+        entry=handoffs.pop(token,None)
+        if not entry or entry[1]<=time.monotonic() or entry[0]!=mini.owner_id:
+            raise web.HTTPUnauthorized()
+        if len(browser_sessions)>=128:
+            browser_sessions.pop(next(iter(browser_sessions)))
+        session=secrets.token_urlsafe(32)
+        browser_sessions[session]=(entry[0],time.monotonic()+86400*7)
+        response=web.json_response({'ok':True},headers={'Cache-Control':'no-store'})
+        response.set_cookie('nebulla_session',session,max_age=86400*7,secure=True,httponly=True,samesite='Strict',path='/music')
+        return response
 
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
@@ -309,6 +357,8 @@ def install_music_routes(app, mini):
 
     app.router.add_get('/music/lyrics/{id}',lyrics)
     app.router.add_get('/music/video/{id}',video)
+    app.router.add_post('/music/browser-login',browser_login)
+    app.router.add_post('/music/browser-exchange',browser_exchange)
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
     app.router.add_get('/music/cover/{digest}',cover)
