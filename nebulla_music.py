@@ -704,8 +704,6 @@ def install_music_routes(app, mini):
             log.exception('[MUSIC] lyrics lookup failed')
             return web.json_response({})
 
-    from nebulla_studio import install_studio
-    install_studio(app, authorize, mini)
     app.router.add_get('/music/lyrics/{id}',traced(lyrics))
     app.router.add_get('/music/video/{id}',traced(video))
     app.router.add_post('/music/browser-login',traced(browser_login))
