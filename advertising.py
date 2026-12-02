@@ -87,7 +87,7 @@ def register(dp, db, bot, owner):
                 now=dt.datetime.now(TZ)
                 enabled,pos,last=db.execute("SELECT enabled,position,last_day FROM ad_state WHERE id=1").fetchone()
                 day=now.date().isoformat()
-                if enabled and now.hour==18 and (last is None or (now.date()-dt.date.fromisoformat(last)).days>=3):
+                if enabled and (last is None or (now.hour==18 and (now.date()-dt.date.fromisoformat(last)).days>=3)):
                     recipients=db.execute("SELECT uid,name,username FROM ad_subscribers WHERE uid>0 ORDER BY uid").fetchall()
                     if recipients:
                         number=ORDER[pos]
