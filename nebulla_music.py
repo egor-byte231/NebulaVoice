@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 from aiohttp import web
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, WebAppInfo
 from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS, find_youtube_song, music_error_detail
 from music_playlists import clean_track_query
 
@@ -20,7 +20,7 @@ def music_button(message, username):
     base = os.getenv('NEBULA_MUSIC_URL', '').rstrip('/')
     if not base.startswith('https://'):
         return None
-    return InlineKeyboardButton(text='🎧 Nebulla Music', url=base)
+    return InlineKeyboardButton(text='🎧 Nebulla Music', web_app=WebAppInfo(url=base)) if message.chat.type=='private' else InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}/{os.getenv("NEBULA_MUSIC_SHORT_NAME", "music")}')
 
 def track_music_keyboard(username, query, db, private=False):
     import secrets
@@ -32,7 +32,8 @@ def track_music_keyboard(username, query, db, private=False):
         db.execute('CREATE TABLE IF NOT EXISTS music_launch (token TEXT PRIMARY KEY, query TEXT NOT NULL)')
         db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
     base = os.getenv('NEBULA_MUSIC_URL').rstrip('/')
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=base+'?launch='+action+'_'+token)] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
+    deep=f'https://t.me/{username}/{os.getenv("NEBULA_MUSIC_SHORT_NAME", "music")}'
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,web_app=WebAppInfo(url=base+'?launch='+action+'_'+token)) if private else InlineKeyboardButton(text=label,url=deep+'?startapp='+action+'_'+token)] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
 
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(4)
