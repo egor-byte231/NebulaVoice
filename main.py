@@ -5224,7 +5224,7 @@ async def groups_report(message,page=0,edit=False):
     markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='◀️',callback_data='groups_page:'+str(max(0,page-1))),InlineKeyboardButton(text=f'{page+1}/{pages} · 🔄',callback_data='groups_page:'+str(page)),InlineKeyboardButton(text='▶️',callback_data='groups_page:'+str(min(pages-1,page+1)))]])
     await rich_stats_send(message,'\n'.join(body),reply_markup=markup,edit=edit,custom_html=''.join(rich))
 
-@dp.message(Command('groups'),F.chat.type=='private',F.from_user.id==OWNER)
+@dp.message(Command('grouplist'),F.chat.type=='private',F.from_user.id==OWNER)
 async def groups_names_command(m:Message):
     ensure_group_overview()
     candidates={r[0] for r in db.execute('SELECT chat FROM publication_membership WHERE chat<0')}
@@ -5268,7 +5268,7 @@ async def groups_names_command(m:Message):
     for chunk in chunks[1:]:
         await m.answer(chunk,parse_mode=None)
 
-@dp.message(Command('group'),F.chat.type=='private',F.from_user.id==OWNER)
+@dp.message(Command('groups','group'),F.chat.type=='private',F.from_user.id==OWNER)
 async def groups_command(m:Message):
     progress=await m.answer('⏳ Збираю статистику груп…')
     try:
