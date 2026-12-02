@@ -477,6 +477,9 @@ class MiniApp:
         except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
             raise web.HTTPUnauthorized() from None
         uid = user['id']
+        if 'social' in payload:
+            from nebulla_social import social_api
+            return await social_api(self, uid, payload['social'])
         if payload.get('postGroupLimit') is True:
             return await self.post_group_limit(user, fields, payload.get('launchParam'))
         if self.audience_open is not None and not user.get('is_bot'):
