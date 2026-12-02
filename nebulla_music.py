@@ -39,6 +39,50 @@ def track_music_keyboard(username, query, db, private=False):
 
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(4)
+    import json
+    import functools
+    log = logging.getLogger('nebulla.music')
+    log.setLevel(logging.INFO)
+
+    def traced(handler):
+        @functools.wraps(handler)
+        async def wrapped(request):
+            started = time.monotonic()
+            rid = secrets.token_hex(4)
+            log.info('[MUSIC] request=%s route=%s method=%s start',rid,handler.__name__,request.method)
+            try:
+                result = await handler(request)
+                log.info('[MUSIC] request=%s route=%s status=%s ms=%d',rid,handler.__name__,result.status,(time.monotonic()-started)*1000)
+                return result
+            except web.HTTPException as exc:
+                log.warning('[MUSIC] request=%s route=%s status=%s ms=%d',rid,handler.__name__,exc.status,(time.monotonic()-started)*1000)
+                raise
+            except Exception as exc:
+                log.error('[MUSIC] request=%s route=%s exception=%s ms=%d',rid,handler.__name__,type(exc).__name__,(time.monotonic()-started)*1000)
+                raise
+        return wrapped
+
+    async def client_debug(request):
+        await authorize(request)
+        if request.content_length is not None and request.content_length > 32768:
+            raise web.HTTPRequestEntityTooLarge(max_size=32768,actual_size=request.content_length)
+        data = await request.json()
+        events = data.get('events',[]) if isinstance(data,dict) else []
+        if not isinstance(events,list):
+            raise web.HTTPBadRequest()
+        for event in events[:40]:
+            if not isinstance(event,dict):
+                continue
+            safe = {}
+            for key in ('event','role','page','id','action','status','ms','error','position','paused','mode','rate','bass','ready','seq','line','column','count'):
+                value=event.get(key)
+                if isinstance(value,(bool,int,float)):
+                    safe[key]=value
+                elif isinstance(value,str):
+                    safe[key]=re.sub(r'[^a-zA-Z0-9_ .:+-]','_',value[:100])
+            log.info('[MUSIC CLIENT] %s',json.dumps(safe,ensure_ascii=True))
+        return web.json_response({'ok':True})
+
 
     import secrets
     import time
@@ -496,7 +540,9 @@ def install_music_routes(app, mini):
                     variants=list(dict.fromkeys([query,canonical,canonical+' official music video']))
                     for variant in variants:
                         candidates.extend(yt.search(variant,filter='videos',limit=20))
+                    log.info('[MUSIC] video candidates=%d',len(candidates))
                     valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
+                    log.info('[MUSIC] video accepted=%d',len(valid))
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
                 song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
                 vid = (song or {}).get('videoId','')
@@ -536,6 +582,7 @@ def install_music_routes(app, mini):
             async with lyric_slots:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10),headers={'User-Agent':'NebullaMusic/1.0'}) as session:
                     async with session.get('https://lrclib.net/api/get',params=params) as response:
+                        log.info('[MUSIC] lyrics provider status=%s',response.status)
                         if response.status != 200:
                             return web.json_response({})
                         data = await response.json()
@@ -543,19 +590,20 @@ def install_music_routes(app, mini):
         except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
             return web.json_response({})
 
-    app.router.add_get('/music/lyrics/{id}',lyrics)
-    app.router.add_get('/music/video/{id}',video)
-    app.router.add_post('/music/browser-login',browser_login)
-    app.router.add_post('/music/browser-exchange',browser_exchange)
-    app.router.add_post('/music/browser-begin',browser_begin)
-    app.router.add_post('/music/browser-poll',browser_poll)
-    app.router.add_get('/music/sync',sync_socket)
-    app.router.add_get('/music',page)
-    app.router.add_get('/music/launch/{token}',launch_track)
-    app.router.add_get('/music/library',library)
-    app.router.add_post('/music/playlists',create_playlist)
-    app.router.add_post('/music/playlists/add',add_playlist_track)
-    app.router.add_get('/music/search',search)
-    app.router.add_get('/music/cover/{digest}',cover)
-    app.router.add_get('/music/audio/{id}',audio)
-    app.router.add_post('/music/recover/{id}',recover)
+    app.router.add_get('/music/lyrics/{id}',traced(lyrics))
+    app.router.add_get('/music/video/{id}',traced(video))
+    app.router.add_post('/music/browser-login',traced(browser_login))
+    app.router.add_post('/music/browser-exchange',traced(browser_exchange))
+    app.router.add_post('/music/browser-begin',traced(browser_begin))
+    app.router.add_post('/music/browser-poll',traced(browser_poll))
+    app.router.add_get('/music/sync',traced(sync_socket))
+    app.router.add_post('/music/debug',client_debug)
+    app.router.add_get('/music',traced(page))
+    app.router.add_get('/music/launch/{token}',traced(launch_track))
+    app.router.add_get('/music/library',traced(library))
+    app.router.add_post('/music/playlists',traced(create_playlist))
+    app.router.add_post('/music/playlists/add',traced(add_playlist_track))
+    app.router.add_get('/music/search',traced(search))
+    app.router.add_get('/music/cover/{digest}',traced(cover))
+    app.router.add_get('/music/audio/{id}',traced(audio))
+    app.router.add_post('/music/recover/{id}',traced(recover))
