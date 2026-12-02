@@ -17,6 +17,7 @@ async def social_api(app, uid, payload):
         id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
         ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
     await q('CREATE TABLE IF NOT EXISTS social_activations (purchase_id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, item TEXT NOT NULL, expires INTEGER NOT NULL)')
+    await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'owner_beta_grant_30000_v1',30000))
     now=datetime.now(timezone.utc)
     ts=int(now.timestamp())
     day=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
