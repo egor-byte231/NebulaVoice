@@ -250,10 +250,10 @@ def install_music_routes(app, mini):
             raise web.HTTPNotFound()
         row = rows[0]
         key = cache_key(row['query'])
-        for ext in ('.mp3','.m4a'):
+        for ext in ('.mp3','.m4a','.web.m4a'):
             path = music_cache_path(key,ext)
             if path.is_file():
-                return web.FileResponse(path,headers={'Cache-Control':'private, no-store'})
+                return web.FileResponse(path,headers={'Cache-Control':'private, no-store', 'Content-Type':'audio/mp4' if ext.endswith('.m4a') else 'audio/mpeg'})
         if row['file_id']:
             import io
             try:
@@ -285,7 +285,7 @@ def install_music_routes(app, mini):
             async def edit_text(self, *args, **kwargs):
                 return None
         async with QUERY_LOCKS.setdefault(key, asyncio.Lock()):
-            if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
+            if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a','.web.m4a')):
                 return web.json_response({'ok':True})
             async with recovery_slots:
                 try:
@@ -295,12 +295,12 @@ def install_music_routes(app, mini):
                         variants.insert(0, alternate)
                     sent = None
                     for variant in variants:
-                        sent = await send_youtube_mp3(LocalTarget(), variant, key, Status(), None)
+                        sent = await send_youtube_mp3(LocalTarget(), variant, key, Status(), None, original=True)
                         if sent:
                             break
                     if sent:
                         write_music_metadata(key, sent, '', 'YouTube Music')
-                    if not any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
+                    if not any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a','.web.m4a')):
                         raise RuntimeError('No matching downloadable audio found')
                 except Exception as error:
                     logging.warning('Music web recovery failed: %s', music_error_detail(error))
