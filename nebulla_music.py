@@ -43,34 +43,39 @@ def install_music_routes(app, mini):
     import secrets
     import time
     handoffs = {}
-    browser_sessions = {}
+    async def session_schema():
+        await mini.query('CREATE TABLE IF NOT EXISTS music_browser_sessions (digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)')
+        await mini.query('CREATE TABLE IF NOT EXISTS music_browser_challenges (code TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0)')
 
-    def authorize(request):
+    async def authorize(request):
         token = request.cookies.get('nebulla_session','')
-        session = browser_sessions.get(token)
-        if session and session[1] > time.monotonic() and session[0] == mini.owner_id:
-            return
-
-        try:
-            user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
-        except (ValueError, KeyError, TypeError, OverflowError):
-            raise web.HTTPUnauthorized() from None
+        if token:
+            await session_schema()
+            rows=await mini.query('SELECT user_id FROM music_browser_sessions WHERE digest=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),int(time.time())))
+            if rows and rows[0]['user_id']==mini.owner_id:
+                return
+        user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
         if not mini.owner_id or user['id'] != mini.owner_id:
             raise web.HTTPForbidden()
 
+    async def issue_session(user_id):
+        await session_schema()
+        session=secrets.token_urlsafe(32)
+        now=int(time.time())
+        await mini.query('DELETE FROM music_browser_sessions WHERE expires<=?',(now,))
+        await mini.query('INSERT INTO music_browser_sessions VALUES (?,?,?)',(hashlib.sha256(session.encode()).hexdigest(),user_id,now+86400*15))
+        response=web.json_response({'ok':True},headers={'Cache-Control':'no-store'})
+        response.set_cookie('nebulla_session',session,max_age=86400*15,secure=True,httponly=True,samesite='Strict',path='/music')
+        return response
+
     async def browser_login(request):
-        # Only a valid Telegram Mini App identity can issue a browser login.
-        try:
-            user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
-        except (ValueError, KeyError, TypeError, OverflowError):
-            raise web.HTTPUnauthorized() from None
+        user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
         if not mini.owner_id or user['id'] != mini.owner_id:
             raise web.HTTPForbidden()
         now=time.monotonic()
-        for store in (handoffs,browser_sessions):
-            for key,value in list(store.items()):
-                if value[1]<=now:
-                    store.pop(key,None)
+        for key,value in list(handoffs.items()):
+            if value[1]<=now:
+                handoffs.pop(key,None)
         if len(handoffs)>=128:
             raise web.HTTPTooManyRequests()
         token=secrets.token_urlsafe(32)
@@ -78,23 +83,42 @@ def install_music_routes(app, mini):
         return web.json_response({'token':token},headers={'Cache-Control':'no-store'})
 
     async def browser_exchange(request):
-        try:
-            data=await request.json()
-            token=data.get('token','')
-            if not isinstance(token,str):
-                raise ValueError()
-        except (ValueError,AttributeError):
-            raise web.HTTPBadRequest() from None
+        data=await request.json()
+        token=data.get('token','')
+        if not isinstance(token,str):
+            raise web.HTTPBadRequest()
         entry=handoffs.pop(token,None)
         if not entry or entry[1]<=time.monotonic() or entry[0]!=mini.owner_id:
             raise web.HTTPUnauthorized()
-        if len(browser_sessions)>=128:
-            browser_sessions.pop(next(iter(browser_sessions)))
-        session=secrets.token_urlsafe(32)
-        browser_sessions[session]=(entry[0],time.monotonic()+86400*7)
-        response=web.json_response({'ok':True},headers={'Cache-Control':'no-store'})
-        response.set_cookie('nebulla_session',session,max_age=86400*7,secure=True,httponly=True,samesite='Strict',path='/music')
-        return response
+        return await issue_session(entry[0])
+
+    async def browser_begin(request):
+        await session_schema()
+        now=int(time.time())
+        await mini.query('DELETE FROM music_browser_challenges WHERE expires<=?',(now,))
+        count=await mini.query('SELECT COUNT(*) AS n FROM music_browser_challenges')
+        if count[0]['n']>=256:
+            raise web.HTTPTooManyRequests()
+        code=secrets.token_hex(16)
+        secret=secrets.token_urlsafe(32)
+        await mini.query('INSERT INTO music_browser_challenges VALUES (?,?,?,0)',(code,hashlib.sha256(secret.encode()).hexdigest(),now+300))
+        return web.json_response({'code':code,'secret':secret,'url':f'https://t.me/{mini.username}?start=ml_{code}'},headers={'Cache-Control':'no-store'})
+
+    async def browser_poll(request):
+        data=await request.json()
+        code,secret=data.get('code',''),data.get('secret','')
+        if not isinstance(code,str) or not isinstance(secret,str) or len(secret)>128:
+            raise web.HTTPBadRequest()
+        digest=hashlib.sha256(secret.encode()).hexdigest()
+        rows=await mini.query('SELECT approved FROM music_browser_challenges WHERE code=? AND digest=? AND expires>?',(code,digest,int(time.time())))
+        if not rows:
+            raise web.HTTPUnauthorized()
+        if not rows[0]['approved']:
+            return web.json_response({'pending':True},headers={'Cache-Control':'no-store'})
+        consumed=await mini.query('DELETE FROM music_browser_challenges WHERE code=? AND digest=? AND approved=1 RETURNING code',(code,digest))
+        if not consumed:
+            raise web.HTTPUnauthorized()
+        return await issue_session(mini.owner_id)
 
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
@@ -162,7 +186,7 @@ def install_music_routes(app, mini):
         return None
 
     async def cover(request):
-        authorize(request)
+        await authorize(request)
         digest=request.match_info['digest']
         if not re.fullmatch('[a-f0-9]{64}',digest):
             raise web.HTTPNotFound()
@@ -189,7 +213,7 @@ def install_music_routes(app, mini):
         return web.FileResponse(path)
 
     async def create_playlist(request):
-        authorize(request)
+        await authorize(request)
         data = await request.json()
         name = ' '.join(str(data.get('name', '')).split())
         if not 1 <= len(name) <= 50:
@@ -203,7 +227,7 @@ def install_music_routes(app, mini):
         return web.json_response({'id':rows[0]['id'],'name':rows[0]['name'],'tracks':[]})
 
     async def add_playlist_track(request):
-        authorize(request)
+        await authorize(request)
         data = await request.json()
         rows = await lookup_track(str(data.get('track','')), True)
         if not rows:
@@ -216,7 +240,7 @@ def install_music_routes(app, mini):
         return web.json_response({'ok':True})
 
     async def library(request):
-        authorize(request)
+        await authorize(request)
         tables = await mini.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('music_playlists','music_playlist_tracks')")
         if len(tables) != 2:
             return web.json_response({'playlists': []})
@@ -236,7 +260,7 @@ def install_music_routes(app, mini):
     search_tracks = {}
 
     async def launch_track(request):
-        authorize(request)
+        await authorize(request)
         token=request.match_info['token']
         if not re.fullmatch('[a-f0-9]{32}',token):
             raise web.HTTPNotFound()
@@ -260,7 +284,7 @@ def install_music_routes(app, mini):
         return await mini.query('SELECT '+fields+' FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?',(int(raw),mini.owner_id))
 
     async def search(request):
-        authorize(request)
+        await authorize(request)
         query=clean_track_query(request.query.get('q',''))
         if not 2<=len(query)<=160:
             raise web.HTTPBadRequest()
@@ -297,7 +321,7 @@ def install_music_routes(app, mini):
         return web.json_response({'tracks':results},headers={'Cache-Control':'no-store'})
 
     async def audio(request):
-        authorize(request)
+        await authorize(request)
         raw = request.match_info['id']
         rows = await lookup_track(raw, True)
         if not rows:
@@ -322,7 +346,7 @@ def install_music_routes(app, mini):
         raise web.HTTPNotFound(text='Audio not cached; recovery required')
 
     async def recover(request):
-        authorize(request)
+        await authorize(request)
         raw = request.match_info['id']
         rows = await lookup_track(raw)
         if not rows:
@@ -365,7 +389,7 @@ def install_music_routes(app, mini):
     video_cache = {}
 
     async def video(request):
-        authorize(request)
+        await authorize(request)
         raw = request.match_info['id']
         rows = await lookup_track(raw)
         if not rows:
@@ -443,7 +467,7 @@ def install_music_routes(app, mini):
     lyric_slots = asyncio.Semaphore(2)
 
     async def lyrics(request):
-        authorize(request)
+        await authorize(request)
         raw = request.match_info['id']
         rows = await lookup_track(raw)
         if not rows:
@@ -475,6 +499,8 @@ def install_music_routes(app, mini):
     app.router.add_get('/music/video/{id}',video)
     app.router.add_post('/music/browser-login',browser_login)
     app.router.add_post('/music/browser-exchange',browser_exchange)
+    app.router.add_post('/music/browser-begin',browser_begin)
+    app.router.add_post('/music/browser-poll',browser_poll)
     app.router.add_get('/music',page)
     app.router.add_get('/music/launch/{token}',launch_track)
     app.router.add_get('/music/library',library)
