@@ -632,7 +632,10 @@ def remember_music(db, key, query, track_id, sent, caption, provider):
     with db:
         db.execute('INSERT OR REPLACE INTO music_track_identity VALUES (?,?,?,?,?,?,?)',
                    (key[0],track_id,sent.audio.file_id,caption,provider,sent.audio.title,sent.audio.performer))
-        for alias in (query, (sent.audio.performer or '')+' '+(sent.audio.title or ''), (sent.audio.title or '')+' '+(sent.audio.performer or '')):
+        title=sent.audio.title or ''
+        performer=sent.audio.performer or ''
+        short_title=re.sub(r'\s*[\[(](?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]', '', title, flags=re.I).strip()
+        for alias in (query,title,short_title,performer+' '+title,title+' '+performer,performer+' '+short_title,short_title+' '+performer):
             if identity_alias(alias):
                 db.execute('INSERT OR IGNORE INTO music_track_alias VALUES (?,?,?)',(key[0],identity_alias(alias),track_id))
 
@@ -677,6 +680,15 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
     if db is not None:
         music_identity_schema(db)
         alias=db.execute('SELECT track_id FROM music_track_alias WHERE bot_id=? AND alias=?',(key[0],identity_alias(query))).fetchone()
+        if not alias:
+            matches=[]
+            for ident,title in db.execute('SELECT track_id,title FROM music_track_identity WHERE bot_id=?',(key[0],)):
+                title=title or ''
+                short=re.sub(r'\s*[\[(](?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]', '', title, flags=re.I).strip()
+                if identity_alias(query) in (identity_alias(title),identity_alias(short)):
+                    matches.append(ident)
+            if len(matches)==1:
+                alias=(matches[0],)
         if alias:
             async with QUERY_LOCKS.setdefault(identity_key(key[0],alias[0]),asyncio.Lock()):
                 result=await send_identity(message,db,key,query,alias[0],reply_markup)
