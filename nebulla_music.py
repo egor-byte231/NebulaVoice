@@ -566,6 +566,54 @@ def install_music_routes(app, mini):
                                     return web.json_response(result(data))
                                 if data.get('plainLyrics') and fallback is None:
                                     fallback = data
+                    def youtube_lyrics():
+                        from ytmusicapi import YTMusic
+                        yt = YTMusic()
+                        for song in yt.search(artist+' '+clean(title),filter='songs',limit=10):
+                            if norm(clean(song.get('title') or '')) != norm(clean(title)):
+                                continue
+                            names = ' '.join(x.get('name','') for x in song.get('artists',[]))
+                            if not artist or norm(artist) not in norm(names):
+                                continue
+                            seconds = song.get('duration_seconds')
+                            if duration > 0 and seconds and abs(seconds-duration)>15:
+                                continue
+                            vid = song.get('videoId')
+                            if not vid:
+                                continue
+                            browse = yt.get_watch_playlist(videoId=vid,limit=1).get('lyrics')
+                            if not browse:
+                                continue
+                            try:
+                                data = yt.get_lyrics(browse,timestamps=True)
+                            except TypeError:
+                                data = yt.get_lyrics(browse)
+                            if not data:
+                                continue
+                            lines = data.get('lyrics')
+                            if isinstance(lines,str) and lines.strip():
+                                return {'plain':lines,'source':'YouTube Music'}
+                            if isinstance(lines,list):
+                                synced = []
+                                plain = []
+                                for line in lines:
+                                    value = line.get('text','') if isinstance(line,dict) else getattr(line,'text','')
+                                    ms = line.get('start_time') if isinstance(line,dict) else getattr(line,'start_time',None)
+                                    if value:
+                                        plain.append(value)
+                                        if ms is not None:
+                                            sec = max(0,int(ms))/1000
+                                            synced.append(f'[{int(sec//60):02d}:{sec%60:05.2f}]{value}')
+                                if plain:
+                                    return {'plain':'\n'.join(plain),'synced':'\n'.join(synced),'source':'YouTube Music'}
+                        return {}
+                    try:
+                        extra = await asyncio.wait_for(asyncio.to_thread(youtube_lyrics),timeout=15)
+                        log.info('[MUSIC] lyrics youtube found=%s synced=%s',bool(extra),bool(extra.get('synced')))
+                        if extra.get('synced') or (extra and not fallback):
+                            return web.json_response(extra)
+                    except Exception:
+                        log.exception('[MUSIC] lyrics youtube failed')
                     return web.json_response(result(fallback) if fallback else {})
         except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,TypeError):
             log.exception('[MUSIC] lyrics lookup failed')
