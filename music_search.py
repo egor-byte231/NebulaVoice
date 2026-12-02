@@ -716,7 +716,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                 write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
             if db is not None:
                 # Legacy files retain their local bytes and gain a stable content identity.
-                track_id='legacy:'+hashlib.sha256(path.read_bytes()).hexdigest()
+                track_id='legacy:'+await asyncio.to_thread(lambda: hashlib.sha256(path.read_bytes()).hexdigest())
                 remember_music(db,key,query,track_id,sent,metadata['caption'],metadata['provider'])
             return 'sent', metadata['provider']
         logging.info('Music cache miss key=%s message=%s: %s', key[1][:12], message.message_id, cache_reason)
