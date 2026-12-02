@@ -10,13 +10,15 @@ async def social_api(app, uid, payload):
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
     op, key = payload.get('op'), payload.get('id')
-    if op not in ('view','claim','buy','daily') or (op in ('claim','buy') and not isinstance(key,str)):
+    if op not in ('view','claim','buy','daily','activate') or (op in ('claim','buy','activate') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
     q=app.query
     await q("""CREATE TABLE IF NOT EXISTS social_ledger (
         id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
         ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
+    await q('CREATE TABLE IF NOT EXISTS social_activations (purchase_id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, item TEXT NOT NULL, expires INTEGER NOT NULL)')
     now=datetime.now(timezone.utc)
+    ts=int(now.timestamp())
     day=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
     rows=await q("""SELECT kind, COUNT(*) AS n, COUNT(DISTINCT CAST(at/86400 AS INTEGER)) AS days,
         SUM(CASE WHEN at>=? THEN 1 ELSE 0 END) AS today
@@ -50,9 +52,24 @@ async def social_api(app, uid, payload):
             SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
             RETURNING id""",(uid,key,-price,uid,price))
         notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
+    elif op=='activate':
+        durations={'shield':86400,'vip':0,'theme':0}
+        if key not in durations:
+            raise web.HTTPBadRequest()
+        expires=ts+durations[key] if durations[key] else 0
+        activated=await q("""INSERT OR IGNORE INTO social_activations(purchase_id,uid,item,expires)
+            SELECT l.id,l.uid,l.item,? FROM social_ledger l
+            WHERE l.uid=? AND l.item=? AND NOT EXISTS
+            (SELECT 1 FROM social_activations a WHERE a.purchase_id=l.id)
+            AND NOT EXISTS (SELECT 1 FROM social_activations a WHERE a.uid=l.uid AND a.item=l.item AND (a.expires=0 OR a.expires>?))
+            ORDER BY l.id LIMIT 1 RETURNING purchase_id""",(expires,uid,key,ts))
+        notice='Предмет активовано у профілі.' if activated else 'Немає доступного предмета або він уже активний.'
+    used=await q('SELECT item, COUNT(*) AS n FROM social_activations WHERE uid=? GROUP BY item',(uid,))
+    consumed={r['item']:r['n'] for r in used}
+    active=await q('SELECT item,expires FROM social_activations WHERE uid=? AND (expires=0 OR expires>?)',(uid,ts))
     ledger=await q('SELECT ref,item,delta FROM social_ledger WHERE uid=?',(uid,))
     refs={r['ref'] for r in ledger}
     for a in achievements:
         a['claimed']='claim:'+a['id'] in refs
-    inventory=[dict(name=name,count=sum(r['item']==key for r in ledger)) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
-    return web.json_response(dict(balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1]) for k,v in SHOP.items()],inventory=inventory,season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('shield','vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
+    return web.json_response(dict(balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1]) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
