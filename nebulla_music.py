@@ -20,7 +20,7 @@ def music_button(message, username):
     base = os.getenv('NEBULA_MUSIC_URL', '').rstrip('/')
     if not base.startswith('https://'):
         return None
-    return InlineKeyboardButton(text='🎧 Nebulla Music', url=base+'?telegram=1')
+    return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}?start=nm_home')
 
 def track_music_keyboard(username, query, db, private=False):
     import secrets
@@ -32,7 +32,7 @@ def track_music_keyboard(username, query, db, private=False):
         db.execute('CREATE TABLE IF NOT EXISTS music_launch (token TEXT PRIMARY KEY, query TEXT NOT NULL)')
         db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
     base = os.getenv('NEBULA_MUSIC_URL').rstrip('/')
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=base+'?launch='+action+'_'+token)] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=f'https://t.me/{username}?start=nm_{action}_{token}')] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
 
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(4)
@@ -128,6 +128,12 @@ def install_music_routes(app, mini):
         token=data.get('token','')
         if not isinstance(token,str):
             raise web.HTTPBadRequest()
+        if token.startswith('nm_'):
+            await mini.query('CREATE TABLE IF NOT EXISTS music_private_handoffs (digest TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires INTEGER NOT NULL)')
+            rows=await mini.query('DELETE FROM music_private_handoffs WHERE digest=? AND expires>? RETURNING user_id',(hashlib.sha256(token.encode()).hexdigest(),int(time.time())))
+            if not rows:
+                raise web.HTTPUnauthorized()
+            return await issue_session(rows[0]['user_id'])
         entry=handoffs.pop(token,None)
         if not entry or entry[1]<=time.monotonic():
             raise web.HTTPUnauthorized()
