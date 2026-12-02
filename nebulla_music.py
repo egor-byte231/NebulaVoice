@@ -527,14 +527,15 @@ def install_music_routes(app, mini):
                 title_key=normalize(core_title)
                 def contains_phrase(haystack,needle):
                     return bool(needle and (' '+needle+' ') in (' '+haystack+' '))
+                mashup=bool(re.search(r'\bmashup\b|\bremix\b|\s[x×]\s',title,re.I))
                 def allowed(x):
                     if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
                         return False
                     name=x.get('title') or ''
                     artists=' '.join(a.get('name') or '' for a in x.get('artists') or [])
-                    if banned.search(name+' '+artists):
+                    if banned.search(re.sub(r'\bremix\b','',name+' '+artists,flags=re.I) if mashup else name+' '+artists):
                         return False
-                    return (contains_phrase(normalize(artists),artist_key) or contains_phrase(normalize(name),artist_key)) and contains_phrase(normalize(name),title_key)
+                    return contains_phrase(normalize(name),title_key) and ((contains_phrase(normalize(artists),artist_key) or contains_phrase(normalize(name),artist_key)) or (mashup and normalize(name)==title_key))
                 def search_video():
                     from ytmusicapi import YTMusic
                     if not artist_key or not title_key:
@@ -553,6 +554,22 @@ def install_music_routes(app, mini):
                     log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
                 song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
+                if not song:
+                    # Search ordinary YouTube without downloading video.
+                    import json
+                    local=Path(__file__).resolve().parent/'.venv/bin/yt-dlp'
+                    proc=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','8','--','ytsearch15:'+canonical+' music video',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                    try:
+                        output,_=await asyncio.wait_for(proc.communicate(),20)
+                        if proc.returncode==0:
+                            entries=json.loads(output).get('entries') or []
+                            candidates=[{'videoId':e.get('id'),'title':e.get('title'),'artists':[{'name':e.get('uploader') or e.get('channel') or ''}]} for e in entries if e]
+                            valid=[x for x in candidates if allowed(x) and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title') or '',re.I)]
+                            song=max(valid,key=lambda x:music_match_score(x,canonical),default=None)
+                    finally:
+                        if proc.returncode is None:
+                            proc.kill()
+                            await proc.wait()
                 vid = (song or {}).get('videoId','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
                     raise web.HTTPNotFound()
@@ -608,7 +625,10 @@ def install_music_routes(app, mini):
                                     return web.json_response(result(data))
                                 if data.get('plainLyrics') or data.get('instrumental'):
                                     fallback = data
-                    for term in dict.fromkeys([artist+' '+clean(title),query]):
+                    mashup=bool(re.search(r'\bmashup\b|\bremix\b|\s[x×]\s',title,re.I))
+                    terms=[artist+' '+clean(title),query]
+                    if mashup: terms.append(clean(title))
+                    for term in dict.fromkeys(terms):
                         async with session.get('https://lrclib.net/api/search',params={'q':term.strip()}) as response:
                             log.info('[MUSIC] lyrics search status=%s',response.status)
                             if response.status != 200:
@@ -617,7 +637,7 @@ def install_music_routes(app, mini):
                             for data in candidates:
                                 if norm(clean(data.get('trackName') or '')) != norm(clean(title)):
                                     continue
-                                if not artist or norm(artist) not in norm(data.get('artistName')):
+                                if not artist or (norm(artist) not in norm(data.get('artistName')) and not (mashup and any(norm(a) and norm(a) in norm(data.get('artistName')) for a in artist.split(',')))):
                                     continue
                                 if duration > 0 and data.get('duration') and abs(float(data['duration'])-duration)>15:
                                     continue
@@ -632,7 +652,7 @@ def install_music_routes(app, mini):
                             if norm(clean(song.get('title') or '')) != norm(clean(title)):
                                 continue
                             names = ' '.join(x.get('name','') for x in song.get('artists',[]))
-                            if not artist or norm(artist) not in norm(names):
+                            if not artist or (norm(artist) not in norm(names) and not (mashup and any(norm(a) and norm(a) in norm(names) for a in artist.split(',')))):
                                 continue
                             seconds = song.get('duration_seconds')
                             if duration > 0 and seconds and abs(seconds-duration)>15:
