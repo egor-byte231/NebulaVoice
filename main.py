@@ -7189,10 +7189,9 @@ async def process_music_job(m:Message,status=None):
     outcome, provider = 'error', ''
     try:
         keyboard = add_to_playlist_keyboard()
-        from nebulla_music import music_button
-        button = music_button(m, miniapp.username)
-        if button:
-            keyboard.inline_keyboard.append([button])
+        from nebulla_music import track_music_keyboard
+        if m.from_user and m.from_user.id == OWNER:
+            keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db) or keyboard
         outcome, provider = await search_music(m, clean_track_query(m.text or ''), db, OWNER, keyboard,queue_status=status)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
@@ -7745,6 +7744,8 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
         if kind=='music':
             from music_search import search_music
             from aiogram.types import InputMediaAudio
+            from nebulla_music import track_music_keyboard
+            inline_music_keyboard = track_music_keyboard(miniapp.username, query, db) if event.from_user.id == OWNER else None
             class MusicStatus:
                 async def edit_text(self,text,**kwargs):
                     await m.reply(text,**kwargs)
@@ -7760,7 +7761,7 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
                     sent=await bot.send_audio(OWNER,audio,**kwargs)
                     label=' — '.join(x for x in (sent.audio.performer,sent.audio.title) if x) or query
                     caption='🔎 Запит: '+html.escape(query)+'\n\n🎵 Знайдено: '+html.escape(label)+'\n\n'+(kwargs.get('caption') or 'via @Nebulavcbot')
-                    await bot.edit_message_media(inline_message_id=event.inline_message_id,media=InputMediaAudio(media=sent.audio.file_id,caption=caption,parse_mode='HTML'),reply_markup=None)
+                    await bot.edit_message_media(inline_message_id=event.inline_message_id,media=InputMediaAudio(media=sent.audio.file_id,caption=caption,parse_mode='HTML'),reply_markup=inline_music_keyboard)
                     return sent
             await search_music(MusicMessage(),query,db=db,owner_id=OWNER)
             return
