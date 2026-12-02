@@ -315,7 +315,7 @@ async def save_youtube_cover(song, key):
     return None
 
 
-async def send_youtube_mp3(message: Message, query: str, key, status, reply_markup):
+async def send_youtube_mp3(message: Message, query: str, key, status, reply_markup, *, original=False):
     song = await find_youtube_song(query)
     if song is None:
         return False
@@ -326,7 +326,7 @@ async def send_youtube_mp3(message: Message, query: str, key, status, reply_mark
     local_downloader = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
     downloader = str(local_downloader) if local_downloader.is_file() else 'yt-dlp'
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / 'track.mp3'
+        path = Path(folder) / ('track.m4a' if original else 'track.mp3')
         cookie_args = []
         cookie_source = os.getenv('YOUTUBE_COOKIES_FILE', '').strip()
         browser_profile = os.getenv('YOUTUBE_FIREFOX_PROFILE', '').strip()
@@ -344,8 +344,7 @@ async def send_youtube_mp3(message: Message, query: str, key, status, reply_mark
             downloader, *cookie_args, '--ignore-config', '--no-playlist', '--no-progress',
             '--socket-timeout', '15', '--retries', '2', '--max-filesize', '45M',
             '--match-filter', '!is_live & duration <= 1800',
-            '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
-            '--audio-quality', '192K', '--no-simulate',
+            *(['-f', 'bestaudio[ext=m4a][acodec^=mp4a]'] if original else ['-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '192K']), '--no-simulate',
             '-o', str(path.with_suffix('.%(ext)s')), '--', track_url,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
@@ -380,6 +379,15 @@ async def send_youtube_mp3(message: Message, query: str, key, status, reply_mark
         if not path.is_file() or not 0 < path.stat().st_size <= 49 * 1024 * 1024:
             return False
         thumbnail = await save_youtube_cover(song, key)
+        if original:
+            target = music_cache_path(key, '.web.m4a')
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.incoming-') as temp:
+                with path.open('rb') as audio:
+                    shutil.copyfileobj(audio, temp)
+                temp.flush()
+                publish_music_file(temp.name, target)
+            return await message.reply_audio(FSInputFile(path), title=title[:64], performer=performer[:64] if performer else None)
         sent = await message.reply_audio(
             FSInputFile(path, filename='track.mp3'), title=title[:64],
             performer=performer[:64] if performer else None, thumbnail=thumbnail,
