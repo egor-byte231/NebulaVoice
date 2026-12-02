@@ -298,13 +298,36 @@ def install_music_routes(app, mini):
                 meta=read_music_metadata(None,cache_key(query)) or {}
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
                 banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
+                def normalize(value):
+                    value=(value or '').casefold().replace('ё','е')
+                    value=re.sub(r'мияги|мияґи', 'miyagi', value)
+                    value=re.sub(r'эндшпиль|ендшпиль|endshpil|endspiel', 'endshpil', value)
+                    return ' '.join(re.findall(r'\w+',value))
+                performer=meta.get('performer') or ''
+                title=meta.get('title') or ''
+                main_artist=re.split(r'\s*(?:&|,| feat\.? | ft\.? | featuring )\s*',performer, maxsplit=1,flags=re.I)[0]
+                core_title=re.split(r'\s*[\[(]?\s*(?:feat\.?|ft\.?|featuring)\s+',title,maxsplit=1,flags=re.I)[0]
+                artist_key=normalize(main_artist)
+                title_key=normalize(core_title)
+                def contains_phrase(haystack,needle):
+                    return bool(needle and (' '+needle+' ') in (' '+haystack+' '))
                 def allowed(x):
-                    return bool(x and re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or '') and not banned.search((x.get('title') or '')+' '+' '.join(a.get('name') or '' for a in x.get('artists') or [])))
+                    if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
+                        return False
+                    name=x.get('title') or ''
+                    artists=' '.join(a.get('name') or '' for a in x.get('artists') or [])
+                    if banned.search(name+' '+artists):
+                        return False
+                    return (contains_phrase(normalize(artists),artist_key) or contains_phrase(normalize(name),artist_key)) and contains_phrase(normalize(name),title_key)
                 def search_video():
                     from ytmusicapi import YTMusic
-                    candidates=YTMusic().search(canonical+' official music video',filter='videos',limit=20)
-                    valid=[x for x in candidates if allowed(x) and music_match_score(x,canonical)>=55]
-                    return max(valid,key=lambda x:music_match_score(x,canonical)+(25 if re.search(r'official|клип|кліп',x.get('title',''),re.I) else 0),default=None)
+                    if not artist_key or not title_key:
+                        return None
+                    yt=YTMusic()
+                    candidates=yt.search(canonical+' official music video',filter='videos',limit=20)
+                    candidates+=yt.search(canonical,filter='videos',limit=20)
+                    valid=[x for x in candidates if allowed(x)]
+                    return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0)+(20 if x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' else 0),default=None)
                 song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
                 if not song:
                     fallback=await asyncio.wait_for(find_youtube_song(canonical),timeout=25)
