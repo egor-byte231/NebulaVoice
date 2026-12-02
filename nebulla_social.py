@@ -6,6 +6,10 @@ TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Лег�
 SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 SHOP.update({"blackhole":("🕳️ Чорна діра",500),"mirror":("🪞 Дзеркало",600),"ghost":("👻 Привид",350),"cupid":("💘 Стріла Купідона",500),"freeze":("🧊 Заморозка",400),"crown":("👑 Корона",800),"antidote":("🧪 Антидот",450),"ufo":("🛸 НЛО",200),"mask":("🎭 Маска",300),"boost":("🚀 Прискорювач",750),"battery":("🔋 Батарея ШІ",500),"mic":("🎙️ Золотий мікрофон",1500),"musicpass":("🎵 Музичний пропуск",600),"planet":("🪐 Власна планета",3000),"aura":("🌈 Аура",2000),"title":("📜 Власний титул",2500),"rose":("🌹 Троянда",100),"bear":("🧸 Ведмедик",350),"ring":("💍 Обручка",2000),"star":("⭐ Іменна зірка",5000),"galaxy":("🌌 Галактика",10000),"trophy":("🏆 Золотий кубок",15000)})
 SHOP_CATEGORIES = {"shield":"Захист","clown":"Інтерактив","vip":"Персоналізація","theme":"Персоналізація","gift":"Подарунки","mark":"Інтерактив","alarm":"Інтерактив","blackhole":"Захист","mirror":"Захист","ghost":"Персоналізація","cupid":"Інтерактив","freeze":"Інтерактив","crown":"Персоналізація","antidote":"Захист","ufo":"Інтерактив","mask":"Персоналізація","boost":"Бонуси","battery":"Бонуси","mic":"Персоналізація","musicpass":"Бонуси","planet":"Персоналізація","aura":"Персоналізація","title":"Персоналізація","rose":"Подарунки","bear":"Подарунки","ring":"Подарунки","star":"Подарунки","galaxy":"Подарунки","trophy":"Подарунки"}
+# Retired items remain in the ledger for historical accounting.
+for retired in ["musicpass","freeze","boost","shield","blackhole","mirror","antidote"]:
+    SHOP.pop(retired,None)
+    SHOP_CATEGORIES.pop(retired,None)
 def shop_rarity(price):
     return 'Міфічний' if price>=15000 else 'Легендарний' if price>=3000 else 'Епічний' if price>=800 else 'Рідкісний' if price>=350 else 'Звичайний'
 async def social_api(app, uid, payload):
@@ -58,7 +62,7 @@ async def social_api(app, uid, payload):
             RETURNING id""",(uid,key,-price,uid,price))
         notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
     elif op=='activate':
-        durations={'shield':86400,'vip':0,'theme':0}
+        durations={'vip':0,'theme':0}
         if key not in durations:
             raise web.HTTPBadRequest()
         expires=ts+durations[key] if durations[key] else 0
@@ -76,5 +80,5 @@ async def social_api(app, uid, payload):
     refs={r['ref'] for r in ledger}
     for a in achievements:
         a['claimed']='claim:'+a['id'] in refs
-    inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('shield','vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
+    inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
     return web.json_response(dict(balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1])) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
