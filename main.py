@@ -474,6 +474,15 @@ async def start(m:Message):
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'ml_[a-f0-9]{32}',parts[1]):
+        if not m.from_user or m.from_user.id!=OWNER:
+            return await m.answer('Nebulla Music поки доступна лише власнику.')
+        try:
+            with db:
+                changed=db.execute('UPDATE music_browser_challenges SET approved=1 WHERE code=? AND expires>? AND approved=0',(parts[1][3:],int(time.time()))).rowcount
+            return await m.answer('Вхід підтверджено. Повернися до браузера.' if changed else 'Запит недійсний або вже підтверджений.')
+        except sqlite3.Error:
+            return await m.answer('Запит недійсний. Почни вхід у браузері ще раз.')
     if m.chat.type in ('group','supergroup') and len(parts)==2 and parts[1].startswith('quiet_'):
         return
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'b[0-9]+_g[0-9]+_[0-9a-f]+',parts[1]):
