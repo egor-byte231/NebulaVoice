@@ -357,6 +357,19 @@ def install_music_routes(app, mini):
         search_tracks[item['id']]=item
         return web.json_response(item)
 
+    async def restore_track(request):
+        await authorize(request)
+        data=await request.json()
+        query=clean_track_query(str(data.get('query') or ''))
+        ident=str(data.get('id') or '')
+        if not 2<=len(query)<=160 or ident!='s-'+cache_key(query)[1]:
+            raise web.HTTPBadRequest()
+        if ident not in search_tracks:
+            search_tracks[ident]={'id':ident,'query':query,'title':str(data.get('title') or query)[:200],'artist':str(data.get('artist') or '')[:200],'cover':ident[2:],'file_id':None}
+            while len(search_tracks)>1000:
+                search_tracks.pop(next(iter(search_tracks)))
+        return web.json_response(search_tracks[ident])
+
     async def lookup_track(raw, with_file=False):
         if raw.startswith('s-'):
             item=search_tracks.get(raw)
@@ -680,4 +693,5 @@ def install_music_routes(app, mini):
     app.router.add_get('/music/search',traced(search))
     app.router.add_get('/music/cover/{digest}',traced(cover))
     app.router.add_get('/music/audio/{id}',traced(audio))
+    app.router.add_post('/music/restore-track',traced(restore_track))
     app.router.add_post('/music/recover/{id}',traced(recover))
