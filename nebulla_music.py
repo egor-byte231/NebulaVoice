@@ -594,11 +594,11 @@ def install_music_routes(app, mini):
                             if not valid:
                                 shortlist=[x for x in candidates if allowed(x) and not re.search(r'\b(?:reaction|translation|subtitles?|slowed|reverb|mix)\b|реакция|перевод|кавер',x.get('title') or '',re.I)]
                                 async def inspect_candidate(x):
-                                    p=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--skip-download','--dump-single-json','--socket-timeout','8','--','https://www.youtube.com/watch?v='+x['videoId'],stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                                    p=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--skip-download','--dump-single-json','--socket-timeout','8','--','https://www.youtube.com/watch?v='+x['videoId'],stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
                                     try:
-                                        raw,_=await asyncio.wait_for(p.communicate(),12)
+                                        raw,err=await asyncio.wait_for(p.communicate(),12)
                                         if p.returncode!=0:
-                                            log.info('[MUSIC] full metadata extraction failed title=%s rc=%s',x.get('title'),p.returncode)
+                                            log.warning('[MUSIC] full metadata extraction failed title=%s rc=%s reason=%s',x.get('title'),p.returncode,err.decode(errors='replace')[-700:])
                                             return None
                                         d=json.loads(raw)
                                         x=dict(x,channel=d.get('channel') or d.get('uploader') or '',verified=d.get('channel_is_verified') is True)
