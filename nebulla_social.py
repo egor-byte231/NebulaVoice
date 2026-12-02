@@ -15,6 +15,17 @@ for retired in ["musicpass","freeze","boost","shield","blackhole","mirror","anti
     SHOP_CATEGORIES.pop(retired,None)
 def shop_rarity(price):
     return 'Міфічний' if price>=15000 else 'Легендарний' if price>=3000 else 'Епічний' if price>=800 else 'Рідкісний' if price>=350 else 'Звичайний'
+async def message_schema(q):
+    await q('CREATE TABLE IF NOT EXISTS social_messages (chat INTEGER NOT NULL, message INTEGER NOT NULL, author INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chat,message))')
+    await q('CREATE INDEX IF NOT EXISTS social_messages_at ON social_messages(at)')
+    await q('CREATE TABLE IF NOT EXISTS social_message_names (id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
+async def record_group_message(app,event):
+    q=app.query
+    if not getattr(app,'_social_message_schema',False):
+        await message_schema(q)
+        app._social_message_schema=True
+    await q('INSERT OR IGNORE INTO social_messages VALUES (?,?,?,?)',(event.chat.id,event.message_id,event.from_user.id,int(event.date.timestamp())))
+    await q('INSERT INTO social_message_names VALUES (?,?),(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',(event.from_user.id,event.from_user.full_name,event.chat.id,event.chat.title or 'Група'))
 _rank_names={}
 _rank_lock=asyncio.Lock()
 async def rank_names(app, ids):
@@ -129,20 +140,21 @@ async def social_api(app, uid, payload):
     for a in achievements:
         a['claimed']='claim:'+a['id'] in refs
     inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
+    await message_schema(q)
     periods={'all':0,'week':ts-7*86400,'month':ts-30*86400}
     rankings={}
     for period,since in periods.items():
-        users=await q("""SELECT author AS id,COUNT(*) AS n FROM mini_events
+        users=await q("""SELECT author AS id,COUNT(*) AS n FROM social_messages
             WHERE author>0 AND at>=? GROUP BY author ORDER BY n DESC,author ASC LIMIT 50""",(since,))
-        groups=await q("""SELECT chat AS id,COUNT(*) AS n FROM mini_events
+        groups=await q("""SELECT chat AS id,COUNT(*) AS n FROM social_messages
             WHERE chat<0 AND at>=? GROUP BY chat ORDER BY n DESC,chat ASC LIMIT 50""",(since,))
         rankings[period]={'users':[dict(id=str(r['id']),name='Ти' if r['id']==uid else 'Учасник '+str(r['id']),total=r['n']) for r in users],
                           'groups':[dict(id=str(r['id']),name='Група '+str(r['id']),total=r['n']) for r in groups]}
     ids=list(dict.fromkeys(int(r['id']) for period in rankings.values() for rows in period.values() for r in rows))
-    if op=='view':
-        names=await rank_names(app,ids)
-    else:
-        names={i:_rank_names.get(i,(0,None))[1] for i in ids}
+    names={}
+    if ids:
+        saved=await q('SELECT id,name FROM social_message_names WHERE id IN ('+','.join('?' for _ in ids)+')',tuple(ids))
+        names={r['id']:r['name'] for r in saved}
     for period in rankings.values():
         for kind,rows in period.items():
             for r in rows:
