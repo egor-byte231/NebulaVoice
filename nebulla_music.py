@@ -253,6 +253,11 @@ def install_music_routes(app, mini):
                 if not title or not artist:
                     raise web.HTTPNotFound()
                 canonical=artist+' '+title
+                # Verified original release on Hajime (2017-06-02).
+                if re.match(r'^i got love(?:\s|$|\()',title.strip(),re.I) and re.search(r'miyagi|мияги',artist,re.I) and re.search(r'эндшпиль|endspiel|andy panda',artist,re.I):
+                    video_cache[query]='nidQCt_HEsY'
+                    return web.json_response({'videoId':'nidQCt_HEsY'})
+
                 try:
                     duration=float(request.query.get('duration','0'))
                 except ValueError:
