@@ -3,6 +3,7 @@ import random
 import asyncio
 import secrets
 from nebulla_mafia_engine import Game
+from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -24,10 +25,13 @@ def install(dp,owner):
     state={'mode':0,'ratio':3,'limit':12}
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
-    async def announce_night(bot,group,game,i):
-        role=game.roles[i]
-        label={'Слідчий':'🕵️ Слідчий вирушив на перевірку.','Лікар':'💉 Лікар вирушив рятувати життя.','Дон':'🎩 Дон зробив свій хід.','Мафія':'🎩 Мафія зробила свій хід.'}.get(role)
+    async def announce_role(bot,group,game,role):
+        if not hasattr(game,'last_night_phrase'):
+            game.last_night_phrase={}
+        label=night_phrase(role,game.last_night_phrase)
         if label: await bot.send_message(group,label)
+    async def announce_night(bot,group,game,i):
+        await announce_role(bot,group,game,game.roles[i])
     async def run_game(message,game,token):
         bot=message.bot
         group=message.chat.id if message.chat.type in ('group','supergroup') else test_group
@@ -53,6 +57,8 @@ def install(dp,owner):
                 stop=[('⏹ Завершити гру','stop:'+token)]
                 state['action_chat']=group if phase=='trial' else private
                 sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
+                if phase=='night' and any(game.roles[i]=='Мирний житель' for i in game.alive):
+                    await announce_role(bot,group,game,'Мирний житель')
                 secret=None
                 if phase in ('night','vote'):
                     prompt='Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
