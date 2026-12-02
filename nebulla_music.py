@@ -280,6 +280,48 @@ def install_music_routes(app, mini):
             (query,' '.join(query.casefold().split()),row.get('file_id'),int(data['playlist']),mini.owner_id))
         return web.json_response({'ok':True})
 
+    metadata_slots = asyncio.Semaphore(3)
+    metadata_locks = {}
+
+    async def resolved_metadata(query, row=None):
+        key = cache_key(query)
+        def usable(meta):
+            return bool(meta.get('title') and meta.get('performer') and
+                        meta['performer'].strip().casefold() not in ('nebulla music','nebulla','unknown'))
+        async with metadata_locks.setdefault(key, asyncio.Lock()):
+            meta = read_music_metadata(None,key) or {}
+            if usable(meta):
+                return meta
+            row = row or {}
+            candidate = {'title':row.get('title'),'performer':row.get('artist')}
+            try:
+                if not usable(candidate):
+                    async with metadata_slots:
+                        songs = await catalog(query,'songs')
+                    ranked = sorted(songs,key=lambda x:music_match_score(x,query),reverse=True)
+                    log.info('[MUSIC] metadata candidates=%s',[(x.get('title'),music_match_score(x,query)) for x in ranked[:5]])
+                    if ranked and music_match_score(ranked[0],query)>=75:
+                        song=ranked[0]
+                        candidate={'title':song.get('title'),'performer':' & '.join(a.get('name') or '' for a in song.get('artists') or []).strip(' &')}
+                if usable(candidate):
+                    import json
+                    meta.update(candidate)
+                    path=music_cache_path(key,'.json')
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as temp:
+                        tmp=Path(temp.name)
+                        try:
+                            json.dump(meta,temp,ensure_ascii=False)
+                            temp.flush()
+                            os.replace(tmp,path)
+                        finally:
+                            tmp.unlink(missing_ok=True)
+                    log.info('[MUSIC] metadata repaired title=%r artist=%r',meta['title'],meta['performer'])
+                    return meta
+            except Exception:
+                log.exception('[MUSIC] metadata repair failed')
+            return {'title':query,'performer':''}
+
     async def library(request):
         await authorize(request)
         tables = await mini.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('music_playlists','music_playlist_tracks')")
@@ -288,11 +330,11 @@ def install_music_routes(app, mini):
         playlists = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? ORDER BY id', (mini.owner_id,))
         tracks = await mini.query('SELECT t.id,t.playlist_id,t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=? ORDER BY t.id', (mini.owner_id,))
         tracks = [dict(t) for t in tracks]
-        for t in tracks:
+        resolved = await asyncio.gather(*(resolved_metadata(clean_track_query(t['query'])) for t in tracks))
+        for t, meta in zip(tracks,resolved):
             t['query'] = clean_track_query(t['query'])
             key = cache_key(t['query'])
             t['cover'] = key[1]
-            meta = read_music_metadata(None, key) or {}
             t['title'] = meta.get('title') or t['query']
             t['artist'] = meta.get('performer') or ''
         return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
@@ -310,7 +352,7 @@ def install_music_routes(app, mini):
             raise web.HTTPNotFound()
         query=rows[0]['query']
         key=cache_key(query)
-        meta=read_music_metadata(None,key) or {}
+        meta=await resolved_metadata(query)
         item={'id':'s-'+key[1],'query':query,'title':meta.get('title') or query,'artist':meta.get('performer') or '', 'cover':key[1],'file_id':meta.get('file_id')}
         search_tracks[item['id']]=item
         return web.json_response(item)
@@ -455,7 +497,7 @@ def install_music_routes(app, mini):
             raise web.HTTPTooManyRequests()
         async with video_slots:
             try:
-                meta=read_music_metadata(None,cache_key(query)) or ({'title':rows[0].get('title'),'performer':rows[0].get('artist')} if raw.startswith('s-') else {})
+                meta=await resolved_metadata(query,dict(rows[0]))
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
                 banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
                 def normalize(value):
@@ -492,6 +534,10 @@ def install_music_routes(app, mini):
                     log.info('[MUSIC] video candidates=%d',len(candidates))
                     valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
                     log.info('[MUSIC] video accepted=%d',len(valid))
+                    if not valid:
+                        valid=[x for x in candidates if allowed(x)]
+                        log.info('[MUSIC] video matching fallback=%d',len(valid))
+                    log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
                 song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
                 vid = (song or {}).get('videoId','')
@@ -516,7 +562,7 @@ def install_music_routes(app, mini):
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
-        meta = read_music_metadata(None,cache_key(query)) or {}
+        meta = await resolved_metadata(query,dict(rows[0]))
         title, artist = meta.get('title'), meta.get('performer')
         title = title or query
         artist = artist or ''
