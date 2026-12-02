@@ -567,18 +567,23 @@ def install_music_routes(app, mini):
                         log.info('[MUSIC] video matching fallback=%d',len(valid))
                     log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
-                song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
+                try:
+                    song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
+                except Exception as error:
+                    log.warning('[MUSIC] YouTube Music video search failed: %s; trying YouTube',type(error).__name__)
+                    song=None
                 if not song:
                     # Search ordinary YouTube without downloading video.
                     import json
                     local=Path(__file__).resolve().parent/'.venv/bin/yt-dlp'
-                    proc=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','8','--','ytsearch25:'+canonical+' video live',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                    proc=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','8','--','ytsearch25:'+canonical,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
                     try:
                         output,_=await asyncio.wait_for(proc.communicate(),20)
                         if proc.returncode==0:
                             entries=json.loads(output).get('entries') or []
                             candidates=[{'videoId':e.get('id'),'title':e.get('title'),'artists':[{'name':e.get('uploader') or e.get('channel') or ''}]} for e in entries if e]
                             valid=[x for x in candidates if allowed(x) and explicit_clip(x)]
+                            log.info('[MUSIC] YouTube fallback ranking=%s',[(x.get('title'),allowed(x),explicit_clip(x)) for x in candidates])
                             song=max(valid,key=lambda x:music_match_score(x,canonical)+(60 if official_clip.search(x.get('title') or '') else 0),default=None)
                     finally:
                         if proc.returncode is None:
