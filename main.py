@@ -759,6 +759,10 @@ async def broadcast_deliver(chat,d,hours=0,expires=None):
         return await bot.send_photo(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
     if d.get('kind')=='audio':
         return await bot.send_audio(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
+    if d.get('kind')=='video':
+        return await bot.send_video(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
+    if d.get('kind')=='animation':
+        return await bot.send_animation(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
     return await bot.send_message(chat,body,entities=entities,parse_mode=None)
 
 async def broadcast_unpin_monitor():
@@ -786,14 +790,14 @@ async def broadcast_pin_capture(m:Message):
     broadcast_draft.update(pin_hours=hours,stage='draft')
     await m.answer(f'📌 Закріплення: {hours:g} год.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
-@dp.message(F.chat.type=='private',F.from_user.id==OWNER,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and (m.photo or m.audio or (m.text and not m.text.startswith('/'))))
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and (m.photo or m.audio or m.video or m.animation or (m.text and not m.text.startswith('/'))))
 async def broadcast_capture(m:Message):
     body=m.caption or m.text or ''
-    kind='photo' if m.photo else 'audio' if m.audio else 'text'
+    kind='photo' if m.photo else 'audio' if m.audio else 'video' if m.video else 'animation' if m.animation else 'text'
     limit=700 if kind!='text' else 3700
     if len(body.encode('utf-16-le'))//2>limit:
         return await m.answer(f'Максимум {limit} символів. Надішли коротший текст.')
-    file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else None
+    file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else m.video.file_id if m.video else m.animation.file_id if m.animation else None
     broadcast_draft.update(body=body,kind=kind,file_id=file_id,entities=list(m.caption_entities or [] if kind!='text' else m.entities or []),stage='draft')
     await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
@@ -865,7 +869,7 @@ async def broadcast_action(c:CallbackQuery):
                                 raise
                             pinned+=1
                             body,entities=broadcast_body(d,hours,expires)
-                            if d.get('kind') in ('photo','audio'):
+                            if d.get('kind') in ('photo','audio','video','animation'):
                                 await bot.edit_message_caption(chat_id=chat,message_id=sent.message_id,caption=body,caption_entities=entities,parse_mode=None)
                             else:
                                 await bot.edit_message_text(body,chat_id=chat,message_id=sent.message_id,entities=entities,parse_mode=None)
@@ -4329,7 +4333,7 @@ async def owner_action(c:CallbackQuery):
         global broadcast_draft
         if broadcast_running: return await c.message.answer('Розсилка вже триває.')
         broadcast_draft={'nonce':secrets.token_hex(8),'stage':'writing'}
-        return await c.message.answer('📢 Надішли текст, фото або аудіо з підписом.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
+        return await c.message.answer('📢 Надішли текст, фото, відео, GIF або аудіо з підписом.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
