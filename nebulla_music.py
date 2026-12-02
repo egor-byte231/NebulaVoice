@@ -160,7 +160,7 @@ def install_music_routes(app, mini):
             return web.FileResponse(hd)
         if request.query.get('hd')=='1':
             rows=await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=?',(mini.owner_id,))
-            query=next((clean_track_query(r['query']) for r in rows if cache_key(r['query'])[1]==digest),None)
+            query=next((clean_track_query(r['query']) for r in rows if cache_key(r['query'])[1]==digest),None) or (search_tracks.get('s-'+digest) or {}).get('query')
             if query:
                 meta=read_music_metadata(None,key) or {}
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
@@ -193,12 +193,55 @@ def install_music_routes(app, mini):
             t['artist'] = meta.get('performer') or ''
         return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
 
+    search_slots = asyncio.Semaphore(2)
+    search_tracks = {}
+
+    async def lookup_track(raw, with_file=False):
+        if raw.startswith('s-'):
+            item=search_tracks.get(raw)
+            return [item] if item else []
+        if not re.fullmatch(r'[0-9]{1,18}',raw):
+            raise web.HTTPNotFound()
+        fields='t.query,t.file_id' if with_file else 't.query'
+        return await mini.query('SELECT '+fields+' FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?',(int(raw),mini.owner_id))
+
+    async def search(request):
+        authorize(request)
+        query=clean_track_query(request.query.get('q',''))
+        if not 2<=len(query)<=160:
+            raise web.HTTPBadRequest()
+        if search_slots.locked():
+            raise web.HTTPTooManyRequests()
+        async with search_slots:
+            try:
+                songs=await catalog(query,'songs')
+                if not songs:
+                    fallback=await asyncio.wait_for(find_youtube_song(query),timeout=25)
+                    songs=[fallback] if fallback else []
+            except Exception:
+                raise web.HTTPBadGateway()
+        results=[]
+        for song in songs:
+            title=song.get('title') or ''
+            artist=' & '.join(a.get('name') or '' for a in song.get('artists') or [])
+            if not title or not artist:
+                continue
+            canonical=clean_track_query(artist+' '+title)
+            if len(canonical)>160:
+                continue
+            key=cache_key(canonical)
+            ident='s-'+key[1]
+            item={'id':ident,'query':canonical,'title':title,'artist':artist,'cover':key[1],'file_id':None}
+            search_tracks[ident]=item
+            results.append(item)
+        while len(search_tracks)>1000:
+            search_tracks.pop(next(iter(search_tracks)))
+        return web.json_response({'tracks':results},headers={'Cache-Control':'no-store'})
+
     async def audio(request):
         authorize(request)
         raw = request.match_info['id']
-        if not re.fullmatch(r'[0-9]{1,18}',raw):
-            raise web.HTTPNotFound()
-        rows = await mini.query('SELECT t.query,t.file_id FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        rows = await lookup_track(raw, True)
         if not rows:
             raise web.HTTPNotFound()
         row = rows[0]
@@ -223,9 +266,7 @@ def install_music_routes(app, mini):
     async def recover(request):
         authorize(request)
         raw = request.match_info['id']
-        if not re.fullmatch(r'[0-9]{1,18}',raw):
-            raise web.HTTPNotFound()
-        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        rows = await lookup_track(raw)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
@@ -270,9 +311,7 @@ def install_music_routes(app, mini):
     async def video(request):
         authorize(request)
         raw = request.match_info['id']
-        if not re.fullmatch(r'[0-9]{1,18}',raw):
-            raise web.HTTPNotFound()
-        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        rows = await lookup_track(raw)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
@@ -295,7 +334,7 @@ def install_music_routes(app, mini):
             raise web.HTTPTooManyRequests()
         async with video_slots:
             try:
-                meta=read_music_metadata(None,cache_key(query)) or {}
+                meta=read_music_metadata(None,cache_key(query)) or ({'title':rows[0].get('title'),'performer':rows[0].get('artist')} if raw.startswith('s-') else {})
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
                 banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
                 def normalize(value):
@@ -350,9 +389,7 @@ def install_music_routes(app, mini):
     async def lyrics(request):
         authorize(request)
         raw = request.match_info['id']
-        if not re.fullmatch(r'[0-9]{1,18}', raw):
-            raise web.HTTPNotFound()
-        rows = await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?', (int(raw),mini.owner_id))
+        rows = await lookup_track(raw)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
@@ -384,6 +421,7 @@ def install_music_routes(app, mini):
     app.router.add_post('/music/browser-exchange',browser_exchange)
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
+    app.router.add_get('/music/search',search)
     app.router.add_get('/music/cover/{digest}',cover)
     app.router.add_get('/music/audio/{id}',audio)
     app.router.add_post('/music/recover/{id}',recover)
