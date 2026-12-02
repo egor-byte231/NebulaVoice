@@ -120,6 +120,54 @@ def install_music_routes(app, mini):
             raise web.HTTPUnauthorized()
         return await issue_session(mini.owner_id)
 
+    sync_rooms = {}
+
+    async def sync_socket(request):
+        if request.cookies.get('nebulla_session'):
+            await authorize(request)
+        else:
+            user,_=mini.authenticate(request.query.get('init',''))
+            if user['id']!=mini.owner_id:
+                raise web.HTTPForbidden()
+        pair=request.query.get('pair','')
+        role=request.query.get('role','')
+        if not re.fullmatch(r'[a-f0-9]{64}',pair) or role not in ('browser','mini'):
+            raise web.HTTPBadRequest()
+        ws=web.WebSocketResponse(heartbeat=15,max_msg_size=65536)
+        await ws.prepare(request)
+        room=sync_rooms.setdefault(pair,{})
+        old=room.get(role)
+        room[role]=ws
+        if old is not None:
+            await old.close()
+        async def presence():
+            for peer in list(room.values()):
+                if not peer.closed:
+                    await peer.send_json({'type':'presence','browser':'browser' in room,'mini':'mini' in room})
+        try:
+            await presence()
+            async for msg in ws:
+                if msg.type==aiohttp.WSMsgType.TEXT:
+                    try:
+                        data=msg.json()
+                        if not isinstance(data,dict) or data.get('type') not in ('command','state'):
+                            continue
+                        if (role=='mini') != (data['type']=='command'):
+                            continue
+                        peer=room.get('browser' if role=='mini' else 'mini')
+                        if peer and not peer.closed:
+                            await peer.send_json(data)
+                    except (ValueError,TypeError):
+                        continue
+        finally:
+            if room.get(role) is ws:
+                room.pop(role,None)
+            if not room:
+                sync_rooms.pop(pair,None)
+            else:
+                await presence()
+        return ws
+
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
 
@@ -501,6 +549,7 @@ def install_music_routes(app, mini):
     app.router.add_post('/music/browser-exchange',browser_exchange)
     app.router.add_post('/music/browser-begin',browser_begin)
     app.router.add_post('/music/browser-poll',browser_poll)
+    app.router.add_get('/music/sync',sync_socket)
     app.router.add_get('/music',page)
     app.router.add_get('/music/launch/{token}',launch_track)
     app.router.add_get('/music/library',library)
