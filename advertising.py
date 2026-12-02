@@ -54,7 +54,7 @@ def register(dp, db, bot, owner):
     async def settings(m):
         uid=m.from_user.id
         active=db.execute("SELECT 1 FROM ad_subscribers WHERE uid=?",(uid,)).fetchone()
-        await m.answer("Реклама Nebulla: кожні 3 дні о 18:00 за польським часом. "+("Увімкнено." if active else "Вимкнено."),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Вимкнути" if active else "Підписатися",callback_data="ads:off" if active else "ads:on")]]))
+        await m.answer("Реклама Nebulla: кожні 7 днів о 18:00 за польським часом. "+("Увімкнено." if active else "Вимкнено."),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Вимкнути" if active else "Підписатися",callback_data="ads:off" if active else "ads:on")]]))
     @dp.callback_query(F.data.in_({"ads:on","ads:off"}), F.message.chat.type=="private")
     async def subscription(c):
         u=c.from_user
@@ -87,7 +87,7 @@ def register(dp, db, bot, owner):
                 now=dt.datetime.now(TZ)
                 enabled,pos,last=db.execute("SELECT enabled,position,last_day FROM ad_state WHERE id=1").fetchone()
                 day=now.date().isoformat()
-                if enabled and (last is None or (now.hour==18 and (now.date()-dt.date.fromisoformat(last)).days>=3)):
+                if enabled and (last is None or (now.hour==18 and (now.date()-dt.date.fromisoformat(last)).days>=7)):
                     recipients=db.execute("SELECT uid,name,username FROM ad_subscribers WHERE uid>0 ORDER BY uid").fetchall()
                     if recipients:
                         number=ORDER[pos]
