@@ -280,8 +280,6 @@ def install_music_routes(app, mini):
         class Status:
             async def edit_text(self, *args, **kwargs):
                 return None
-        if recovery_slots.locked():
-            raise web.HTTPTooManyRequests(text='Another track is being recovered')
         async with recovery_slots:
             async with QUERY_LOCKS.setdefault(key, asyncio.Lock()):
                 if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
