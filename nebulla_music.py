@@ -1,4 +1,4 @@
-"""Owner-only music web app, sharing the existing HTTPS listener."""
+"""Authenticated music web app, sharing the existing HTTPS listener."""
 import asyncio
 import aiohttp
 import tempfile
@@ -15,7 +15,7 @@ from music_search import music_cache_path, read_music_metadata, write_music_meta
 from music_playlists import clean_track_query
 
 def music_button(message, username):
-    if not message.from_user or message.from_user.id != int(os.getenv('OWNER_ID') or '0'):
+    if not message.from_user:
         return None
     base = os.getenv('NEBULA_MUSIC_URL', '').rstrip('/')
     if not base.startswith('https://'):
@@ -60,7 +60,7 @@ def install_music_routes(app, mini):
         return wrapped
 
     async def client_debug(request):
-        await authorize(request)
+        user_id = await authorize(request)
         if request.content_length is not None and request.content_length > 32768:
             raise web.HTTPRequestEntityTooLarge(max_size=32768,actual_size=request.content_length)
         data = await request.json()
@@ -89,15 +89,17 @@ def install_music_routes(app, mini):
         await mini.query('CREATE TABLE IF NOT EXISTS music_browser_challenges (code TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0)')
 
     async def authorize(request):
+        init_data=request.headers.get('X-Telegram-Init-Data')
+        if init_data:
+            user,_=mini.authenticate(init_data)
+            return int(user['id'])
         token = request.cookies.get('nebulla_session','')
         if token:
             await session_schema()
             rows=await mini.query('SELECT user_id FROM music_browser_sessions WHERE digest=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),int(time.time())))
-            if rows and rows[0]['user_id']==mini.owner_id:
-                return
-        user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
-        if not mini.owner_id or user['id'] != mini.owner_id:
-            raise web.HTTPForbidden()
+            if rows:
+                return int(rows[0]['user_id'])
+        raise web.HTTPUnauthorized()
 
     async def issue_session(user_id):
         await session_schema()
@@ -111,8 +113,6 @@ def install_music_routes(app, mini):
 
     async def browser_login(request):
         user, _ = mini.authenticate(request.headers.get('X-Telegram-Init-Data'))
-        if not mini.owner_id or user['id'] != mini.owner_id:
-            raise web.HTTPForbidden()
         now=time.monotonic()
         for key,value in list(handoffs.items()):
             if value[1]<=now:
@@ -129,7 +129,7 @@ def install_music_routes(app, mini):
         if not isinstance(token,str):
             raise web.HTTPBadRequest()
         entry=handoffs.pop(token,None)
-        if not entry or entry[1]<=time.monotonic() or entry[0]!=mini.owner_id:
+        if not entry or entry[1]<=time.monotonic():
             raise web.HTTPUnauthorized()
         return await issue_session(entry[0])
 
@@ -156,10 +156,10 @@ def install_music_routes(app, mini):
             raise web.HTTPUnauthorized()
         if not rows[0]['approved']:
             return web.json_response({'pending':True},headers={'Cache-Control':'no-store'})
-        consumed=await mini.query('DELETE FROM music_browser_challenges WHERE code=? AND digest=? AND approved=1 RETURNING code',(code,digest))
+        consumed=await mini.query('DELETE FROM music_browser_challenges WHERE code=? AND digest=? AND approved>1 AND expires>? RETURNING approved',(code,digest,int(time.time())))
         if not consumed:
             raise web.HTTPUnauthorized()
-        return await issue_session(mini.owner_id)
+        return await issue_session(int(consumed[0]['approved']))
 
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
@@ -227,7 +227,7 @@ def install_music_routes(app, mini):
         return None
 
     async def cover(request):
-        await authorize(request)
+        user_id = await authorize(request)
         digest=request.match_info['digest']
         if not re.fullmatch('[a-f0-9]{64}',digest):
             raise web.HTTPNotFound()
@@ -236,8 +236,8 @@ def install_music_routes(app, mini):
         if hd.is_file():
             return web.FileResponse(hd)
         if request.query.get('hd')=='1':
-            rows=await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=?',(mini.owner_id,))
-            query=next((clean_track_query(r['query']) for r in rows if cache_key(r['query'])[1]==digest),None) or (search_tracks.get('s-'+digest) or {}).get('query')
+            rows=await mini.query('SELECT t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=?',(user_id,))
+            query=next((clean_track_query(r['query']) for r in rows if cache_key(r['query'])[1]==digest),None) or (search_tracks.get((user_id,'s-'+digest)) or {}).get('query')
             if query:
                 meta=read_music_metadata(None,key) or {}
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
@@ -254,30 +254,30 @@ def install_music_routes(app, mini):
         return web.FileResponse(path)
 
     async def create_playlist(request):
-        await authorize(request)
+        user_id = await authorize(request)
         data = await request.json()
         name = ' '.join(str(data.get('name', '')).split())
         if not 1 <= len(name) <= 50:
             raise web.HTTPBadRequest(text='Назва: від 1 до 50 символів')
         await mini.query("""INSERT OR IGNORE INTO music_playlists (name,name_key,user_id)
             SELECT ?,?,? WHERE (SELECT COUNT(*) FROM music_playlists WHERE user_id=?) < 5""",
-            (name, f'{mini.owner_id}\x00{name.casefold()}', mini.owner_id, mini.owner_id))
-        rows = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? AND name_key=?', (mini.owner_id, f'{mini.owner_id}\x00{name.casefold()}'))
+            (name, f'{user_id}\x00{name.casefold()}', user_id, user_id))
+        rows = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? AND name_key=?', (user_id, f'{user_id}\x00{name.casefold()}'))
         if not rows:
             raise web.HTTPConflict(text='Досягнуто ліміту плейлистів')
         return web.json_response({'id':rows[0]['id'],'name':rows[0]['name'],'tracks':[]})
 
     async def add_playlist_track(request):
-        await authorize(request)
+        user_id = await authorize(request)
         data = await request.json()
-        rows = await lookup_track(str(data.get('track','')), True)
+        rows = await lookup_track(str(data.get('track','')), user_id, True)
         if not rows:
             raise web.HTTPNotFound()
         row = dict(rows[0])
         query = clean_track_query(row['query'])
         await mini.query("""INSERT OR IGNORE INTO music_playlist_tracks (playlist_id,query,query_key,file_id)
             SELECT id,?,?,? FROM music_playlists WHERE id=? AND user_id=?""",
-            (query,' '.join(query.casefold().split()),row.get('file_id'),int(data['playlist']),mini.owner_id))
+            (query,' '.join(query.casefold().split()),row.get('file_id'),int(data['playlist']),user_id))
         return web.json_response({'ok':True})
 
     metadata_slots = asyncio.Semaphore(3)
@@ -323,12 +323,12 @@ def install_music_routes(app, mini):
             return {'title':query,'performer':''}
 
     async def library(request):
-        await authorize(request)
+        user_id = await authorize(request)
         tables = await mini.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('music_playlists','music_playlist_tracks')")
         if len(tables) != 2:
-            return web.json_response({'playlists': []})
-        playlists = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? ORDER BY id', (mini.owner_id,))
-        tracks = await mini.query('SELECT t.id,t.playlist_id,t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=? ORDER BY t.id', (mini.owner_id,))
+            return web.json_response({'playlists': [],'user_id':user_id})
+        playlists = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? ORDER BY id', (user_id,))
+        tracks = await mini.query('SELECT t.id,t.playlist_id,t.query FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE p.user_id=? ORDER BY t.id', (user_id,))
         tracks = [dict(t) for t in tracks]
         resolved = await asyncio.gather(*(resolved_metadata(clean_track_query(t['query'])) for t in tracks))
         for t, meta in zip(tracks,resolved):
@@ -337,13 +337,13 @@ def install_music_routes(app, mini):
             t['cover'] = key[1]
             t['title'] = meta.get('title') or t['query']
             t['artist'] = meta.get('performer') or ''
-        return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
+        return web.json_response({'user_id':user_id,'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
 
     search_slots = asyncio.Semaphore(6)
     search_tracks = {}
 
     async def launch_track(request):
-        await authorize(request)
+        user_id = await authorize(request)
         token=request.match_info['token']
         if not re.fullmatch('[a-f0-9]{32}',token):
             raise web.HTTPNotFound()
@@ -354,33 +354,33 @@ def install_music_routes(app, mini):
         key=cache_key(query)
         meta=await resolved_metadata(query)
         item={'id':'s-'+key[1],'query':query,'title':meta.get('title') or query,'artist':meta.get('performer') or '', 'cover':key[1],'file_id':meta.get('file_id')}
-        search_tracks[item['id']]=item
+        search_tracks[(user_id,item['id'])]=item
         return web.json_response(item)
 
     async def restore_track(request):
-        await authorize(request)
+        user_id = await authorize(request)
         data=await request.json()
         query=clean_track_query(str(data.get('query') or ''))
         ident=str(data.get('id') or '')
         if not 2<=len(query)<=160 or ident!='s-'+cache_key(query)[1]:
             raise web.HTTPBadRequest()
-        if ident not in search_tracks:
-            search_tracks[ident]={'id':ident,'query':query,'title':str(data.get('title') or query)[:200],'artist':str(data.get('artist') or '')[:200],'cover':ident[2:],'file_id':None}
+        if (user_id,ident) not in search_tracks:
+            search_tracks[(user_id,ident)]={'id':ident,'query':query,'title':str(data.get('title') or query)[:200],'artist':str(data.get('artist') or '')[:200],'cover':ident[2:],'file_id':None}
             while len(search_tracks)>1000:
                 search_tracks.pop(next(iter(search_tracks)))
-        return web.json_response(search_tracks[ident])
+        return web.json_response(search_tracks[(user_id,ident)])
 
-    async def lookup_track(raw, with_file=False):
+    async def lookup_track(raw, user_id, with_file=False):
         if raw.startswith('s-'):
-            item=search_tracks.get(raw)
+            item=search_tracks.get((user_id,raw))
             return [item] if item else []
         if not re.fullmatch(r'[0-9]{1,18}',raw):
             raise web.HTTPNotFound()
         fields='t.query,t.file_id' if with_file else 't.query'
-        return await mini.query('SELECT '+fields+' FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?',(int(raw),mini.owner_id))
+        return await mini.query('SELECT '+fields+' FROM music_playlist_tracks t JOIN music_playlists p ON p.id=t.playlist_id WHERE t.id=? AND p.user_id=?',(int(raw),user_id))
 
     async def search(request):
-        await authorize(request)
+        user_id = await authorize(request)
         query=clean_track_query(request.query.get('q',''))
         if not 2<=len(query)<=160:
             raise web.HTTPBadRequest()
@@ -410,16 +410,16 @@ def install_music_routes(app, mini):
             if thumbnails:
                 thumb=min(thumbnails,key=lambda t:abs((t.get('width') or 150)-150))
                 item['thumbnail']=thumb['url']
-            search_tracks[ident]=item
+            search_tracks[(user_id,ident)]=item
             results.append(item)
         while len(search_tracks)>1000:
             search_tracks.pop(next(iter(search_tracks)))
         return web.json_response({'tracks':results},headers={'Cache-Control':'no-store'})
 
     async def audio(request):
-        await authorize(request)
+        user_id = await authorize(request)
         raw = request.match_info['id']
-        rows = await lookup_track(raw, True)
+        rows = await lookup_track(raw, user_id, True)
         if not rows:
             raise web.HTTPNotFound()
         row = rows[0]
@@ -442,9 +442,9 @@ def install_music_routes(app, mini):
         raise web.HTTPNotFound(text='Audio not cached; recovery required')
 
     async def recover(request):
-        await authorize(request)
+        user_id = await authorize(request)
         raw = request.match_info['id']
-        rows = await lookup_track(raw)
+        rows = await lookup_track(raw, user_id)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
@@ -485,9 +485,9 @@ def install_music_routes(app, mini):
     video_cache = {}
 
     async def video(request):
-        await authorize(request)
+        user_id = await authorize(request)
         raw = request.match_info['id']
-        rows = await lookup_track(raw)
+        rows = await lookup_track(raw, user_id)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
@@ -569,9 +569,9 @@ def install_music_routes(app, mini):
     lyric_slots = asyncio.Semaphore(2)
 
     async def lyrics(request):
-        await authorize(request)
+        user_id = await authorize(request)
         raw = request.match_info['id']
-        rows = await lookup_track(raw)
+        rows = await lookup_track(raw, user_id)
         if not rows:
             raise web.HTTPNotFound()
         query = clean_track_query(rows[0]['query'])
