@@ -522,9 +522,6 @@ def install_music_routes(app, mini):
                 banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
                 def normalize(value):
                     value=(value or '').casefold().replace('ё','е')
-                    value=re.sub(r'\bминор\b','minor',value)
-                    value=re.sub(r'мияги|мияґи', 'miyagi', value)
-                    value=re.sub(r'эндшпиль|ендшпиль|endshpil|endspiel', 'endshpil', value)
                     return ' '.join(re.findall(r'\w+',value))
                 performer=meta.get('performer') or ''
                 title=meta.get('title') or ''
@@ -545,7 +542,7 @@ def install_music_routes(app, mini):
                     channel=normalize(x.get('channel') or '')
                     if not channel:
                         return False
-                    return channel in {artist_key,artist_key+' official',artist_key+' music'} or (artist_key=='miyagi' and channel in {'hajime','hajime records','miyagi endshpil','miyagi andy panda'})
+                    return channel in {artist_key,artist_key+' official',artist_key+' music'}
                 def allowed(x):
                     if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
                         return False
