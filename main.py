@@ -5439,6 +5439,17 @@ miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
 
+@dp.message(Command('social'))
+async def social_webapp_command(m: Message):
+    from aiogram.types import WebAppInfo
+    if not m.from_user or m.from_user.id != OWNER or m.chat.type != 'private':
+        return
+    if not miniapp.url or not miniapp.username:
+        return await m.answer('Nebulla Social ще не налаштовано.')
+    url = os.getenv('NEBULA_SOCIAL_URL') or miniapp.url + '/social'
+    button = InlineKeyboardButton(text='🌌 Відкрити Nebulla Social', web_app=WebAppInfo(url=url))
+    await m.answer('🌌 Nebulla Social · закрита бета', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
 @dp.message(Command('webapp'))
 async def music_webapp_command(m: Message):
     from nebulla_music import music_button

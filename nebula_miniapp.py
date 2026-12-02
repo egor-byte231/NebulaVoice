@@ -77,6 +77,8 @@ class MiniApp:
         install_music_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
+        app.router.add_get('/social', self.social_page)
+        app.router.add_post('/social/api', self.social_api)
         app.router.add_get('/detector', self.detector_page)
         app.router.add_post('/detector/check', self.detector_check)
         self.runner = web.AppRunner(app, access_log=None)
@@ -346,6 +348,19 @@ class MiniApp:
         finally:
             self.detector_requests.pop(key,None)
 
+    async def social_page(self, _request):
+        return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
+                                headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+    async def social_api(self, request):
+        from nebulla_social import social_api
+        try:
+            payload = await request.json()
+            user, _ = self.authenticate(payload['initData'])
+        except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
+            raise web.HTTPUnauthorized() from None
+        return await social_api(self, user['id'], payload.get('social'))
+
     async def page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebula_miniapp.html'),
                                 headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
@@ -477,9 +492,6 @@ class MiniApp:
         except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
             raise web.HTTPUnauthorized() from None
         uid = user['id']
-        if 'social' in payload:
-            from nebulla_social import social_api
-            return await social_api(self, uid, payload['social'])
         if payload.get('postGroupLimit') is True:
             return await self.post_group_limit(user, fields, payload.get('launchParam'))
         if self.audience_open is not None and not user.get('is_bot'):

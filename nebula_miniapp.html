@@ -218,7 +218,6 @@ function viewProfile(root) {
   referral.append(action('Поділитися запрошенням', () => openTelegram(
     'https://t.me/share/url?url=' + encodeURIComponent(data.referralUrl) + '&text=' + encodeURIComponent('Спробуй Nebulla')
   )));
-  if (data.isOwner) root.append(action('🌌 Nebulla Social · beta', () => openSocial(root), true));
   if (data.isOwner) root.append(action('Адмінпанель · бонуси', () => changeSection(4), true));
   root.append(referral, action('Відкрити чат із ботом', () => openTelegram(data.privateUrl)));
 }
@@ -344,24 +343,5 @@ async function boot() {
 boot();
 </script>
 
-<script>
-async function openSocial(root) {
- const panel=document.createElement('section'); panel.style.cssText='padding:16px;border-radius:20px;background:#211b38;color:#eee;margin:12px 0';
- root.replaceChildren(panel);
- const el=(tag,txt)=>{const n=document.createElement(tag);n.textContent=txt;panel.append(n);return n};
- async function call(op,id){const r=await fetch(new URL('api',document.baseURI),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:window.Telegram.WebApp.initData,social:{op,id}})});if(!r.ok)throw Error('Запит відхилено: '+r.status);return r.json()}
- let busy=false;
- async function render(op='view',id=null){if(busy)return;busy=true;try{const d=await call(op,id);panel.replaceChildren();el('h2','🌌 Nebulla Social');el('p','🪐 '+d.balance+' N-Coins · Рівень '+d.level);el('p','Досягнення '+d.achievements.filter(a=>a.claimed).length+' / '+d.achievements.length);el('p','Щоденне завдання: '+d.today+' / 5 дій');
- const btn=(label,fn)=>{const b=el('button',label);b.style.cssText='display:block;width:100%;margin:8px 0;padding:12px;border:0;border-radius:12px;background:#7952c7;color:white';b.onclick=fn;return b};
- btn('Забрати щоденну нагороду',()=>render('daily'));
- for(const a of d.achievements){el('h3',a.name+' · '+a.reward+' 🪐');el('p',a.progress+' / '+a.target+' · '+a.tier);const bar=el('progress','');bar.max=a.target;bar.value=a.progress;bar.style.width='100%';if(a.claimed)el('p','✓ Здобуто');else if(a.progress>=a.target)btn('Забрати',()=>render('claim',a.id));}
- el('h2','Магазин');for(const i of d.shop){el('p',i.name+' · '+i.price+' 🪐');btn('Придбати',()=>render('buy',i.id));}
- el('h2','Інвентар');for(const i of d.inventory)el('p',i.name+' × '+i.count);
- el('h2','Рейтинг тестування');el('p','1. Власник · '+d.total+' дій');el('p','Сезон: '+d.season);
- btn('Назад',()=>location.reload());if(d.notice)el('p',d.notice);
- }catch(e){el('p',e.message)}finally{busy=false}}
- await render();
-}
-</script>
 </body>
 </html>
