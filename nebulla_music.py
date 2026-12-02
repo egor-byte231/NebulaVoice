@@ -534,11 +534,15 @@ def install_music_routes(app, mini):
                 def contains_phrase(haystack,needle):
                     return bool(needle and (' '+needle+' ') in (' '+haystack+' '))
                 mashup=bool(re.search(r'\bmashup\b|\bremix\b|\s[x×]\s',title,re.I))
+                non_clip=re.compile(r'\b(?:audio|lyrics?|lyric\s*video|visuali[sz]er|static\s+image|topic|instrumental|slideshow|art\s*track)\b|аудио|аудіо|текст песни|текст пісні',re.I)
+                official_clip=re.compile(r'\b(?:official\s+(?:music\s+)?video|music\s+video|official\s+clip)\b|официальный\s+клип|офіційний\s+кліп',re.I)
                 def allowed(x):
                     if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
                         return False
                     name=x.get('title') or ''
                     artists=' '.join(a.get('name') or '' for a in x.get('artists') or [])
+                    if non_clip.search(name) or re.search(r'\s-\sTopic\b',artists,re.I) or x.get('videoType')=='MUSIC_VIDEO_TYPE_ATV':
+                        return False
                     if banned.search(re.sub(r'\bremix\b','',name+' '+artists,flags=re.I) if mashup else name+' '+artists):
                         return False
                     return contains_phrase(normalize(name),title_key) and ((contains_phrase(normalize(artists),artist_key) or contains_phrase(normalize(name),artist_key)) or (mashup and normalize(name)==title_key))
@@ -555,7 +559,7 @@ def install_music_routes(app, mini):
                     valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
                     log.info('[MUSIC] video accepted=%d',len(valid))
                     if not valid:
-                        valid=[x for x in candidates if allowed(x)]
+                        valid=[x for x in candidates if allowed(x) and official_clip.search(x.get('title') or '')]
                         log.info('[MUSIC] video matching fallback=%d',len(valid))
                     log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
@@ -570,7 +574,7 @@ def install_music_routes(app, mini):
                         if proc.returncode==0:
                             entries=json.loads(output).get('entries') or []
                             candidates=[{'videoId':e.get('id'),'title':e.get('title'),'artists':[{'name':e.get('uploader') or e.get('channel') or ''}]} for e in entries if e]
-                            valid=[x for x in candidates if allowed(x) and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title') or '',re.I)]
+                            valid=[x for x in candidates if allowed(x) and official_clip.search(x.get('title') or '')]
                             song=max(valid,key=lambda x:music_match_score(x,canonical),default=None)
                     finally:
                         if proc.returncode is None:
