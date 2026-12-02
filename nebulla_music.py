@@ -25,6 +25,18 @@ def music_button(message, username):
         return InlineKeyboardButton(text='🎧 Nebulla Music', web_app=WebAppInfo(url=base))
     return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}/{short}')
 
+def track_music_keyboard(username, query, db):
+    import secrets
+    from aiogram.types import InlineKeyboardMarkup
+    if not username or not os.getenv('NEBULA_MUSIC_URL','').startswith('https://'):
+        return None
+    token = secrets.token_hex(16)
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS music_launch (token TEXT PRIMARY KEY, query TEXT NOT NULL)')
+        db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
+    short = os.getenv('NEBULA_MUSIC_SHORT_NAME','music')
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=f'https://t.me/{username}/{short}?startapp={action}_{token}')] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
+
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(4)
 
@@ -222,6 +234,21 @@ def install_music_routes(app, mini):
 
     search_slots = asyncio.Semaphore(6)
     search_tracks = {}
+
+    async def launch_track(request):
+        authorize(request)
+        token=request.match_info['token']
+        if not re.fullmatch('[a-f0-9]{32}',token):
+            raise web.HTTPNotFound()
+        rows=await mini.query('SELECT query FROM music_launch WHERE token=?',(token,))
+        if not rows:
+            raise web.HTTPNotFound()
+        query=rows[0]['query']
+        key=cache_key(query)
+        meta=read_music_metadata(None,key) or {}
+        item={'id':'s-'+key[1],'query':query,'title':meta.get('title') or query,'artist':meta.get('performer') or '', 'cover':key[1],'file_id':meta.get('file_id')}
+        search_tracks[item['id']]=item
+        return web.json_response(item)
 
     async def lookup_track(raw, with_file=False):
         if raw.startswith('s-'):
@@ -449,6 +476,7 @@ def install_music_routes(app, mini):
     app.router.add_post('/music/browser-login',browser_login)
     app.router.add_post('/music/browser-exchange',browser_exchange)
     app.router.add_get('/music',page)
+    app.router.add_get('/music/launch/{token}',launch_track)
     app.router.add_get('/music/library',library)
     app.router.add_post('/music/playlists',create_playlist)
     app.router.add_post('/music/playlists/add',add_playlist_track)
