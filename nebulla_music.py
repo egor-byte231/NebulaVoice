@@ -300,6 +300,7 @@ def install_music_routes(app, mini):
                 banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
                 def normalize(value):
                     value=(value or '').casefold().replace('ё','е')
+                    value=re.sub(r'\bминор\b','minor',value)
                     value=re.sub(r'мияги|мияґи', 'miyagi', value)
                     value=re.sub(r'эндшпиль|ендшпиль|endshpil|endspiel', 'endshpil', value)
                     return ' '.join(re.findall(r'\w+',value))
@@ -324,14 +325,13 @@ def install_music_routes(app, mini):
                     if not artist_key or not title_key:
                         return None
                     yt=YTMusic()
-                    candidates=yt.search(canonical+' official music video',filter='videos',limit=20)
-                    candidates+=yt.search(canonical,filter='videos',limit=20)
-                    valid=[x for x in candidates if allowed(x)]
-                    return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0)+(20 if x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' else 0),default=None)
-                song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
-                if not song:
-                    fallback=await asyncio.wait_for(find_youtube_song(canonical),timeout=25)
-                    song=fallback if allowed(fallback) else None
+                    candidates=[]
+                    variants=list(dict.fromkeys([query,canonical,canonical+' official music video']))
+                    for variant in variants:
+                        candidates.extend(yt.search(variant,filter='videos',limit=20))
+                    valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
+                    return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
+                song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
                 vid = (song or {}).get('videoId','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
                     raise web.HTTPNotFound()
