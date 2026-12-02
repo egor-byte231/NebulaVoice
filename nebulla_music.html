@@ -99,7 +99,7 @@ async function cachedAudio(t){try{const db=await openAudioDB();return await new 
 async function storeAudio(t,blob){if(!blob.size||blob.size>audioCacheLimit)return;try{const db=await openAudioDB();await new Promise((resolve,reject)=>{const tx=db.transaction('audio','readwrite'),store=tx.objectStore('audio'),r=store.getAll();r.onsuccess=()=>{const key=audioKey(t),rows=r.result.filter(v=>v.key!==key).sort((a,b)=>a.used-b.used);let total=blob.size+rows.reduce((n,v)=>n+v.blob.size,0);for(const v of rows){if(total<=audioCacheLimit)break;store.delete(v.key);total-=v.blob.size;}store.put({key,blob,used:Date.now()});};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}catch{}}
 let trackLoading=false,loadingOverlayTimer;
 const loadingOverlay=document.createElement('div');loadingOverlay.id='audioLoadingOverlay';loadingOverlay.hidden=true;loadingOverlay.setAttribute('role','status');loadingOverlay.innerHTML='<div><strong>ЗАВАНТАЖУЮ АУДІО…</strong><small>Це може зайняти кілька секунд</small></div>';document.body.append(loadingOverlay);
-function showAudioLoading(first=false){clearTimeout(loadingOverlayTimer);loadingOverlay.querySelector('small').textContent=first?'Перше завантаження може зайняти кілька секунд':'Зачекай кілька секунд';if(first){loadingOverlay.hidden=false;}else{loadingOverlayTimer=setTimeout(()=>{if(trackLoading)loadingOverlay.hidden=false;},350);}}
+function showAudioLoading(first=false){clearTimeout(loadingOverlayTimer);loadingOverlay.querySelector('small').textContent='Це лише перше завантаження. Далі — з кешу, якщо пісня збережена.';if(first){loadingOverlay.hidden=false;}else{loadingOverlayTimer=setTimeout(()=>{if(trackLoading)loadingOverlay.hidden=false;},350);}}
 function hideAudioLoading(){clearTimeout(loadingOverlayTimer);loadingOverlay.hidden=true;}
 
 let preloadQueue=[],preloadSeen=new Set(),audioJob=null,foregroundJob=null;
@@ -115,13 +115,13 @@ async function downloadAudio(t,signal,foreground=false){
 }
 function enqueuePlaylistAudio(){
  for(const t of playlists.flatMap(p=>p.tracks)){const k=audioKey(t);if(!preloadSeen.has(k)){preloadSeen.add(k);preloadQueue.push(t);}}
- void runPreload();
+ setTimeout(runPreload,1500);
 }
 async function runPreload(){
  if(audioJob||foregroundJob||trackLoading||!preloadQueue.length)return;
  const t=preloadQueue.shift(),job={key:audioKey(t),controller:new AbortController(),track:t};audioJob=job;
- job.promise=downloadAudio(t,job.controller.signal);
- try{await job.promise;}catch(e){if(e.name==='AbortError')preloadQueue.unshift(t);else debugMusic('preload.failed',{error:e.name});}
+ const timer=setTimeout(()=>job.controller.abort(),120000);job.promise=downloadAudio(t,job.controller.signal).finally(()=>clearTimeout(timer));
+ try{await job.promise;}catch(e){if(e.name==='AbortError'&&foregroundJob)preloadQueue.unshift(t);else debugMusic('preload.failed',{error:e.name});}
  finally{if(audioJob===job)audioJob=null;setTimeout(runPreload,250);}
 }
 async function priorityAudio(t){
@@ -131,7 +131,7 @@ async function priorityAudio(t){
  if(audioJob?.key===key&&!audioJob.controller.signal.aborted)return audioJob.promise;
  if(audioJob)audioJob.controller.abort();
  const job={key,controller:new AbortController()};foregroundJob=job;
- job.promise=downloadAudio(t,job.controller.signal,true);
+ const timer=setTimeout(()=>job.controller.abort(),90000);job.promise=downloadAudio(t,job.controller.signal,true).catch(e=>{if(e.name==='AbortError')throw Error('Завантаження перервано або перевищено час очікування. Спробуй ще раз.');throw e;}).finally(()=>clearTimeout(timer));
  try{return await job.promise;}finally{if(foregroundJob===job)foregroundJob=null;}
 }
 
