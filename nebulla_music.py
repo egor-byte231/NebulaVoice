@@ -510,7 +510,8 @@ def install_music_routes(app, mini):
                     return web.json_response({'directUrl':direct})
         except (ValueError,AttributeError):
             logging.warning('Invalid NEBULA_MUSIC_VIDEO_MAP configuration')
-        if query in video_cache:
+        excluded=set(re.findall(r'[A-Za-z0-9_-]{11}',request.query.get('exclude','')[:200]))
+        if query in video_cache and not excluded:
             return web.json_response({'videoId':video_cache[query]})
         if video_slots.locked():
             raise web.HTTPTooManyRequests()
@@ -543,6 +544,8 @@ def install_music_routes(app, mini):
                 def allowed(x):
                     if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
                         return False
+                    if x.get('videoId') in excluded:
+                        return False
                     name=x.get('title') or ''
                     artists=' '.join(a.get('name') or '' for a in x.get('artists') or [])
                     if non_clip.search(name) or re.search(r'\s-\sTopic\b',artists,re.I) or x.get('videoType')=='MUSIC_VIDEO_TYPE_ATV':
@@ -568,7 +571,7 @@ def install_music_routes(app, mini):
                     log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
                 try:
-                    song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
+                    song=None if excluded else await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
                 except Exception as error:
                     log.warning('[MUSIC] YouTube Music video search failed: %s; trying YouTube',type(error).__name__)
                     song=None
@@ -600,6 +603,7 @@ def install_music_routes(app, mini):
             if len(video_cache)>=256:
                 video_cache.clear()
             video_cache[query]=vid
+            log.info('[MUSIC] selected video=%s title=%s excluded=%s',vid,(song or {}).get('title'),len(excluded))
             return web.json_response({'videoId':vid})
 
     lyric_slots = asyncio.Semaphore(2)
