@@ -177,17 +177,21 @@ def install_music_routes(app, mini):
         role=request.query.get('role','')
         if not re.fullmatch(r'[a-f0-9]{64}',pair) or role not in ('browser','mini'):
             raise web.HTTPBadRequest()
-        ws=web.WebSocketResponse(heartbeat=15,max_msg_size=65536)
+        ws=web.WebSocketResponse(heartbeat=45,max_msg_size=65536)
         await ws.prepare(request)
         room=sync_rooms.setdefault(pair,{})
         old=room.get(role)
         room[role]=ws
+        log.info('[MUSIC SYNC] connected role=%s replacement=%s',role,old is not None)
         if old is not None:
-            await old.close()
+            await old.close(code=1000,message=b'replaced')
         async def presence():
             for peer in list(room.values()):
                 if not peer.closed:
-                    await peer.send_json({'type':'presence','browser':'browser' in room,'mini':'mini' in room})
+                    try:
+                        await peer.send_json({'type':'presence','browser':'browser' in room and not room['browser'].closed,'mini':'mini' in room and not room['mini'].closed})
+                    except (ConnectionError, RuntimeError):
+                        log.warning('[MUSIC SYNC] presence delivery failed')
         try:
             await presence()
             async for msg in ws:
@@ -200,10 +204,18 @@ def install_music_routes(app, mini):
                             continue
                         peer=room.get('browser' if role=='mini' else 'mini')
                         if peer and not peer.closed:
-                            await peer.send_json(data)
+                            try:
+                                await peer.send_json(data)
+                                if data.get('type')=='command' or data.get('ack'):
+                                    log.info('[MUSIC SYNC] forwarded role=%s action=%s',role,str(data.get('action',''))[:32])
+                            except (ConnectionError, RuntimeError):
+                                log.warning('[MUSIC SYNC] peer delivery failed role=%s',role)
+                        elif data.get('cid'):
+                            await ws.send_json({'type':'state','ack':data['cid'],'action':data.get('action'),'ok':False})
                     except (ValueError,TypeError):
                         continue
         finally:
+            log.info('[MUSIC SYNC] disconnected role=%s code=%s exception=%s',role,ws.close_code,type(ws.exception()).__name__ if ws.exception() else 'none')
             if room.get(role) is ws:
                 room.pop(role,None)
             if not room:
