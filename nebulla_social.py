@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from aiohttp import web
 
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
-SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200)}
+SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 async def social_api(app, uid, payload):
     if not app.owner_id or uid != app.owner_id:
         raise web.HTTPForbidden()
