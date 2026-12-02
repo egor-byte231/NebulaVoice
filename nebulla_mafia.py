@@ -1,5 +1,6 @@
 """Closed owner-only Mafia sandbox. No real payments or group moderation."""
 import random
+from nebulla_mafia_engine import Game
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -19,15 +20,39 @@ def install(dp,owner):
     router.callback_query.filter(F.from_user.id==owner,F.message.chat.type=='private')
     state={'mode':0,'ratio':3,'limit':12}
     def menu():
-        return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')]])
+        return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Тест партії','play')]])
+    async def show_game(message,game,result):
+        msg=f'{result}\n\nТвоя роль: {game.roles[1]}\nРаунд: {game.round}\nЖиві: '+', '.join(map(str,sorted(game.alive)))
+        if game.winner or 1 not in game.alive:
+            await message.answer(msg+'\n'+('Перемога: '+game.winner if game.winner else 'Ти вибув. Тест завершено.'),reply_markup=menu())
+            return
+        msg+='\n'+('🌙 Ніч: обери ціль (для пасивної ролі — перехід до дня)' if game.phase=='night' else '🗳 День: голосуй')
+        targets=[i for i in sorted(game.alive) if i!=1 and not (game.phase=='night' and game.dark(1) and game.dark(i))]
+        rows=[[(str(i),f'turn:{game.round}:{game.phase}:{i}')] for i in targets]
+        await message.answer(msg,reply_markup=keyboard(rows+[[('⬅️ Меню','roles')]]))
     @router.message(Command('mafia'))
     async def open_mafia(m):
-        await m.answer('🎩 Nebulla Mafia · закритий стенд власника\nКаталог і тест розподілу ролей. Партії та платежі ще недоступні.',reply_markup=menu())
+        await m.answer('🎩 Nebulla Mafia · закритий стенд власника\nКаталог і тест розподілу ролей. Доступна базова симуляція партії. Реальні партії та платежі ще недоступні.',reply_markup=menu())
     @router.callback_query(F.data.startswith('mafb:'))
     async def action(c):
         key=c.data.split(':',1)[1]
         await c.answer()
-        if key=='roles':
+        if key=='play':
+            state['game']=Game()
+            await show_game(c.message,state['game'],'Початок тестової партії')
+            return
+        elif key.startswith('turn:'):
+            game=state.get('game')
+            if not game: return
+            try:
+                _,round_no,phase,target=key.split(':')
+                if int(round_no)!=game.round or phase!=game.phase: return
+                result=game.advance(int(target))
+            except ValueError:
+                return
+            await show_game(c.message,game,result)
+            return
+        elif key=='roles':
             msg='\n\n'.join(k+':\n'+', '.join(v) for k,v in ROLES.items())
         elif key=='buffs':
             msg='🎒 Каталог (ціни за гайдом, купівля ще недоступна)\n'+'\n'.join(f'{k}: {v} мафкоїнів' for k,v in BUFFS.items())+'\nАктивна роль: 1 корона'
