@@ -492,26 +492,7 @@ def install_music_routes(app, mini):
                     log.info('[MUSIC] video candidates=%d',len(candidates))
                     valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
                     log.info('[MUSIC] video accepted=%d',len(valid))
-                    ranked=sorted(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),reverse=True)
-                    checked=set()
-                    for candidate in ranked[:8]:
-                        vid=candidate['videoId']
-                        if vid in checked:
-                            continue
-                        checked.add(vid)
-                        try:
-                            details=(yt.get_song(vid) or {}).get('videoDetails') or {}
-                            actual=details.get('title') or ''
-                            if not actual or re.search(r'official[\s_-]*audio|\baudio\b|lyric|visuali[sz]er|static image|аудио|текст песни',actual,re.I):
-                                log.info('[MUSIC] video rejected metadata id=%s',vid)
-                                continue
-                            if not contains_phrase(normalize(actual),title_key):
-                                continue
-                            log.info('[MUSIC] video verified id=%s',vid)
-                            return candidate
-                        except Exception as exc:
-                            log.warning('[MUSIC] video metadata failed type=%s',type(exc).__name__)
-                    return None
+                    return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
                 song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=30)
                 vid = (song or {}).get('videoId','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
