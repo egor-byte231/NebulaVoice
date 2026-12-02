@@ -26,7 +26,7 @@ def music_button(message, username):
     return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}/{short}')
 
 def install_music_routes(app, mini):
-    recovery_slots = asyncio.Semaphore(1)
+    recovery_slots = asyncio.Semaphore(4)
 
     import secrets
     import time
@@ -193,7 +193,7 @@ def install_music_routes(app, mini):
             t['artist'] = meta.get('performer') or ''
         return web.json_response({'playlists':[{'id':p['id'],'name':p['name'],'tracks':[dict(t) for t in tracks if t['playlist_id']==p['id']]} for p in playlists]}, headers={'Cache-Control':'no-store'})
 
-    search_slots = asyncio.Semaphore(2)
+    search_slots = asyncio.Semaphore(6)
     search_tracks = {}
 
     async def lookup_track(raw, with_file=False):
@@ -284,10 +284,10 @@ def install_music_routes(app, mini):
         class Status:
             async def edit_text(self, *args, **kwargs):
                 return None
-        async with recovery_slots:
-            async with QUERY_LOCKS.setdefault(key, asyncio.Lock()):
-                if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
-                    return web.json_response({'ok':True})
+        async with QUERY_LOCKS.setdefault(key, asyncio.Lock()):
+            if any(music_cache_path(key, ext).is_file() for ext in ('.mp3','.m4a')):
+                return web.json_response({'ok':True})
+            async with recovery_slots:
                 try:
                     variants = [query]
                     alternate = query.casefold().replace('мияги','Miyagi').replace('ай гот лав','I Got Love').replace('ай гат лав','I Got Love')
