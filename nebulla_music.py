@@ -288,7 +288,13 @@ def install_music_routes(app, mini):
                             continue
                         if music_match_score(x,canonical)<55:
                             continue
-                        official=bool(re.search(r'official|официальн|офіційн',name,re.I))
+                        official=bool(re.search(r'official\s+(?:music\s+)?video|официальн\w*\s+клип|офіційн\w*\s+кліп',name,re.I))
+                        if not official or re.search(r'tbilisi\s*beats|unofficial|неофициальн|неофіційн',name+' '+creators,re.I):
+                            continue
+                        # Require a matching artist channel identity, not merely credited names.
+                        channels=[norm(a.get('name') or '') for a in x.get('artists') or [] if a.get('id')]
+                        if not any(set(c.split())==artist_tokens for c in channels):
+                            continue
                         valid.append((int(official),music_match_score(x,canonical),x))
                     return max(valid,key=lambda item:item[:2])[2] if valid else None
                 song = await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
