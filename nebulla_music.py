@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 from aiohttp import web
-from aiogram.types import InlineKeyboardButton, WebAppInfo
+from aiogram.types import InlineKeyboardButton
 from music_search import music_cache_path, read_music_metadata, write_music_metadata, send_youtube_mp3, QUERY_LOCKS, find_youtube_song, music_error_detail
 from music_playlists import clean_track_query
 
@@ -18,12 +18,9 @@ def music_button(message, username):
     if not message.from_user or message.from_user.id != int(os.getenv('OWNER_ID') or '0'):
         return None
     base = os.getenv('NEBULA_MUSIC_URL', '').rstrip('/')
-    short = os.getenv('NEBULA_MUSIC_SHORT_NAME', 'music')
-    if not base.startswith('https://') or not username:
+    if not base.startswith('https://'):
         return None
-    if message.chat.type == 'private':
-        return InlineKeyboardButton(text='🎧 Nebulla Music', web_app=WebAppInfo(url=base))
-    return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}/{short}')
+    return InlineKeyboardButton(text='🎧 Nebulla Music', url=base)
 
 def track_music_keyboard(username, query, db, private=False):
     import secrets
@@ -34,8 +31,8 @@ def track_music_keyboard(username, query, db, private=False):
     with db:
         db.execute('CREATE TABLE IF NOT EXISTS music_launch (token TEXT PRIMARY KEY, query TEXT NOT NULL)')
         db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
-    short = os.getenv('NEBULA_MUSIC_SHORT_NAME','music')
-    return InlineKeyboardMarkup(inline_keyboard=[[(InlineKeyboardButton(text=label,web_app=WebAppInfo(url=os.getenv('NEBULA_MUSIC_URL').rstrip('/')+'?launch='+action+'_'+token)) if private else InlineKeyboardButton(text=label,url=f'https://t.me/{username}/{short}?startapp={action}_{token}'))] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
+    base = os.getenv('NEBULA_MUSIC_URL').rstrip('/')
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=base+'?launch='+action+'_'+token)] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]])
 
 def install_music_routes(app, mini):
     recovery_slots = asyncio.Semaphore(4)
@@ -163,66 +160,6 @@ def install_music_routes(app, mini):
         if not consumed:
             raise web.HTTPUnauthorized()
         return await issue_session(mini.owner_id)
-
-    sync_rooms = {}
-
-    async def sync_socket(request):
-        if request.cookies.get('nebulla_session'):
-            await authorize(request)
-        else:
-            user,_=mini.authenticate(request.query.get('init',''))
-            if user['id']!=mini.owner_id:
-                raise web.HTTPForbidden()
-        pair=request.query.get('pair','')
-        role=request.query.get('role','')
-        if not re.fullmatch(r'[a-f0-9]{64}',pair) or role not in ('browser','mini'):
-            raise web.HTTPBadRequest()
-        ws=web.WebSocketResponse(heartbeat=45,max_msg_size=65536)
-        await ws.prepare(request)
-        room=sync_rooms.setdefault(pair,{})
-        old=room.get(role)
-        room[role]=ws
-        log.info('[MUSIC SYNC] connected role=%s replacement=%s',role,old is not None)
-        if old is not None:
-            await old.close(code=1000,message=b'replaced')
-        async def presence():
-            for peer in list(room.values()):
-                if not peer.closed:
-                    try:
-                        await peer.send_json({'type':'presence','browser':'browser' in room and not room['browser'].closed,'mini':'mini' in room and not room['mini'].closed})
-                    except (ConnectionError, RuntimeError):
-                        log.warning('[MUSIC SYNC] presence delivery failed')
-        try:
-            await presence()
-            async for msg in ws:
-                if msg.type==aiohttp.WSMsgType.TEXT:
-                    try:
-                        data=msg.json()
-                        if not isinstance(data,dict) or data.get('type') not in ('command','state'):
-                            continue
-                        if (role=='mini') != (data['type']=='command'):
-                            continue
-                        peer=room.get('browser' if role=='mini' else 'mini')
-                        if peer and not peer.closed:
-                            try:
-                                await peer.send_json(data)
-                                if data.get('type')=='command' or data.get('ack'):
-                                    log.info('[MUSIC SYNC] forwarded role=%s action=%s',role,str(data.get('action',''))[:32])
-                            except (ConnectionError, RuntimeError):
-                                log.warning('[MUSIC SYNC] peer delivery failed role=%s',role)
-                        elif data.get('cid'):
-                            await ws.send_json({'type':'state','ack':data['cid'],'action':data.get('action'),'ok':False})
-                    except (ValueError,TypeError):
-                        continue
-        finally:
-            log.info('[MUSIC SYNC] disconnected role=%s code=%s exception=%s',role,ws.close_code,type(ws.exception()).__name__ if ws.exception() else 'none')
-            if room.get(role) is ws:
-                room.pop(role,None)
-            if not room:
-                sync_rooms.pop(pair,None)
-            else:
-                await presence()
-        return ws
 
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('nebulla_music.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
@@ -627,7 +564,6 @@ def install_music_routes(app, mini):
     app.router.add_post('/music/browser-exchange',traced(browser_exchange))
     app.router.add_post('/music/browser-begin',traced(browser_begin))
     app.router.add_post('/music/browser-poll',traced(browser_poll))
-    app.router.add_get('/music/sync',traced(sync_socket))
     app.router.add_post('/music/debug',client_debug)
     app.router.add_get('/music',traced(page))
     app.router.add_get('/music/launch/{token}',traced(launch_track))
