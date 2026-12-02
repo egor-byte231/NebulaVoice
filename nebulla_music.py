@@ -518,25 +518,57 @@ def install_music_routes(app, mini):
         query = clean_track_query(rows[0]['query'])
         meta = read_music_metadata(None,cache_key(query)) or {}
         title, artist = meta.get('title'), meta.get('performer')
-        if not title or not artist:
-            return web.json_response({})
-        params = {'track_name':title,'artist_name':artist}
+        title = title or query
+        artist = artist or ''
         try:
             duration = float(request.query.get('duration','0'))
-            if 0 < duration < 7200:
-                params['duration'] = round(duration)
         except ValueError:
-            pass
+            duration = 0
+        def norm(value):
+            return re.sub(r'[^\w]+', '', str(value or '').casefold().replace('ё','е'))
+        def clean(value):
+            return re.sub(r'\s*[\[(](?:feat\.?|ft\.?|featuring)\s+[^\])]*[\])]', '', value, flags=re.I).strip()
+        def result(data):
+            return {'synced':data.get('syncedLyrics'),'plain':data.get('plainLyrics'),'instrumental':data.get('instrumental',False)}
         try:
             async with lyric_slots:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10),headers={'User-Agent':'NebullaMusic/1.0'}) as session:
-                    async with session.get('https://lrclib.net/api/get',params=params) as response:
-                        log.info('[MUSIC] lyrics provider status=%s',response.status)
-                        if response.status != 200:
-                            return web.json_response({})
-                        data = await response.json()
-            return web.json_response({'synced':data.get('syncedLyrics'),'plain':data.get('plainLyrics'),'instrumental':data.get('instrumental',False)})
-        except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6),headers={'User-Agent':'NebullaMusic/1.0'}) as session:
+                    variants = [{'track_name':title,'artist_name':artist}]
+                    if 0 < duration < 7200:
+                        variants.insert(0,dict(variants[0],duration=round(duration)))
+                    variants.append({'track_name':clean(title),'artist_name':artist})
+                    fallback = None
+                    for params in variants:
+                        if not artist:
+                            break
+                        async with session.get('https://lrclib.net/api/get',params=params) as response:
+                            log.info('[MUSIC] lyrics exact status=%s',response.status)
+                            if response.status == 200:
+                                data = await response.json()
+                                if data.get('syncedLyrics'):
+                                    return web.json_response(result(data))
+                                if data.get('plainLyrics') or data.get('instrumental'):
+                                    fallback = data
+                    for term in dict.fromkeys([artist+' '+clean(title),query]):
+                        async with session.get('https://lrclib.net/api/search',params={'q':term.strip()}) as response:
+                            log.info('[MUSIC] lyrics search status=%s',response.status)
+                            if response.status != 200:
+                                continue
+                            candidates = await response.json()
+                            for data in candidates:
+                                if norm(clean(data.get('trackName') or '')) != norm(clean(title)):
+                                    continue
+                                if not artist or norm(artist) not in norm(data.get('artistName')):
+                                    continue
+                                if duration > 0 and data.get('duration') and abs(float(data['duration'])-duration)>15:
+                                    continue
+                                if data.get('syncedLyrics'):
+                                    return web.json_response(result(data))
+                                if data.get('plainLyrics') and fallback is None:
+                                    fallback = data
+                    return web.json_response(result(fallback) if fallback else {})
+        except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,TypeError):
+            log.exception('[MUSIC] lyrics lookup failed')
             return web.json_response({})
 
     app.router.add_get('/music/lyrics/{id}',traced(lyrics))
