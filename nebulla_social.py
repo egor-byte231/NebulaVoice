@@ -18,7 +18,7 @@ async def social_api(app, uid, payload):
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
     op, key = payload.get('op'), payload.get('id')
-    if op not in ('view','claim','buy','daily','activate') or (op in ('claim','buy','activate') and not isinstance(key,str)):
+    if op not in ('view','claim','claim_all','buy','daily','activate') or (op in ('claim','buy','activate') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
     q=app.query
     await q("""CREATE TABLE IF NOT EXISTS social_ledger (
@@ -48,6 +48,15 @@ async def social_api(app, uid, payload):
         if not a or a['progress']<a['target']:
             raise web.HTTPBadRequest()
         await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'claim:'+key,a['reward']))
+    elif op=='claim_all':
+        eligible=[a for a in achievements if a['progress']>=a['target']]
+        if eligible:
+            placeholders=','.join(['(?,?,?)']*len(eligible))
+            params=tuple(v for a in eligible for v in (uid,'claim:'+a['id'],a['reward']))
+            awarded=await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES '+placeholders+' RETURNING delta',params)
+            notice=f'Отримано {sum(r["delta"] for r in awarded)} N-Coins.'
+        else:
+            notice='Немає доступних нагород.'
     elif op=='daily':
         if today<5:
             notice='Потрібно 5 дій за день.'
@@ -81,4 +90,13 @@ async def social_api(app, uid, payload):
     for a in achievements:
         a['claimed']='claim:'+a['id'] in refs
     inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
-    return web.json_response(dict(balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1])) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    periods={'all':0,'week':ts-7*86400,'month':ts-30*86400}
+    rankings={}
+    for period,since in periods.items():
+        users=await q("""SELECT author AS id,COUNT(*) AS n FROM mini_events
+            WHERE author>0 AND at>=? GROUP BY author ORDER BY n DESC,author ASC LIMIT 50""",(since,))
+        groups=await q("""SELECT chat AS id,COUNT(*) AS n FROM mini_events
+            WHERE chat<0 AND at>=? GROUP BY chat ORDER BY n DESC,chat ASC LIMIT 50""",(since,))
+        rankings[period]={'users':[dict(id=str(r['id']),name='Ти' if r['id']==uid else 'Учасник '+str(r['id']),total=r['n']) for r in users],
+                          'groups':[dict(id=str(r['id']),name='Група '+str(r['id']),total=r['n']) for r in groups]}
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1])) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
