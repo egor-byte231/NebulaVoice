@@ -7191,7 +7191,7 @@ async def process_music_job(m:Message,status=None):
         keyboard = add_to_playlist_keyboard()
         from nebulla_music import track_music_keyboard
         if m.from_user and m.from_user.id == OWNER:
-            keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db) or keyboard
+            keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db, private=m.chat.type=='private') or keyboard
         outcome, provider = await search_music(m, clean_track_query(m.text or ''), db, OWNER, keyboard,queue_status=status)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
