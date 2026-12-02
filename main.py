@@ -737,21 +737,29 @@ def broadcast_keyboard(stage,nonce):
     rows.append([InlineKeyboardButton(text='❌ Скасувати',callback_data='broadcast:cancel:'+nonce)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-def broadcast_body(body, hours=0, expires=None):
-    result='📢 <b>Оповіщення від Nebulla</b>\n\n'+html.escape(body)
+def broadcast_body(d, hours=0, expires=None):
+    from aiogram.types import MessageEntity
+    def units(value):
+        return len(value.encode('utf-16-le'))//2
+    prefix='📢 Оповіщення від Nebulla\n\n'
+    result=prefix+d['body']
+    entities=[MessageEntity(type='bold',offset=units('📢 '),length=units('Оповіщення від Nebulla'))]
+    entities.extend(e.model_copy(update={'offset':e.offset+units(prefix)}) for e in d.get('entities',[]))
     if hours and expires:
         from zoneinfo import ZoneInfo
         date=datetime.datetime.fromtimestamp(expires,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
-        result+=f'\n\n<blockquote>📌 Бот автоматично відкріпить це повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори групи можуть відкріпити його в будь-який момент.</blockquote>'
-    return result
+        footer=f'📌 Бот автоматично відкріпить це повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори групи можуть відкріпити його в будь-який момент.'
+        entities.append(MessageEntity(type='blockquote',offset=units(result+'\n\n'),length=units(footer)))
+        result+='\n\n'+footer
+    return result,entities
 
 async def broadcast_deliver(chat,d,hours=0,expires=None):
-    body=broadcast_body(d['body'],hours,expires)
+    body,entities=broadcast_body(d,hours,expires)
     if d.get('kind')=='photo':
-        return await bot.send_photo(chat,d['file_id'],caption=body,parse_mode='HTML')
+        return await bot.send_photo(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
     if d.get('kind')=='audio':
-        return await bot.send_audio(chat,d['file_id'],caption=body,parse_mode='HTML')
-    return await bot.send_message(chat,body,parse_mode='HTML')
+        return await bot.send_audio(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
+    return await bot.send_message(chat,body,entities=entities,parse_mode=None)
 
 async def broadcast_unpin_monitor():
     while True:
@@ -786,7 +794,7 @@ async def broadcast_capture(m:Message):
     if len(body.encode('utf-16-le'))//2>limit:
         return await m.answer(f'Максимум {limit} символів. Надішли коротший текст.')
     file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else None
-    broadcast_draft.update(body=body,kind=kind,file_id=file_id,stage='draft')
+    broadcast_draft.update(body=body,kind=kind,file_id=file_id,entities=list(m.caption_entities or [] if kind!='text' else m.entities or []),stage='draft')
     await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
 @dp.callback_query(F.data.startswith('broadcast:'),F.from_user.id==OWNER,F.message.chat.type=='private')
@@ -856,10 +864,11 @@ async def broadcast_action(c:CallbackQuery):
                                 with db: db.execute('DELETE FROM broadcast_pins WHERE chat=? AND message_id=?',(chat,sent.message_id))
                                 raise
                             pinned+=1
+                            body,entities=broadcast_body(d,hours,expires)
                             if d.get('kind') in ('photo','audio'):
-                                await bot.edit_message_caption(chat_id=chat,message_id=sent.message_id,caption=broadcast_body(d['body'],hours,expires),parse_mode='HTML')
+                                await bot.edit_message_caption(chat_id=chat,message_id=sent.message_id,caption=body,caption_entities=entities,parse_mode=None)
                             else:
-                                await bot.edit_message_text(broadcast_body(d['body'],hours,expires),chat_id=chat,message_id=sent.message_id,parse_mode='HTML')
+                                await bot.edit_message_text(body,chat_id=chat,message_id=sent.message_id,entities=entities,parse_mode=None)
                         else:
                             pin_failed+=1
                     except Exception:
