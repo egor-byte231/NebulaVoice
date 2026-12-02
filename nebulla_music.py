@@ -248,61 +248,19 @@ def install_music_routes(app, mini):
         async with video_slots:
             try:
                 meta=read_music_metadata(None,cache_key(query)) or {}
-                title=meta.get('title') or ''
-                artist=meta.get('performer') or ''
-                if not title or not artist:
-                    raise web.HTTPNotFound()
-                canonical=artist+' '+title
-                # Verified original release on Hajime (2017-06-02).
-                if re.match(r'^i got love(?:\s|$|\()',title.strip(),re.I) and re.search(r'miyagi|мияги',artist,re.I) and re.search(r'эндшпиль|endspiel|andy panda',artist,re.I):
-                    video_cache[query]='nidQCt_HEsY'
-                    return web.json_response({'videoId':'nidQCt_HEsY'})
-
-                try:
-                    duration=float(request.query.get('duration','0'))
-                except ValueError:
-                    duration=0
-                def norm(value):
-                    return ' '.join(re.findall(r'\w+',value.casefold().replace('ё','е')))
+                canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
+                banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|nightcore|karaoke|караоке|fan.made|unofficial',re.I)
+                def allowed(x):
+                    return bool(x and re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or '') and not banned.search((x.get('title') or '')+' '+' '.join(a.get('name') or '' for a in x.get('artists') or [])))
                 def search_video():
                     from ytmusicapi import YTMusic
-                    client=YTMusic()
-                    candidates=client.search(canonical+' official music video',filter='videos',limit=25)
-                    banned=re.compile(r'cover|remix|chipmunk|бурундук|элвин|alvin|parody|пароди|meme|мем|sped.up|slowed|nightcore|karaoke|караоке|reaction|реакци|fan.made|фанат|lyrics|текст песни|audio only',re.I)
-                    title_core=norm(re.split(r'\s*[\[(]\s*(?:feat\.?|ft\.?)',title,flags=re.I)[0])
-                    artist_tokens=set(norm(artist).split())
-                    valid=[]
-                    for x in candidates:
-                        name=x.get('title') or ''
-                        creators=' '.join(a.get('name') or '' for a in x.get('artists') or [])
-                        if banned.search(name+' '+creators) or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
-                            continue
-                        if not title_core or not re.search(r'(?<!\w)'+re.escape(title_core)+r'(?!\w)',norm(name)):
-                            continue
-                        if not artist_tokens or not artist_tokens.issubset(set(norm(creators).split())):
-                            continue
-                        seconds=x.get('duration_seconds')
-                        if not isinstance(seconds,(int,float)):
-                            try:
-                                seconds=0
-                                for part in (x.get('duration') or '').split(':'):
-                                    seconds=seconds*60+int(part)
-                            except ValueError:
-                                seconds=0
-                        if duration>0 and (not seconds or abs(seconds-duration)>max(12,duration*.06)):
-                            continue
-                        if music_match_score(x,canonical)<55:
-                            continue
-                        official=bool(re.search(r'official\s+(?:music\s+)?video|официальн\w*\s+клип|офіційн\w*\s+кліп',name,re.I))
-                        if re.search(r'tbilisi\s*beats|unofficial|неофициальн|неофіційн',name+' '+creators,re.I):
-                            continue
-                        # Require a matching artist channel identity, not merely credited names.
-                        channels=[norm(a.get('name') or '') for a in x.get('artists') or [] if a.get('id')]
-                        if not official and not any(set(c.split())==artist_tokens for c in channels):
-                            continue
-                        valid.append((int(official),music_match_score(x,canonical),x))
-                    return max(valid,key=lambda item:item[:2])[2] if valid else None
-                song = await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
+                    candidates=YTMusic().search(canonical+' official music video',filter='videos',limit=20)
+                    valid=[x for x in candidates if allowed(x) and music_match_score(x,canonical)>=55]
+                    return max(valid,key=lambda x:music_match_score(x,canonical)+(25 if re.search(r'official|клип|кліп',x.get('title',''),re.I) else 0),default=None)
+                song=await asyncio.wait_for(asyncio.to_thread(search_video),timeout=20)
+                if not song:
+                    fallback=await asyncio.wait_for(find_youtube_song(canonical),timeout=25)
+                    song=fallback if allowed(fallback) else None
                 vid = (song or {}).get('videoId','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid):
                     raise web.HTTPNotFound()
