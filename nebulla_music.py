@@ -536,6 +536,10 @@ def install_music_routes(app, mini):
                 mashup=bool(re.search(r'\bmashup\b|\bremix\b|\s[x×]\s',title,re.I))
                 non_clip=re.compile(r'\b(?:audio|lyrics?|lyric\s*video|visuali[sz]er|static\s+image|topic|instrumental|slideshow|art\s*track)\b|аудио|аудіо|текст песни|текст пісні',re.I)
                 official_clip=re.compile(r'\b(?:official\s+(?:music\s+)?video|music\s+video|official\s+clip)\b|официальный\s+клип|офіційний\s+кліп',re.I)
+                performance_clip=re.compile(r'\b(?:live|performance|studio\s+session|live\s+session)\b|живое исполнение|живий виступ',re.I)
+                def explicit_clip(x):
+                    name=x.get('title') or ''
+                    return bool(official_clip.search(name) or performance_clip.search(name))
                 def allowed(x):
                     if not x or not re.fullmatch(r'[A-Za-z0-9_-]{11}',x.get('videoId') or ''):
                         return False
@@ -552,14 +556,14 @@ def install_music_routes(app, mini):
                         return None
                     yt=YTMusic()
                     candidates=[]
-                    variants=list(dict.fromkeys([query,canonical,canonical+' official music video']))
+                    variants=list(dict.fromkeys([query,canonical,canonical+' official music video',canonical+' live']))
                     for variant in variants:
                         candidates.extend(yt.search(variant,filter='videos',limit=20))
                     log.info('[MUSIC] video candidates=%d',len(candidates))
                     valid=[x for x in candidates if allowed(x) and x.get('videoType')=='MUSIC_VIDEO_TYPE_OMV' and not re.search(r'official audio|lyric[s]? video|visualizer|static image',x.get('title',''),re.I)]
                     log.info('[MUSIC] video accepted=%d',len(valid))
                     if not valid:
-                        valid=[x for x in candidates if allowed(x) and official_clip.search(x.get('title') or '')]
+                        valid=[x for x in candidates if allowed(x) and explicit_clip(x)]
                         log.info('[MUSIC] video matching fallback=%d',len(valid))
                     log.info('[MUSIC] video ranking=%s',[(x.get('title'),allowed(x),x.get('videoType')) for x in candidates[:20]])
                     return max(valid,key=lambda x:music_match_score(x,canonical)+(60 if re.search(r'official\s+(?:music\s+)?video|официальный клип|офіційний кліп',x.get('title',''),re.I) else 0),default=None)
@@ -568,14 +572,14 @@ def install_music_routes(app, mini):
                     # Search ordinary YouTube without downloading video.
                     import json
                     local=Path(__file__).resolve().parent/'.venv/bin/yt-dlp'
-                    proc=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','8','--','ytsearch15:'+canonical+' music video',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                    proc=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--flat-playlist','--skip-download','--dump-single-json','--socket-timeout','8','--','ytsearch25:'+canonical+' video live',stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
                     try:
                         output,_=await asyncio.wait_for(proc.communicate(),20)
                         if proc.returncode==0:
                             entries=json.loads(output).get('entries') or []
                             candidates=[{'videoId':e.get('id'),'title':e.get('title'),'artists':[{'name':e.get('uploader') or e.get('channel') or ''}]} for e in entries if e]
-                            valid=[x for x in candidates if allowed(x) and official_clip.search(x.get('title') or '')]
-                            song=max(valid,key=lambda x:music_match_score(x,canonical),default=None)
+                            valid=[x for x in candidates if allowed(x) and explicit_clip(x)]
+                            song=max(valid,key=lambda x:music_match_score(x,canonical)+(60 if official_clip.search(x.get('title') or '') else 0),default=None)
                     finally:
                         if proc.returncode is None:
                             proc.kill()
