@@ -27,6 +27,8 @@ from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
 ORDER=['groq1','assemblyai','groq2','groq1t','groq2t','cf1','cf2','ovh']
 db=sqlite3.connect('state.db')
+from advertising import register as register_advertising
+advertising_monitor = register_advertising(dp, db, bot, OWNER)
 from azure_runtime import RuntimeSettings, SlotGate
 from nebula_miniapp import MiniApp
 azure_settings=RuntimeSettings(db)
@@ -7890,6 +7892,7 @@ async def main():
     tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
     tasks.append(asyncio.create_task(daily_report_monitor()))
     tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
+    tasks.append(asyncio.create_task(advertising_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
     if False:
