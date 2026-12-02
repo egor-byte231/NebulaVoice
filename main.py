@@ -468,12 +468,27 @@ async def help_navigation(c:CallbackQuery):
         except TelegramBadRequest as e:
             if 'message is not modified' not in str(e).lower(): raise
 
+async def music_private_open(m, launch=''):
+    import secrets, hashlib
+    base=os.getenv('NEBULA_MUSIC_URL','').rstrip('/')
+    if not base.startswith('https://') or m.chat.type!='private' or not m.from_user:
+        return
+    token='nm_'+secrets.token_urlsafe(32)
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS music_private_handoffs (digest TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires INTEGER NOT NULL)')
+        db.execute('DELETE FROM music_private_handoffs WHERE expires<=?',(int(time.time()),))
+        db.execute('INSERT INTO music_private_handoffs VALUES (?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),m.from_user.id,int(time.time())+300))
+    url=base+('?launch='+launch if launch else '')+'#login='+token
+    await m.answer('🎧 Відкрий Nebulla Music у своєму акаунті.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🎧 Відкрити в браузері',url=url)]]))
+
 @dp.message(Command('start'))
 async def start(m:Message):
     global question_pending
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'nm_(?:home|(?:add|edit|play)_[a-f0-9]{32})',parts[1]):
+        return await music_private_open(m,'' if parts[1]=='nm_home' else parts[1][3:])
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'ml_[a-f0-9]{32}',parts[1]):
         if not m.from_user:
             return
@@ -5427,6 +5442,8 @@ async def music_webapp_command(m: Message):
     from nebulla_music import music_button
     if not m.from_user:
         return
+    if m.chat.type=='private':
+        return await music_private_open(m)
     button = music_button(m, miniapp.username)
     if button is None:
         return await m.answer('Nebulla Music ще не налаштовано.')
