@@ -53,7 +53,7 @@ function draw(){const canvas=$('viz'),g=canvas.getContext('2d'),d=new Uint8Array
 function apply(){const rate=Number($('rate').value),bass=Number($('bass').value);audio.playbackRate=rate;audio.preservesPitch=mode!=='Nightcore'&&mode!=='Slowed';$('rateLabel').textContent=rate+'×';$('bassLabel').textContent=bass+' dB';if(ctx){eq.gain.value=bass;depth.gain.value=mode==='8D Audio'?.9:0;wet.gain.value=mode.includes('Reverb')?.35:0;dry.gain.value=mode.includes('Reverb')?.75:1;}}
 for(const name of ['Original','8D Audio','Nightcore','Slowed','Reverb','Slowed + Reverb','Bass Boost']){const b=document.createElement('button');b.textContent=name;b.classList.toggle('active',name===mode);b.onclick=()=>{mode=name;$('rate').value=name==='Nightcore'?1.25:name.startsWith('Slowed')?.8:1;$('bass').value=name==='Bass Boost'?8:0;for(const x of $('effects').children)x.classList.toggle('active',x===b);apply();};$('effects').append(b);}
 $('rate').oninput=$('bass').oninput=apply;
-const audioCacheLimit=100*1024*1024;
+const audioCacheLimit=500*1024*1024;
 let audioDB;
 function openAudioDB(){if(!audioDB)audioDB=new Promise((resolve,reject)=>{const r=indexedDB.open('nebulla-audio-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('audio',{keyPath:'key'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});return audioDB;}
 function audioKey(t){return String(t.cover||t.query||t.id);}
