@@ -18,12 +18,16 @@ def shop_rarity(price):
 async def message_schema(q):
     await q('CREATE TABLE IF NOT EXISTS social_messages (chat INTEGER NOT NULL, message INTEGER NOT NULL, author INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chat,message))')
     await q('CREATE INDEX IF NOT EXISTS social_messages_at ON social_messages(at)')
+    await q('CREATE TABLE IF NOT EXISTS social_active_days (author INTEGER NOT NULL, day INTEGER NOT NULL, PRIMARY KEY(author,day))')
     await q('CREATE TABLE IF NOT EXISTS social_message_names (id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
 async def record_group_message(app,event):
     q=app.query
     if not getattr(app,'_social_message_schema',False):
         await message_schema(q)
         app._social_message_schema=True
+    await q('INSERT OR IGNORE INTO social_active_days VALUES (?,?)',(event.from_user.id,int(event.date.timestamp())//86400))
+    if event.chat.type=='private':
+        return
     await q('INSERT OR IGNORE INTO social_messages VALUES (?,?,?,?)',(event.chat.id,event.message_id,event.from_user.id,int(event.date.timestamp())))
     await q('INSERT INTO social_message_names VALUES (?,?),(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',(event.from_user.id,event.from_user.full_name,event.chat.id,event.chat.title or 'Група'))
 _rank_names={}
@@ -85,7 +89,12 @@ async def social_api(app, uid, payload):
     counts={r['kind']:r['n'] for r in rows}
     total=sum(counts.values())
     today=sum(r['today'] or 0 for r in rows)
-    days=(await q('SELECT COUNT(DISTINCT CAST(at/86400 AS INTEGER)) AS n FROM mini_events WHERE author=?',(uid,)))[0]['n']
+    await message_schema(q)
+    days=(await q("""SELECT COUNT(*) AS n FROM (
+        SELECT CAST(at/86400 AS INTEGER) AS day FROM mini_events WHERE author=?
+        UNION SELECT CAST(at/86400 AS INTEGER) FROM social_messages WHERE author=?
+        UNION SELECT day FROM social_active_days WHERE author=?
+    )""",(uid,uid,uid)))[0]['n']
     achievements=[]
     for category,name,value in [('audio','🎙️ Транскрипції',counts.get('audio',0)),('text','🤖 Запити ШІ',counts.get('text',0)),('all','🌌 Дії в Nebulla',total),('days','🔥 Активні дні',days)]:
         targets=[1,3,7,14,30,45,60,90,120,180] if category=='days' else [1,5,10,20,50,100,200,500,1000,2500]

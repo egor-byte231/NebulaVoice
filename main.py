@@ -736,7 +736,7 @@ db.commit()
 
 @dp.message.outer_middleware()
 async def social_message_observe(handler,event,data):
-    if event.chat.type in ('group','supergroup') and event.from_user and not event.from_user.is_bot and not event.sender_chat and event.content_type not in ('new_chat_members','left_chat_member','new_chat_title','new_chat_photo','delete_chat_photo','group_chat_created','supergroup_chat_created','pinned_message','migrate_to_chat_id','migrate_from_chat_id'):
+    if event.chat.type in ('private','group','supergroup') and event.from_user and not event.from_user.is_bot and not event.sender_chat and event.content_type not in ('new_chat_members','left_chat_member','new_chat_title','new_chat_photo','delete_chat_photo','group_chat_created','supergroup_chat_created','pinned_message','migrate_to_chat_id','migrate_from_chat_id'):
         try:
             from nebulla_social import record_group_message
             await record_group_message(miniapp,event)
