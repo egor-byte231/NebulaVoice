@@ -315,8 +315,8 @@ async def save_youtube_cover(song, key):
     return None
 
 
-async def send_youtube_mp3(message: Message, query: str, key, status, reply_markup, *, original=False):
-    song = await find_youtube_song(query)
+async def send_youtube_mp3(message: Message, query: str, key, status, reply_markup, *, original=False, song=None):
+    song = song or await find_youtube_song(query)
     if song is None:
         return False
     title, performer = youtube_song_labels(song, query)
@@ -604,6 +604,66 @@ async def report_music_error(message, owner_id, details):
         logging.warning('Could not notify owner about music error (%s)', type(error).__name__)
 
 
+def music_identity_schema(db):
+    db.execute('CREATE TABLE IF NOT EXISTS music_track_identity (bot_id INTEGER, track_id TEXT, file_id TEXT, caption TEXT, provider TEXT, title TEXT, performer TEXT, PRIMARY KEY(bot_id,track_id))')
+    db.execute('CREATE TABLE IF NOT EXISTS music_track_alias (bot_id INTEGER, alias TEXT, track_id TEXT, PRIMARY KEY(bot_id,alias))')
+    db.commit()
+
+def identity_alias(query):
+    return ' '.join(music_tokens(query))
+
+def identity_key(bot_id, track_id):
+    return (bot_id, hashlib.sha256(('music-id-v1:'+track_id).encode()).hexdigest())
+
+def link_music_cache(source, target):
+    for ext in ('.mp3','.m4a','.jpg','.json','.web.m4a'):
+        src,dst=music_cache_path(source,ext),music_cache_path(target,ext)
+        if src.is_file() and not dst.exists():
+            try:
+                os.link(src,dst)
+            except FileExistsError:
+                pass
+
+def remember_music(db, key, query, track_id, sent, caption, provider):
+    if db is None or not sent.audio:
+        return
+    canonical=identity_key(key[0],track_id)
+    link_music_cache(key,canonical)
+    with db:
+        db.execute('INSERT OR REPLACE INTO music_track_identity VALUES (?,?,?,?,?,?,?)',
+                   (key[0],track_id,sent.audio.file_id,caption,provider,sent.audio.title,sent.audio.performer))
+        for alias in (query, (sent.audio.performer or '')+' '+(sent.audio.title or ''), (sent.audio.title or '')+' '+(sent.audio.performer or '')):
+            if identity_alias(alias):
+                db.execute('INSERT OR IGNORE INTO music_track_alias VALUES (?,?,?)',(key[0],identity_alias(alias),track_id))
+
+async def send_identity(message, db, key, query, track_id, reply_markup):
+    row=db.execute('SELECT file_id,caption,provider,title,performer FROM music_track_identity WHERE bot_id=? AND track_id=?',(key[0],track_id)).fetchone()
+    if not row:
+        return None
+    canonical=identity_key(key[0],track_id)
+    link_music_cache(canonical,key)
+    link_music_cache(key,canonical)
+    path=next((music_cache_path(canonical,e) for e in ('.mp3','.m4a') if music_cache_path(canonical,e).is_file()),None)
+    if path is None:
+        # Keep the VPS copy as a required part of the cache.
+        try:
+            sent=await message.reply_audio(row[0],caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
+            await save_music_file(message,canonical,sent)
+            write_music_metadata(canonical,sent,row[1],row[2])
+            link_music_cache(canonical,key)
+        except TelegramBadRequest:
+            return None
+    else:
+        try:
+            sent=await message.reply_audio(row[0],caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
+        except TelegramBadRequest:
+            cover=music_cache_path(canonical,'.jpg')
+            sent=await message.reply_audio(FSInputFile(path,filename='track'+path.suffix),title=row[3],performer=row[4],thumbnail=FSInputFile(cover) if cover.is_file() else None,caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
+    remember_music(db,key,query,track_id,sent,row[1],row[2])
+    logging.info('Music identity cache hit id=%s message=%s',track_id,message.message_id)
+    return 'sent',row[2]
+
+
 async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None, queue_status=None):
     if reply_markup is None and isinstance(message, Message):
         from music_playlists import add_to_playlist_keyboard
@@ -614,6 +674,14 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
         return 'invalid', ''
     normalized_query = ' '.join(query.casefold().split())
     key = (message.bot.id, hashlib.sha256(('music-match-v4:' + normalized_query).encode()).hexdigest())
+    if db is not None:
+        music_identity_schema(db)
+        alias=db.execute('SELECT track_id FROM music_track_alias WHERE bot_id=? AND alias=?',(key[0],identity_alias(query))).fetchone()
+        if alias:
+            async with QUERY_LOCKS.setdefault(identity_key(key[0],alias[0]),asyncio.Lock()):
+                result=await send_identity(message,db,key,query,alias[0],reply_markup)
+                if result:
+                    return result
     lock = QUERY_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         cache_reason = 'audio file missing'
@@ -646,12 +714,16 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
             )
             if title != metadata.get('title') or performer != metadata.get('performer'):
                 write_music_metadata(key, sent, metadata['caption'], metadata['provider'])
+            if db is not None:
+                # Legacy files retain their local bytes and gain a stable content identity.
+                track_id='legacy:'+hashlib.sha256(path.read_bytes()).hexdigest()
+                remember_music(db,key,query,track_id,sent,metadata['caption'],metadata['provider'])
             return 'sent', metadata['provider']
         logging.info('Music cache miss key=%s message=%s: %s', key[1][:12], message.message_id, cache_reason)
-        return await download_music(message, query, key, owner_id, reply_markup, queue_status)
+        return await download_music(message, query, key, owner_id, reply_markup, queue_status, db=db)
 
 
-async def download_music(message: Message, query: str, key, owner_id, reply_markup, queue_status=None):
+async def download_music(message: Message, query: str, key, owner_id, reply_markup, queue_status=None, db=None):
     if SEARCH_SLOTS.locked():
         await message.reply(MUSIC_UNAVAILABLE)
         return 'busy', ''
@@ -693,16 +765,28 @@ async def download_music(message: Message, query: str, key, owner_id, reply_mark
                     )
                     await save_music_file(message, key, sent)
                     write_music_metadata(key, sent, caption, provider)
+                    if db is not None:
+                        remember_music(db,key,query,provider+':'+track.page,sent,caption,provider)
                     return 'sent', provider
                 except TelegramBadRequest as error:
                     upload_failed = True
                     failed.append(f'{provider} · надсилання аудіо в Telegram: {music_error_detail(error)}')
 
             try:
-                sent = await send_youtube_mp3(message, query, key, status, reply_markup)
-                if sent:
-                    write_music_metadata(key, sent, BOT_CREDIT, 'YouTube Music')
-                    return 'sent', 'YouTube Music'
+                song=await find_youtube_song(query)
+                if song:
+                    track_id='youtube:'+song['videoId']
+                    async with QUERY_LOCKS.setdefault(identity_key(key[0],track_id),asyncio.Lock()):
+                        if db is not None:
+                            result=await send_identity(message,db,key,query,track_id,reply_markup)
+                            if result:
+                                return result
+                        sent=await send_youtube_mp3(message,query,key,status,reply_markup,song=song)
+                        if sent:
+                            write_music_metadata(key,sent,BOT_CREDIT,'YouTube Music')
+                            if db is not None:
+                                remember_music(db,key,query,track_id,sent,BOT_CREDIT,'YouTube Music')
+                            return 'sent','YouTube Music'
             except TelegramBadRequest as error:
                 upload_failed = True
                 failed.append(f'YouTube Music · надсилання аудіо в Telegram: {music_error_detail(error)}')
