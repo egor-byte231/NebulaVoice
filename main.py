@@ -475,11 +475,11 @@ async def start(m:Message):
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'ml_[a-f0-9]{32}',parts[1]):
-        if not m.from_user or m.from_user.id!=OWNER:
-            return await m.answer('Nebulla Music поки доступна лише власнику.')
+        if not m.from_user:
+            return
         try:
             with db:
-                changed=db.execute('UPDATE music_browser_challenges SET approved=1 WHERE code=? AND expires>? AND approved=0',(parts[1][3:],int(time.time()))).rowcount
+                changed=db.execute('UPDATE music_browser_challenges SET approved=? WHERE code=? AND expires>? AND approved=0',(m.from_user.id,parts[1][3:],int(time.time()))).rowcount
             return await m.answer('Вхід підтверджено. Повернися до браузера.' if changed else 'Запит недійсний або вже підтверджений.')
         except sqlite3.Error:
             return await m.answer('Запит недійсний. Почни вхід у браузері ще раз.')
@@ -5368,7 +5368,7 @@ miniapp.detector_upload=detector_upload
 @dp.message(Command('webapp'))
 async def music_webapp_command(m: Message):
     from nebulla_music import music_button
-    if not m.from_user or m.from_user.id != OWNER:
+    if not m.from_user:
         return
     button = music_button(m, miniapp.username)
     if button is None:
@@ -7214,7 +7214,7 @@ async def process_music_job(m:Message,status=None):
     try:
         keyboard = add_to_playlist_keyboard()
         from nebulla_music import track_music_keyboard
-        if m.from_user and m.from_user.id == OWNER:
+        if m.from_user:
             keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db, private=m.chat.type=='private') or keyboard
         outcome, provider = await search_music(m, clean_track_query(m.text or ''), db, OWNER, keyboard,queue_status=status)
     except Exception as error:
@@ -7769,7 +7769,7 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
             from music_search import search_music
             from aiogram.types import InputMediaAudio
             from nebulla_music import track_music_keyboard
-            inline_music_keyboard = track_music_keyboard(miniapp.username, query, db) if event.from_user.id == OWNER else None
+            inline_music_keyboard = track_music_keyboard(miniapp.username, query, db)
             class MusicStatus:
                 async def edit_text(self,text,**kwargs):
                     await m.reply(text,**kwargs)
