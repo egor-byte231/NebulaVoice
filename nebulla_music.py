@@ -232,6 +232,10 @@ def install_music_routes(app, mini):
             key=cache_key(canonical)
             ident='s-'+key[1]
             item={'id':ident,'query':canonical,'title':title,'artist':artist,'cover':key[1],'file_id':None}
+            thumbnails=[t for t in song.get('thumbnails') or [] if https_url(t.get('url') or '', 'googleusercontent.com') or https_url(t.get('url') or '', 'ggpht.com')]
+            if thumbnails:
+                thumb=min(thumbnails,key=lambda t:abs((t.get('width') or 150)-150))
+                item['thumbnail']=thumb['url']
             search_tracks[ident]=item
             results.append(item)
         while len(search_tracks)>1000:
