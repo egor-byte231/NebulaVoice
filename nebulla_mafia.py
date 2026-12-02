@@ -26,7 +26,7 @@ def install(dp,owner):
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
     async def run_game(message,game,token):
         bot=message.bot
-        group=message.chat.id
+        group=message.chat.id if message.chat.type in ('group','supergroup') else test_group
         private=state['player']
         result='🎩 Гра розпочалася!'
         try:
@@ -43,7 +43,7 @@ def install(dp,owner):
                 label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,'')}[phase]
                 state['choice']=None
                 state['phase_key']=f'{token}:{game.round}:{phase}'
-                rows=[[(('За вигнання' if i==1 else 'Проти') if phase=='trial' else game.names[i],f'turn:{state["phase_key"]}:{i}')] for i in targets]
+                rows=[[(('👍 Так' if i==1 else '👎 Ні') if phase=='trial' else game.names[i],f'turn:{state["phase_key"]}:{i}')] for i in targets]
                 stop=[('⏹ Завершити гру','stop:'+token)]
                 state['action_chat']=group if phase=='trial' else private
                 sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
@@ -131,7 +131,10 @@ def install(dp,owner):
                 if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat') or int(target) not in game.targets(): return
                 state['choice']=int(target)
             except ValueError: return
-            await c.bot.send_message(c.from_user.id,'Хід прийнято. Очікуй завершення фази.')
+            if game.phase=='trial':
+                await c.message.answer('⚖️ Голос прийнято.')
+            else:
+                await c.bot.send_message(c.from_user.id,'Хід прийнято. Очікуй завершення фази.')
             return
         elif c.message.chat.type!='private':
             return
