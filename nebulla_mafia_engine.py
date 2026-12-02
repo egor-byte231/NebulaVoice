@@ -32,18 +32,26 @@ class Game:
         if not dark: self.winner='Мирні'
         elif dark>=light: self.winner='Мафія'
         if self.winner: self.phase='end'
-    def advance(self,target):
+    def night_choice(self,i):
+        role=self.roles[i]
+        if role not in ('Дон','Мафія','Лікар','Слідчий'): return None
+        choices=[j for j in sorted(self.alive) if j!=i and (not self.dark(j) if self.dark(i) else True)]
+        if role=='Лікар' and not self.self_healed: choices.append(i)
+        return rng.choice(choices) if choices else None
+    def advance(self,target,night_actions=None):
         if self.phase=='end' or 1 not in self.alive or (target is not None and target not in self.targets()):
             raise ValueError('Недоступний хід')
         result=[]
         if self.phase=='night':
-            actions={}
+            actions=dict(night_actions or {})
             for i in sorted(self.alive):
                 role=self.roles[i]
                 if role not in ('Дон','Мафія','Лікар','Слідчий'): continue
                 choices=[j for j in sorted(self.alive) if j!=i and (not self.dark(j) if self.dark(i) else True)]
                 if role=='Лікар' and not self.self_healed: choices.append(i)
-                if choices and (i!=1 or target in choices): actions[i]=target if i==1 else rng.choice(choices)
+                if choices and (i!=1 or target in choices):
+                    if i==1: actions[i]=target
+                    elif night_actions is None: actions[i]=rng.choice(choices)
             votes=Counter(j for i,j in actions.items() if self.dark(i))
             doctor=next((i for i in actions if self.roles[i]=='Лікар'),None)
             saved=actions.get(doctor)

@@ -24,6 +24,10 @@ def install(dp,owner):
     state={'mode':0,'ratio':3,'limit':12}
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
+    async def announce_night(bot,group,game,i):
+        role=game.roles[i]
+        label={'Слідчий':'🕵️ Слідчий вирушив на перевірку.','Лікар':'💉 Лікар вирушив рятувати життя.','Дон':'🎩 Дон зробив свій хід.','Мафія':'🎩 Мафія зробила свій хід.'}.get(role)
+        if label: await bot.send_message(group,label)
     async def run_game(message,game,token):
         bot=message.bot
         group=message.chat.id if message.chat.type in ('group','supergroup') else test_group
@@ -41,6 +45,8 @@ def install(dp,owner):
                 duration={'night':20,'day':15,'vote':20,'trial':15}[phase]
                 targets=game.targets()
                 label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,'')}[phase]
+                state['group']=group
+                state['night_announced']=False
                 state['choice']=None
                 state['phase_key']=f'{token}:{game.round}:{phase}'
                 rows=[[(('👍 Так' if i==1 else '👎 Ні') if phase=='trial' else game.names[i],f'turn:{state["phase_key"]}:{i}')] for i in targets]
@@ -51,7 +57,22 @@ def install(dp,owner):
                 if phase in ('night','vote'):
                     prompt='Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
                     secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
-                await asyncio.sleep(duration)
+                night_actions={}
+                if phase=='night':
+                    loop=asyncio.get_running_loop()
+                    start=loop.time()
+                    actors=[i for i in game.alive if i!=1 and game.roles[i] in ('Дон','Мафія','Лікар','Слідчий')]
+                    schedule=sorted((random.uniform(2,duration-3),i) for i in actors)
+                    for delay,i in schedule:
+                        await asyncio.sleep(max(0,start+delay-loop.time()))
+                        if state.get('token')!=token: return
+                        target=game.night_choice(i)
+                        if target is not None:
+                            night_actions[i]=target
+                            await announce_night(bot,group,game,i)
+                    await asyncio.sleep(max(0,start+duration-loop.time()))
+                else:
+                    await asyncio.sleep(duration)
                 if state.get('token')!=token: return
                 choice=state.get('choice')
                 state['phase_key']=None
@@ -59,11 +80,7 @@ def install(dp,owner):
                     if item:
                         try: await item.edit_reply_markup(reply_markup=None)
                         except Exception: pass
-                if phase=='night':
-                    for role,label in [('Слідчий','🕵️ Слідчий вирушив на перевірку.'),('Лікар','💉 Лікар вирушив рятувати життя.'),('Дон','🎩 Мафія вирушила на полювання.')]:
-                        if any(game.roles[i]==role and (i!=1 or choice is not None) for i in game.alive):
-                            await bot.send_message(group,label)
-                outcome=game.advance(choice)
+                outcome=game.advance(choice,night_actions if phase=='night' else None)
                 public_lines=[]
                 for line in outcome.splitlines():
                     if line.startswith('Перевірка:'):
@@ -129,7 +146,11 @@ def install(dp,owner):
             try:
                 phase_key,target=key[5:].rsplit(':',1)
                 if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat') or int(target) not in game.targets(): return
+                if game.phase=='night' and state.get('night_announced'): return
                 state['choice']=int(target)
+                if game.phase=='night':
+                    state['night_announced']=True
+                    await announce_night(c.bot,state['group'],game,1)
             except ValueError: return
             if game.phase=='trial':
                 await c.message.answer('⚖️ Голос прийнято.')
