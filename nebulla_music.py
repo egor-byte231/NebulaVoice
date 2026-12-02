@@ -513,9 +513,9 @@ def install_music_routes(app, mini):
         excluded=set(re.findall(r'[A-Za-z0-9_-]{11}',request.query.get('exclude','')[:200]))
         if query in video_cache and not excluded:
             return web.json_response({'videoId':video_cache[query]})
-        if video_slots.locked():
-            raise web.HTTPTooManyRequests()
         async with video_slots:
+            if query in video_cache and not excluded:
+                return web.json_response({'videoId':video_cache[query]})
             try:
                 meta=await resolved_metadata(query,dict(rows[0]))
                 canonical=' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
@@ -598,6 +598,7 @@ def install_music_routes(app, mini):
                                     try:
                                         raw,_=await asyncio.wait_for(p.communicate(),12)
                                         if p.returncode!=0:
+                                            log.info('[MUSIC] full metadata extraction failed title=%s rc=%s',x.get('title'),p.returncode)
                                             return None
                                         d=json.loads(raw)
                                         x=dict(x,channel=d.get('channel') or d.get('uploader') or '',verified=d.get('channel_is_verified') is True)
@@ -607,10 +608,12 @@ def install_music_routes(app, mini):
                                         studio_evidence=bool(re.search(r'\b(?:studio|recording session|music video|directed by)\b|студия|студії|режиссер|режисер',desc,re.I))
                                         if concert.search(name) or re.search(r'\b(?:concert|festival|fancam|live at|live from)\b|концерт',desc,re.I):
                                             return None
+                                        log.info('[MUSIC] full metadata title=%s channel=%s trusted=%s studio=%s categories=%s',name,x.get('channel'),official,studio_evidence,d.get('categories'))
                                         if official and (explicit_clip(x) or studio_evidence or (live.search(name) and 'Music' in (d.get('categories') or []))):
                                             return x
                                         return None
-                                    except Exception:
+                                    except Exception as error:
+                                        log.warning('[MUSIC] full metadata error title=%s type=%s',x.get('title'),type(error).__name__)
                                         return None
                                     finally:
                                         if p.returncode is None:
