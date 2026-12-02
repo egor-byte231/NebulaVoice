@@ -1,5 +1,8 @@
 """Owner-only social beta. Uses existing authenticated Mini App events."""
 from datetime import datetime, timezone
+import asyncio
+import time
+from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
@@ -12,6 +15,42 @@ for retired in ["musicpass","freeze","boost","shield","blackhole","mirror","anti
     SHOP_CATEGORIES.pop(retired,None)
 def shop_rarity(price):
     return 'Міфічний' if price>=15000 else 'Легендарний' if price>=3000 else 'Епічний' if price>=800 else 'Рідкісний' if price>=350 else 'Звичайний'
+_rank_names={}
+_rank_lock=asyncio.Lock()
+async def rank_names(app, ids):
+    async with _rank_lock:
+        now=time.monotonic()
+        missing=[i for i in ids if i not in _rank_names or _rank_names[i][0]<now]
+        sem=asyncio.Semaphore(8)
+        async def lookup(i):
+            name=None
+            try:
+                async with sem:
+                    async with asyncio.timeout(3):
+                        chat=await app.bot.get_chat(i)
+                        name=chat.title or ' '.join(filter(None,(chat.first_name,chat.last_name)))
+            except (TelegramAPIError,TimeoutError):
+                if i>0:
+                    try:
+                        async with sem:
+                            async with asyncio.timeout(3):
+                                rows=await app.query('SELECT chat FROM mini_events WHERE author=? AND chat<0 ORDER BY at DESC LIMIT 1',(i,))
+                                if rows:
+                                    member=await app.bot.get_chat_member(rows[0]['chat'],i)
+                                    name=member.user.full_name
+                    except (TelegramAPIError,TimeoutError):
+                        pass
+            if name:
+                _rank_names[i]=(time.monotonic()+3600,name)
+            else:
+                _rank_names[i]=(time.monotonic()+300,_rank_names.get(i,(0,None))[1])
+        # Bound total lookup time; subsequent requests fill remaining names.
+        try:
+            async with asyncio.timeout(8):
+                await asyncio.gather(*(lookup(i) for i in missing[:60]))
+        except TimeoutError:
+            pass
+        return {i:_rank_names.get(i,(0,None))[1] for i in ids}
 async def social_api(app, uid, payload):
     if not app.owner_id or uid != app.owner_id:
         raise web.HTTPForbidden()
@@ -99,4 +138,15 @@ async def social_api(app, uid, payload):
             WHERE chat<0 AND at>=? GROUP BY chat ORDER BY n DESC,chat ASC LIMIT 50""",(since,))
         rankings[period]={'users':[dict(id=str(r['id']),name='Ти' if r['id']==uid else 'Учасник '+str(r['id']),total=r['n']) for r in users],
                           'groups':[dict(id=str(r['id']),name='Група '+str(r['id']),total=r['n']) for r in groups]}
+    ids=list(dict.fromkeys(int(r['id']) for period in rankings.values() for rows in period.values() for r in rows))
+    if op=='view':
+        names=await rank_names(app,ids)
+    else:
+        names={i:_rank_names.get(i,(0,None))[1] for i in ids}
+    for period in rankings.values():
+        for kind,rows in period.items():
+            for r in rows:
+                i=int(r['id'])
+                r['name']=names.get(i) or ('Ти' if i==uid else 'Невідома група' if kind=='groups' else 'Невідомий учасник')
+                r['isMe']=i==uid
     return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1])) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
