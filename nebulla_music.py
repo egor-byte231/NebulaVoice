@@ -176,6 +176,33 @@ def install_music_routes(app, mini):
             raise web.HTTPNotFound()
         return web.FileResponse(path)
 
+    async def create_playlist(request):
+        authorize(request)
+        data = await request.json()
+        name = ' '.join(str(data.get('name', '')).split())
+        if not 1 <= len(name) <= 50:
+            raise web.HTTPBadRequest(text='Назва: від 1 до 50 символів')
+        await mini.query("""INSERT OR IGNORE INTO music_playlists (name,name_key,user_id)
+            SELECT ?,?,? WHERE (SELECT COUNT(*) FROM music_playlists WHERE user_id=?) < 5""",
+            (name, f'{mini.owner_id}\x00{name.casefold()}', mini.owner_id, mini.owner_id))
+        rows = await mini.query('SELECT id,name FROM music_playlists WHERE user_id=? AND name_key=?', (mini.owner_id, f'{mini.owner_id}\x00{name.casefold()}'))
+        if not rows:
+            raise web.HTTPConflict(text='Досягнуто ліміту плейлистів')
+        return web.json_response({'id':rows[0]['id'],'name':rows[0]['name'],'tracks':[]})
+
+    async def add_playlist_track(request):
+        authorize(request)
+        data = await request.json()
+        rows = await lookup_track(str(data.get('track','')), True)
+        if not rows:
+            raise web.HTTPNotFound()
+        row = dict(rows[0])
+        query = clean_track_query(row['query'])
+        await mini.query("""INSERT OR IGNORE INTO music_playlist_tracks (playlist_id,query,query_key,file_id)
+            SELECT id,?,?,? FROM music_playlists WHERE id=? AND user_id=?""",
+            (query,' '.join(query.casefold().split()),row.get('file_id'),int(data['playlist']),mini.owner_id))
+        return web.json_response({'ok':True})
+
     async def library(request):
         authorize(request)
         tables = await mini.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('music_playlists','music_playlist_tracks')")
@@ -423,6 +450,8 @@ def install_music_routes(app, mini):
     app.router.add_post('/music/browser-exchange',browser_exchange)
     app.router.add_get('/music',page)
     app.router.add_get('/music/library',library)
+    app.router.add_post('/music/playlists',create_playlist)
+    app.router.add_post('/music/playlists/add',add_playlist_track)
     app.router.add_get('/music/search',search)
     app.router.add_get('/music/cover/{digest}',cover)
     app.router.add_get('/music/audio/{id}',audio)
