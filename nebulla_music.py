@@ -591,6 +591,34 @@ def install_music_routes(app, mini):
                             entries=json.loads(output).get('entries') or []
                             candidates=[{'videoId':e.get('id'),'title':e.get('title'),'channel':e.get('channel') or e.get('uploader') or '', 'verified':e.get('channel_is_verified') is True, 'artists':[{'name':e.get('uploader') or e.get('channel') or ''}]} for e in entries if e]
                             valid=[x for x in candidates if allowed(x) and explicit_clip(x)]
+                            if not valid:
+                                shortlist=[x for x in candidates if allowed(x) and not re.search(r'\b(?:reaction|translation|subtitles?|slowed|reverb|mix)\b|реакция|перевод|кавер',x.get('title') or '',re.I)]
+                                async def inspect_candidate(x):
+                                    p=await asyncio.create_subprocess_exec(str(local) if local.is_file() else 'yt-dlp','--ignore-config','--skip-download','--dump-single-json','--socket-timeout','8','--','https://www.youtube.com/watch?v='+x['videoId'],stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                                    try:
+                                        raw,_=await asyncio.wait_for(p.communicate(),12)
+                                        if p.returncode!=0:
+                                            return None
+                                        d=json.loads(raw)
+                                        x=dict(x,channel=d.get('channel') or d.get('uploader') or '',verified=d.get('channel_is_verified') is True)
+                                        name=x.get('title') or ''
+                                        desc=(d.get('description') or '')[:4000]
+                                        official=trusted_channel(x)
+                                        studio_evidence=bool(re.search(r'\b(?:studio|recording session|music video|directed by)\b|студия|студії|режиссер|режисер',desc,re.I))
+                                        if concert.search(name) or re.search(r'\b(?:concert|festival|fancam|live at|live from)\b|концерт',desc,re.I):
+                                            return None
+                                        if official and (explicit_clip(x) or studio_evidence or (live.search(name) and 'Music' in (d.get('categories') or []))):
+                                            return x
+                                        return None
+                                    except Exception:
+                                        return None
+                                    finally:
+                                        if p.returncode is None:
+                                            p.kill()
+                                            await p.wait()
+                                checked=await asyncio.gather(*(inspect_candidate(x) for x in shortlist[:4]))
+                                valid=[x for x in checked if x]
+                                log.info('[MUSIC] full video metadata accepted=%s',[(x.get('title'),x.get('channel')) for x in valid])
                             log.info('[MUSIC] YouTube fallback ranking=%s',[(x.get('title'),allowed(x),explicit_clip(x)) for x in candidates])
                             song=max(valid,key=lambda x:music_match_score(x,canonical)+(60 if official_clip.search(x.get('title') or '') else 0),default=None)
                     finally:
