@@ -745,6 +745,14 @@ def broadcast_body(body, hours=0, expires=None):
         result+=f'\n\n<blockquote>📌 Бот автоматично відкріпить це повідомлення через {hours:g} год. — {date} (за Києвом).\nАдміністратори групи можуть відкріпити його в будь-який момент.</blockquote>'
     return result
 
+async def broadcast_deliver(chat,d,hours=0,expires=None):
+    body=broadcast_body(d['body'],hours,expires)
+    if d.get('kind')=='photo':
+        return await bot.send_photo(chat,d['file_id'],caption=body,parse_mode='HTML')
+    if d.get('kind')=='audio':
+        return await bot.send_audio(chat,d['file_id'],caption=body,parse_mode='HTML')
+    return await bot.send_message(chat,body,parse_mode='HTML')
+
 async def broadcast_unpin_monitor():
     while True:
         for chat,mid,expires in db.execute('SELECT chat,message_id,expires FROM broadcast_pins WHERE expires<=?',(time.time(),)).fetchall():
@@ -770,11 +778,15 @@ async def broadcast_pin_capture(m:Message):
     broadcast_draft.update(pin_hours=hours,stage='draft')
     await m.answer(f'📌 Закріплення: {hours:g} год.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
-@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and not m.text.startswith('/'))
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,lambda m: broadcast_draft is not None and broadcast_draft['stage']=='writing' and (m.photo or m.audio or (m.text and not m.text.startswith('/'))))
 async def broadcast_capture(m:Message):
-    if len(m.text.encode('utf-16-le'))//2>3700:
-        return await m.answer('Максимум 3700 символів. Надішли коротший текст.')
-    broadcast_draft.update(body=m.text,stage='draft')
+    body=m.caption or m.text or ''
+    kind='photo' if m.photo else 'audio' if m.audio else 'text'
+    limit=700 if kind!='text' else 3700
+    if len(body.encode('utf-16-le'))//2>limit:
+        return await m.answer(f'Максимум {limit} символів. Надішли коротший текст.')
+    file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else None
+    broadcast_draft.update(body=body,kind=kind,file_id=file_id,stage='draft')
     await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
 @dp.callback_query(F.data.startswith('broadcast:'),F.from_user.id==OWNER,F.message.chat.type=='private')
@@ -803,9 +815,9 @@ async def broadcast_action(c:CallbackQuery):
         await c.message.edit_reply_markup(reply_markup=None)
         hours=d.get('pin_hours',0)
         await c.message.answer('👥 Попередній вигляд у групах (за наявності прав; дата орієнтовна):' if hours else '👥 Попередній вигляд у групах:')
-        await c.message.answer(broadcast_body(d['body'],hours,time.time()+hours*3600),parse_mode='HTML')
+        await broadcast_deliver(c.message.chat.id,d,hours,time.time()+hours*3600)
         await c.message.answer('👤 Попередній вигляд у ЛС:')
-        await c.message.answer(broadcast_body(d['body']),parse_mode='HTML')
+        await broadcast_deliver(c.message.chat.id,d)
         return await c.message.answer('Надіслати оповіщення всім відомим групам і користувачам ЛС?',reply_markup=broadcast_keyboard('preview',nonce))
     if action!='send' or d['stage']!='preview':
         return await c.answer('Недоступна дія.')
@@ -830,7 +842,7 @@ async def broadcast_action(c:CallbackQuery):
         for chat in sorted(chats):
             scope='groups' if chat<0 else 'private'
             try:
-                sent=await bot.send_message(chat,broadcast_body(d['body']),parse_mode='HTML')
+                sent=await broadcast_deliver(chat,d)
                 counts[scope][0]+=1
                 if hours and scope=='groups' and sent.chat.type in ('group','supergroup'):
                     try:
@@ -844,7 +856,10 @@ async def broadcast_action(c:CallbackQuery):
                                 with db: db.execute('DELETE FROM broadcast_pins WHERE chat=? AND message_id=?',(chat,sent.message_id))
                                 raise
                             pinned+=1
-                            await bot.edit_message_text(broadcast_body(d['body'],hours,expires),chat_id=chat,message_id=sent.message_id,parse_mode='HTML')
+                            if d.get('kind') in ('photo','audio'):
+                                await bot.edit_message_caption(chat_id=chat,message_id=sent.message_id,caption=broadcast_body(d['body'],hours,expires),parse_mode='HTML')
+                            else:
+                                await bot.edit_message_text(broadcast_body(d['body'],hours,expires),chat_id=chat,message_id=sent.message_id,parse_mode='HTML')
                         else:
                             pin_failed+=1
                     except Exception:
@@ -4305,7 +4320,7 @@ async def owner_action(c:CallbackQuery):
         global broadcast_draft
         if broadcast_running: return await c.message.answer('Розсилка вже триває.')
         broadcast_draft={'nonce':secrets.token_hex(8),'stage':'writing'}
-        return await c.message.answer('📢 Надішли текст оповіщення.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
+        return await c.message.answer('📢 Надішли текст, фото або аудіо з підписом.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
