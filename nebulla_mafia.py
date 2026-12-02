@@ -18,47 +18,81 @@ def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,callback_data='mafb:'+key) for label,key in row] for row in rows])
 def install(dp,owner):
     router=Router(name='mafia_beta')
-    router.message.filter(F.from_user.id==owner,F.chat.type=='private')
-    router.callback_query.filter(F.from_user.id==owner,F.message.chat.type=='private')
+    router.message.filter(F.from_user.id==owner)
+    router.callback_query.filter(F.from_user.id==owner)
     state={'mode':0,'ratio':3,'limit':12}
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Тест партії','play')]])
     async def run_game(message,game,token):
+        bot=message.bot
+        group=message.chat.id
+        private=owner
         result='Початок тестової партії'
         try:
+            await bot.send_message(private,'🎭 Твоя роль: '+game.roles[1])
             while state.get('token')==token:
-                msg=f'{result}\n\nТвоя роль: {game.roles[1]}\nРаунд: {game.round}\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
+                public=result+'\n\nРаунд: '+str(game.round)+'\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
                 if game.winner or 1 not in game.alive:
-                    await message.answer(msg+'\n'+('Перемога: '+game.winner if game.winner else 'Ти вибув. Тест завершено.'),reply_markup=menu())
+                    await bot.send_message(group,public+'\n'+('Перемога: '+game.winner if game.winner else 'Власник вибув. Тест завершено.'))
+                    await bot.send_message(private,'Тест завершено.',reply_markup=menu())
                     return
                 phase=game.phase
                 duration={'night':20,'day':15,'vote':20,'trial':15}[phase]
                 targets=game.targets()
-                label={'night':'🌙 Ніч. Обери ціль.' if targets else '🌙 Ніч. Ти спиш, очікуй ранку.','day':'☀️ Денне обговорення','vote':'🗳 Голосування','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,'')}[phase]
+                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,'')}[phase]
                 state['choice']=None
                 state['phase_key']=f'{token}:{game.round}:{phase}'
                 rows=[[(('За вигнання' if i==1 else 'Проти') if phase=='trial' else game.names[i],f'turn:{state["phase_key"]}:{i}')] for i in targets]
-                rows.append([('⏹ Завершити тест','stop:'+token)])
-                sent=await message.answer(msg+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard(rows))
+                stop=[('⏹ Завершити тест','stop:'+token)]
+                state['action_chat']=group if phase=='trial' else private
+                sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
+                secret=None
+                if phase in ('night','vote'):
+                    prompt='Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
+                    secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
                 await asyncio.sleep(duration)
                 if state.get('token')!=token: return
                 choice=state.get('choice')
                 state['phase_key']=None
-                try: await sent.edit_reply_markup(reply_markup=None)
-                except Exception: pass
-                result=game.advance(choice)
+                for item in (sent,secret):
+                    if item:
+                        try: await item.edit_reply_markup(reply_markup=None)
+                        except Exception: pass
+                if phase=='night':
+                    for role,label in [('Слідчий','🕵️ Слідчий вирушив на перевірку.'),('Лікар','💉 Лікар вирушив рятувати життя.'),('Дон','🎩 Мафія вирушила на полювання.')]:
+                        if any(game.roles[i]==role and (i!=1 or choice is not None) for i in game.alive):
+                            await bot.send_message(group,label)
+                outcome=game.advance(choice)
+                public_lines=[]
+                for line in outcome.splitlines():
+                    if line.startswith('Перевірка:'):
+                        await bot.send_message(private,line)
+                    else: public_lines.append(line)
+                result='\n'.join(public_lines)
         finally:
             if state.get('token')==token:
                 state['phase_key']=None
                 state['game']=None
-    @router.message(Command('mafia'))
+    @router.message(Command('mafia'), F.chat.type=='private')
     async def open_mafia(m):
         await m.answer('🎩 Nebulla Mafia · закритий стенд власника\nКаталог і тест розподілу ролей. Доступна базова симуляція партії. Реальні партії та платежі ще недоступні.',reply_markup=menu())
+    @router.message(Command('game'), F.chat.type.in_({'group','supergroup'}))
+    async def group_game(m):
+        try:
+            await m.bot.send_message(owner,'🎩 Підготовка закритої тестової партії.')
+        except Exception:
+            await m.answer('Спочатку відкрий особистий чат із ботом та натисни Start.')
+            return
+        old=state.get('task')
+        if old and not old.done(): old.cancel()
+        state['game']=Game()
+        state['token']=secrets.token_hex(4)
+        state['task']=asyncio.create_task(run_game(m,state['game'],state['token']))
     @router.callback_query(F.data.startswith('mafb:'))
     async def action(c):
         key=c.data.split(':',1)[1]
         await c.answer()
-        if key=='play':
+        if key=='play' and c.message.chat.type=='private':
             old=state.get('task')
             if old and not old.done(): old.cancel()
             state['game']=Game()
@@ -72,17 +106,20 @@ def install(dp,owner):
             state['game']=None
             task=state.get('task')
             if task: task.cancel()
-            await c.message.answer('Тест завершено.',reply_markup=menu())
+            await c.message.answer('Тест завершено.')
+            await c.bot.send_message(owner,'Меню Мафії',reply_markup=menu())
             return
         elif key.startswith('turn:'):
             game=state.get('game')
             if not game: return
             try:
                 phase_key,target=key[5:].rsplit(':',1)
-                if phase_key!=state.get('phase_key') or int(target) not in game.targets(): return
+                if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat') or int(target) not in game.targets(): return
                 state['choice']=int(target)
             except ValueError: return
-            await c.message.answer('Хід прийнято. Очікуй завершення фази.')
+            await c.bot.send_message(owner,'Хід прийнято. Очікуй завершення фази.')
+            return
+        elif c.message.chat.type!='private':
             return
         elif key=='roles':
             msg='\n\n'.join(k+':\n'+', '.join(v) for k,v in ROLES.items())
