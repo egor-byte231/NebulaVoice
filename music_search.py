@@ -612,6 +612,15 @@ def music_identity_schema(db):
 def identity_alias(query):
     return ' '.join(music_tokens(query))
 
+def phonetic_identity(query):
+    # Conservative whole-word pronunciation aliases, not substring matching.
+    words=music_tokens(query)
+    sounds={'ay':'i','ai':'i','aj':'i','lav':'love','lov':'love','l av':'love',
+            'yu':'you','y u':'you','tu':'to','nayt':'night','nait':'night',
+            'layt':'light','lait':'light','may':'my','mai':'my','beybi':'baby',
+            'beibi':'baby','bebi':'baby','uorld':'world','vorld':'world'}
+    return ' '.join(sounds.get(word,word) for word in words)
+
 def identity_key(bot_id, track_id):
     return (bot_id, hashlib.sha256(('music-id-v1:'+track_id).encode()).hexdigest())
 
@@ -689,6 +698,18 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                     matches.append(ident)
             if len(matches)==1:
                 alias=(matches[0],)
+        if not alias and re.search(r'[а-яіїєґё]',query,re.I):
+            phonetic=phonetic_identity(query)
+            if phonetic!=identity_alias(query):
+                matches=set()
+                for ident,title,performer in db.execute('SELECT track_id,title,performer FROM music_track_identity WHERE bot_id=?',(key[0],)):
+                    title=title or ''
+                    performer=performer or ''
+                    short=re.sub(r'\s*[\[(](?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]', '', title, flags=re.I).strip()
+                    if phonetic in {phonetic_identity(v) for v in (title,short,performer+' '+title,performer+' '+short)}:
+                        matches.add(ident)
+                if len(matches)==1:
+                    alias=(next(iter(matches)),)
         if alias:
             async with QUERY_LOCKS.setdefault(identity_key(key[0],alias[0]),asyncio.Lock()):
                 result=await send_identity(message,db,key,query,alias[0],reply_markup)
