@@ -24,13 +24,24 @@ def install(dp,owner):
     router.message.filter((F.from_user.id==owner) | (F.chat.id==test_group))
     router.callback_query.filter(F.data.startswith('mafb:'))
     state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
+    styles={}
     test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Мандрівник','Детектив','Репортерка','Фельдшер','Самовбивця','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Дипломат']
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('⬅️ Назад','testback')]])
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
+    @router.message(Command('mafiastyle'), F.chat.type.in_({'group','supergroup'}))
+    async def mafia_style(m):
+        member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
+        if m.from_user.id!=owner and member.status not in ('creator','administrator'): return
+        value=m.text.split(maxsplit=1)[-1].strip().lower()
+        if value not in ('short','full'):
+            await m.answer('Стиль: /mafiastyle short або /mafiastyle full')
+            return
+        styles[m.chat.id]=value
+        await m.answer('Стиль повідомлень: '+('короткий' if value=='short' else 'розширений'))
     async def announce_role(bot,group,game,role):
-        if role in ('Дон','Мафія'):
+        if styles.get(group)=='short' or role in ('Дон','Мафія'):
             return
         if not hasattr(game,'last_night_phrase'):
             game.last_night_phrase={}
@@ -57,7 +68,7 @@ def install(dp,owner):
                 await bot.send_message(private,'Твоя ціль — знайти Спокусницю.')
             while state.get('token')==token:
                 public=result+'\n\nЖиві гравці — '+str(len(game.alive))+':\n'+'\n'.join(f'{i}. {game.names[i]}' for i in sorted(game.alive))
-                if game.winner or (1 not in game.alive and game.phase!='sabotage'):
+                if game.winner:
                     elapsed=int(time.monotonic()-started)
                     summary=('🏆 Перемога: '+str(game.winner) if game.winner else 'Тест завершено: '+game.names[1]+' вибув.')
                     summary+='\n\n🎭 Ролі учасників:\n'+'\n'.join(f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.roles))
@@ -65,6 +76,14 @@ def install(dp,owner):
                     if game.personal_winners:
                         summary+='\n\n🏆 Особисті перемоги:\n'+'\n'.join(f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.personal_winners))
                     await bot.send_message(group,public+'\n\n'+summary+'\n\n/game@Nebulavcbot')
+                    if styles.get(group,'full')=='full' and game.history:
+                        chunk='📊 Історія нічних дій після гри:\n'
+                        for entry in game.history:
+                            if len(chunk)+len(entry)>3500:
+                                await bot.send_message(group,chunk)
+                                chunk=''
+                            chunk+=entry+'\n'
+                        if chunk: await bot.send_message(group,chunk)
                     await bot.send_message(private,'Гру завершено.'+('\nТвоя особиста перемога!' if 1 in game.personal_winners else ''),reply_markup=menu() if private==owner else None)
                     return
                 phase=game.phase
@@ -94,7 +113,7 @@ def install(dp,owner):
                 if phase=='night' and any(game.roles[i]=='Мирний житель' for i in game.alive):
                     await announce_role(bot,group,game,'Мирний житель')
                 secret=None
-                if phase in ('night','vote','sabotage','inherit'):
+                if phase in ('night','vote','sabotage','inherit') and (1 in game.alive or phase=='sabotage'):
                     prompt='Успадкувати роль Дона?' if phase=='inherit' else 'Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
                     secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
                 night_actions={}
@@ -129,6 +148,8 @@ def install(dp,owner):
                     if line.startswith('Перевірка:'):
                         await bot.send_message(private,line)
                     else: public_lines.append(line)
+                if styles.get(group)=='short':
+                    public_lines=[line.split('. ',1)[0] if line.startswith('🕯 Жертва ночі:') else line for line in public_lines]
                 result='\n'.join(public_lines)
         finally:
             if state.get('token')==token:
