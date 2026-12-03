@@ -2,6 +2,7 @@
 import random
 import asyncio
 import secrets
+import time
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
@@ -29,6 +30,8 @@ def install(dp,owner):
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
     async def announce_role(bot,group,game,role):
+        if role in ('Дон','Мафія'):
+            return
         if not hasattr(game,'last_night_phrase'):
             game.last_night_phrase={}
         label=night_phrase(role,game.last_night_phrase)
@@ -40,6 +43,7 @@ def install(dp,owner):
         group=message.chat.id if message.chat.type in ('group','supergroup') else test_group
         private=state['player']
         result='🎩 Гра розпочалася!'
+        started=time.monotonic()
         try:
             await bot.send_message(private,'🎭 Твоя роль: '+game.roles[1])
             if game.roles[1] in ('Дон','Мафія','Адвокат','Чорна вдова'):
@@ -52,17 +56,21 @@ def install(dp,owner):
             if 1 in game.phantom_goals and game.phantom_goals[1] is not None:
                 await bot.send_message(private,'Твоя ціль — знайти Спокусницю.')
             while state.get('token')==token:
-                public=result+'\n\nРаунд: '+str(game.round)+'\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
+                public=result+'\n\nЖиві гравці — '+str(len(game.alive))+':\n'+'\n'.join(f'{i}. {game.names[i]}' for i in sorted(game.alive))
                 if game.winner or (1 not in game.alive and game.phase!='sabotage'):
-                    await bot.send_message(group,public+'\n'+('Перемога: '+game.winner if game.winner else game.names[1]+' вибув. Гру завершено.'))
-                    await bot.send_message(private,'Гру завершено.'+('\nТвоя особиста перемога!' if 1 in game.personal_winners else ''),reply_markup=menu() if private==owner else None)
+                    elapsed=int(time.monotonic()-started)
+                    summary=('🏆 Перемога: '+str(game.winner) if game.winner else 'Тест завершено: '+game.names[1]+' вибув.')
+                    summary+='\n\n🎭 Ролі учасників:\n'+'\n'.join(f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.roles))
+                    summary+=f'\n\n⏱ Тривалість: {elapsed//60} хв {elapsed%60} с\n🌙 Раунд: {game.round}'
                     if game.personal_winners:
-                        await bot.send_message(group,'🏆 Особисті перемоги: '+', '.join(game.names[i] for i in sorted(game.personal_winners)))
+                        summary+='\n\n🏆 Особисті перемоги:\n'+'\n'.join(f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.personal_winners))
+                    await bot.send_message(group,public+'\n\n'+summary+'\n\n/game@Nebulavcbot')
+                    await bot.send_message(private,'Гру завершено.'+('\nТвоя особиста перемога!' if 1 in game.personal_winners else ''),reply_markup=menu() if private==owner else None)
                     return
                 phase=game.phase
-                duration={'night':20,'day':15,'vote':20,'trial':15,'sabotage':20,'inherit':20}[phase]
+                duration={'night':30,'day':15,'vote':20,'trial':15,'sabotage':20,'inherit':20}[phase]
                 targets=game.targets()
-                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'sabotage':'Диверсант обирає жертву.','inherit':'Очікуємо завершення нічних дій.'}[phase]
+                label={'night':f'🌙 Ніч {game.round}. Місто засинає…','day':f'🌇 День {game.round}\n'+random.choice(['Місто прокидається. Час обговорення.','Світанок розкриває таємниці ночі.','На вулицях знову чути голоси.']),'vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'sabotage':'Диверсант обирає жертву.','inherit':'Очікуємо завершення нічних дій.'}[phase]
                 state['group']=group
                 state['night_announced']=False
                 state['choice']=None
@@ -102,7 +110,10 @@ def install(dp,owner):
                         if target is not None:
                             night_actions[i]=target
                             await announce_night(bot,group,game,i)
-                    await asyncio.sleep(max(0,start+duration-loop.time()))
+                    while targets and state.get('choice') is None and loop.time()<start+duration and state.get('token')==token:
+                        await asyncio.sleep(min(0.2,max(0,start+duration-loop.time())))
+                    if any(game.roles[i] in ('Дон','Мафія') for i in night_actions) or (game.roles[1] in ('Дон','Мафія') and state.get('choice') is not None):
+                        await bot.send_message(group,'🎩 Темний клан завершив вибір жертви.')
                 else:
                     await asyncio.sleep(duration)
                 if state.get('token')!=token: return
