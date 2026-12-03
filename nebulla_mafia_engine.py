@@ -53,6 +53,7 @@ class Game:
         self.phantom_healers=set()
         self.phantom_goals={i:next((j for j in self.alive if self.roles[j]=='Спокусниця'),None) for i in self.alive if self.roles[i]=='Фантом'}
         self.protected_until={}
+        self.contract_replaced=set()
         self.contracts={i:rng.choice(sorted(self.alive-{i})) for i in self.alive if self.roles[i]=='Найманець'}
         self.last_visits={}
         self.investigations={}
@@ -104,14 +105,20 @@ class Game:
         if role=='Смерть':
             choices=set(self.roles)-self.alive if self.death_tokens[i]>=2 else set()
             if self.death_tokens[i]>=3: choices.update(self.alive-{i})
-        if role=='Найманець': return sorted(choices & {self.contracts.get(i)})
+        if role=='Найманець':
+            return sorted(choices & {self.contracts.get(i)})+([9000] if i not in self.contract_replaced and choices-{self.contracts.get(i)} else [])
         if role in ('Дон','Мафія'): choices={j for j in choices if not self.dark(j)}
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
         if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
+        if role=='Репортерка': return [1000+a*36+b for a in sorted(choices) for b in sorted(choices) if a<b]
         if role=='Слідчий': return sorted(choices)+[100+j for j in sorted(choices)]
         return sorted(choices)
     def action_label(self,i,action):
+        if action==9000: return '🔄 Замінити контракт'
+        if self.roles[i]=='Репортерка':
+            a,b=divmod(action-1000,36)
+            return self.names[a]+' + '+self.names[b]
         if action>=100 and self.roles[i]=='Слідчий': return '⚔️ Усунути: '+self.names[action-100]
         if self.roles[i]=='Слідчий': return '🔎 Перевірити: '+self.names[action]
         return self.names[action]
@@ -130,6 +137,14 @@ class Game:
                     j=self.night_choice(i)
                     if j is not None: actions[i]=j
             if target is not None: actions[1]=target
+            for i,j in list(actions.items()):
+                if j==9000 and self.roles[i]=='Найманець':
+                    self.contract_replaced.add(i)
+                    self.contracts[i]=rng.choice(sorted(self.alive-{i,self.contracts[i]}))
+                    del actions[i]
+                    if i==1: result.append('Перевірка: Новий контракт — '+self.names[self.contracts[i]])
+            reporter_pairs={i:divmod(j-1000,36) for i,j in actions.items() if self.roles[i]=='Репортерка'}
+            actions={i:(reporter_pairs[i][0] if i in reporter_pairs else j) for i,j in actions.items()}
             investigator_attacks={i for i,j in actions.items() if self.roles[i]=='Слідчий' and j>=100}
             actions={i:(j-100 if i in investigator_attacks else j) for i,j in actions.items()}
             blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова') and not (self.roles[i]=='Спокусниця' and self.roles[j]=='Дон' and actions.get(j)==i)}
@@ -179,9 +194,9 @@ class Game:
                     visited=any(v!=i for v in self.last_visits.get(j,[]))
                     if i==1: result.append('Перевірка: '+self.names[j]+(' — були відвідувачі' if visited else ' — відвідувачів не було'))
                 elif role=='Репортерка':
-                    others=sorted(self.alive-{i,j})
+                    others=[reporter_pairs[i][1]] if i in reporter_pairs else []
                     if others:
-                        other=rng.choice(others)
+                        other=others[0]
                         same=self.faction(j)==self.faction(other)
                         if i==1: result.append('Перевірка: '+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
                 elif role=='Слідчий' and i not in investigator_attacks:
