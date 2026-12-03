@@ -20,7 +20,7 @@ class Game:
         for role,minimum in sorted(thresholds,key=lambda x:x[1]):
             if count>=minimum and len(roles)<count-1:
                 roles.append(role)
-        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова') else 'Мирний житель' for r in roles]
+        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
@@ -38,6 +38,9 @@ class Game:
         self.last_target={}
         self.extra_votes=Counter()
         self.private_results=[]
+        self.personal_winners=set()
+        self.last_visits={}
+        self.investigations={}
         self.winner=None
         names=['Ти','Андрій','Олена','Дмитро','Софія','Іван','Марія','Артем','Максим','Анна','Олексій','Катерина','Роман','Юлія','Віктор','Ірина','Богдан','Наталія','Павло','Оксана','Денис','Валерія','Сергій','Дарина','Микола','Вікторія','Тарас','Христина','Олег','Аліна','Владислав','Поліна','Євген','Лілія','Руслан']
         self.names=dict(enumerate(names[:count],1))
@@ -55,6 +58,10 @@ class Game:
         return rng.random()<0.5
     def dark(self,i):
         return self.roles[i] in ('Дон','Мафія','Адвокат','Провокатор','Чорна вдова')
+    def faction(self,i):
+        if self.dark(i): return 'dark'
+        if self.roles[i] in ('Самовбивця','Фантом','Маніяк','Чаклун','Смерть','Отруювач','Найманець','Ляльковод'): return 'neutral'
+        return 'light'
     def check(self):
         dark=sum(self.dark(i) for i in self.alive)
         light=len(self.alive)-dark
@@ -63,7 +70,7 @@ class Game:
         if self.winner: self.phase='end'
     def night_targets(self,i):
         role=self.roles[i]
-        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця'): return []
+        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив'): return []
         choices=set(self.alive)-{i}
         if role in ('Дон','Мафія'): choices={j for j in choices if not self.dark(j)}
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
@@ -90,6 +97,7 @@ class Game:
                 if i==1 and self.roles[i]=='Спокусниця':
                     result.append('Перевірка: '+self.names[j]+(' має активну здібність' if self.roles[j] in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця') else ' не має активної нічної здібності'))
             actions={i:j for i,j in actions.items() if i not in blocked}
+            self.last_visits={j:[i for i,t in actions.items() if t==j] for j in self.alive}
             votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
             saved=None
             disguised={j for i,j in actions.items() if self.roles[i]=='Адвокат'}
@@ -99,10 +107,25 @@ class Game:
                     saved=j
                     if i==j: self.last_heal[i]=self.round
                 elif role=='Провокатор': self.extra_votes[j]+=1
+                elif role=='Мандрівник':
+                    visitors=[v for v in self.last_visits.get(j,[]) if v!=i]
+                    if i==1: result.append('Перевірка: '+self.names[j]+' — '+(self.names[rng.choice(visitors)] if visitors else 'відвідувачів не помічено'))
+                elif role=='Детектив':
+                    visited=any(v!=i for v in self.last_visits.get(j,[]))
+                    if i==1: result.append('Перевірка: '+self.names[j]+(' — були відвідувачі' if visited else ' — відвідувачів не було'))
+                elif role=='Репортерка':
+                    others=sorted(self.alive-{i,j})
+                    if others:
+                        other=rng.choice(others)
+                        same=self.faction(j)==self.faction(other)
+                        if i==1: result.append('Перевірка: '+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
                 elif role=='Слідчий':
                     shown='Мирний житель' if j in disguised else self.roles[j]
                     self.knowledge[j]=self.dark(j) and j not in disguised
-                    if i==1: result.append('Перевірка: '+self.names[j]+' — '+shown)
+                    self.investigations[j]=shown
+                    if i==1 or (1 in self.alive and self.roles[1]=='Детектив'): result.append('Перевірка: '+self.names[j]+' — '+shown)
+            if 1 in self.alive and self.roles[1]=='Фельдшер' and saved is not None:
+                result.append('Перевірка: Лікар обрав '+self.names[saved])
             if votes:
                 top=max(votes.values())
                 tied=[j for j,v in votes.items() if v==top]
@@ -147,6 +170,9 @@ class Game:
                 yes+=int(rng.random()<probability)
             if yes>len(eligible)/2:
                 self.alive.remove(self.accused)
+                if self.roles[self.accused]=='Самовбивця':
+                    self.personal_winners.add(self.accused)
+                    result.append('Особиста перемога: '+self.names[self.accused])
                 result.append(f'Вигнано: {self.names[self.accused]} — {self.roles[self.accused]}')
             else: result.append('Виправдано: '+self.names[self.accused])
             result.append(f'За вигнання: {yes} із {len(eligible)}')
@@ -154,5 +180,11 @@ class Game:
         if not any(self.roles[i]=='Дон' for i in self.alive):
             successor=next((i for i in sorted(self.alive) if self.roles[i]=='Мафія'),None)
             if successor is not None: self.roles[successor]='Дон'
+        for predecessor,successor_role in [('Слідчий','Детектив'),('Лікар','Фельдшер')]:
+            if not any(self.roles[i]==predecessor for i in self.alive):
+                successor=next((i for i in sorted(self.alive) if self.roles[i]==successor_role),None)
+                if successor is not None:
+                    self.roles[successor]=predecessor
+                    if successor==1: result.append('Перевірка: Твоя нова роль — '+predecessor)
         self.check()
         return '\n'.join(result)
