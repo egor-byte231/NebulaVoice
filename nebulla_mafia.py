@@ -42,6 +42,9 @@ def install(dp,owner):
         result='🎩 Гра розпочалася!'
         try:
             await bot.send_message(private,'🎭 Твоя роль: '+game.roles[1])
+            if game.roles[1] in ('Дон','Мафія','Адвокат','Чорна вдова'):
+                allies=[game.names[i]+' — '+game.roles[i] for i in sorted(game.alive-{1}) if game.dark(i) and game.roles[i]!='Провокатор']
+                await bot.send_message(private,'Твої союзники: '+(', '.join(allies) if allies else 'немає'))
             if 1 in game.contracts:
                 await bot.send_message(private,'Секретний контракт: '+game.names[game.contracts[1]])
             if 1 in game.puppet_goals:
@@ -71,6 +74,10 @@ def install(dp,owner):
                 if phase=='night' and game.roles[1]=='Адвокат':
                     allies=sorted({divmod(i-3000,16)[0] for i in targets})
                     rows=[[(game.names[i],f'law:{state["phase_key"]}:{i}')] for i in allies]
+                state['puppet_first']=None
+                if phase=='night' and game.roles[1]=='Ляльковод':
+                    voters=sorted({divmod(i-5000,36)[0] for i in targets})
+                    rows=[[(game.names[i],f'puppet:{state["phase_key"]}:{i}')] for i in voters]
                 stop=[('⏹ Завершити гру','stop:'+token)]
                 state['action_chat']=group if phase=='trial' else private
                 sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
@@ -137,10 +144,10 @@ def install(dp,owner):
     @router.callback_query(F.data.startswith('mafb:'))
     async def action(c):
         key=c.data.split(':',1)[1]
-        if c.from_user.id!=owner and (c.from_user.id!=state.get('player') or not key.startswith(('turn:','stop:','pair:','law:'))):
+        if c.from_user.id!=owner and (c.from_user.id!=state.get('player') or not key.startswith(('turn:','stop:','pair:','law:','puppet:'))):
             await c.answer('Недоступно',show_alert=True)
             return
-        if key.startswith(('turn:','stop:','pair:','law:')) and c.from_user.id!=state.get('player'):
+        if key.startswith(('turn:','stop:','pair:','law:','puppet:')) and c.from_user.id!=state.get('player'):
             await c.answer('Це не твоя партія',show_alert=True)
             return
         await c.answer()
@@ -191,6 +198,17 @@ def install(dp,owner):
             if c.from_user.id==owner:
                 await c.bot.send_message(owner,'Меню Мафії',reply_markup=menu())
             return
+        elif key.startswith('puppet:'):
+            game=state.get('game')
+            if not game or game.phase!='night' or game.roles[1]!='Ляльковод' or state.get('night_announced'): return
+            phase_key,first=key[7:].rsplit(':',1)
+            if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat') or not first.isdigit(): return
+            first=int(first)
+            choices=[i for i in game.targets() if divmod(i-5000,36)[0]==first]
+            if not choices: return
+            state['puppet_first']=first
+            await c.message.edit_reply_markup(reply_markup=keyboard([[(game.names[divmod(i-5000,36)[1]],f'turn:{phase_key}:{i}')] for i in choices]))
+            return
         elif key.startswith('law:'):
             game=state.get('game')
             if not game or game.phase!='night' or game.roles[1]!='Адвокат' or state.get('night_announced'): return
@@ -222,6 +240,7 @@ def install(dp,owner):
                 if game.phase=='night' and state.get('night_announced'): return
                 if game.phase=='night' and game.roles[1]=='Репортерка' and divmod(int(target)-1000,36)[0]!=state.get('reporter_first'): return
                 if game.phase=='night' and game.roles[1]=='Адвокат' and divmod(int(target)-3000,16)[0]!=state.get('lawyer_first'): return
+                if game.phase=='night' and game.roles[1]=='Ляльковод' and divmod(int(target)-5000,36)[0]!=state.get('puppet_first'): return
                 state['choice']=int(target)
                 if game.phase=='night':
                     state['night_announced']=True
