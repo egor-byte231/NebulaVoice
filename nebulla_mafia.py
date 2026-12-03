@@ -50,14 +50,14 @@ def install(dp,owner):
                 await bot.send_message(private,'Твоя ціль — знайти Спокусницю.')
             while state.get('token')==token:
                 public=result+'\n\nРаунд: '+str(game.round)+'\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
-                if game.winner or 1 not in game.alive:
+                if game.winner or (1 not in game.alive and game.phase!='sabotage'):
                     await bot.send_message(group,public+'\n'+('Перемога: '+game.winner if game.winner else game.names[1]+' вибув. Гру завершено.'))
                     await bot.send_message(private,'Гру завершено.',reply_markup=menu() if private==owner else None)
                     return
                 phase=game.phase
-                duration={'night':20,'day':15,'vote':20,'trial':15}[phase]
+                duration={'night':20,'day':15,'vote':20,'trial':15,'sabotage':20}[phase]
                 targets=game.targets()
-                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,'')}[phase]
+                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'sabotage':'Диверсант обирає жертву.'}[phase]
                 state['group']=group
                 state['night_announced']=False
                 state['choice']=None
@@ -77,7 +77,7 @@ def install(dp,owner):
                 if phase=='night' and any(game.roles[i]=='Мирний житель' for i in game.alive):
                     await announce_role(bot,group,game,'Мирний житель')
                 secret=None
-                if phase in ('night','vote'):
+                if phase in ('night','vote','sabotage'):
                     prompt='Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
                     secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
                 night_actions={}
