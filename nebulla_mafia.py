@@ -131,7 +131,7 @@ def install(dp,owner):
         old=state.get('task')
         if old and not old.done(): old.cancel()
         state['player']=m.from_user.id
-        state['game']=Game()
+        state['game']=Game(ratio=state['ratio'])
         state['token']=secrets.token_hex(4)
         state['task']=asyncio.create_task(run_game(m,state['game'],state['token']))
     @router.callback_query(F.data.startswith('mafb:'))
@@ -169,7 +169,7 @@ def install(dp,owner):
                 await c.message.answer('⚙️ Налаштування партії',reply_markup=setup_menu())
                 return
             try:
-                game=Game(state['test_count'],state['test_role'])
+                game=Game(state['test_count'],state['test_role'],state['ratio'])
             except ValueError as exc:
                 await c.message.answer(str(exc),reply_markup=setup_menu())
                 return
@@ -250,13 +250,7 @@ def install(dp,owner):
             msg='Тестовий ліміт: '+str(state['limit'])+' (не придбаний преміум)'
         elif key=='deal':
             n=state['limit']
-            dark=max(1,n//(state['ratio']+1))
-            roles=['Дон']+['Мафія']*(dark-1)
-            for role,threshold in THRESHOLDS.items():
-                if n>=threshold and role not in ('Чаклун','Провокатор') and role not in ROLES['Темний клан'] and len(roles)<n-1:
-                    roles.append(role)
-            roles+=['Мирний житель']*(n-len(roles))
-            random.SystemRandom().shuffle(roles)
+            roles=list(Game(n,ratio=state['ratio']).roles.values())
             msg='🧪 Симуляція (не справжня партія)\n'+'\n'.join(f'{i+1}. {r}' for i,r in enumerate(roles))
         else:
             return
