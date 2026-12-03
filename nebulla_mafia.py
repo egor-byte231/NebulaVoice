@@ -23,7 +23,7 @@ def install(dp,owner):
     router.message.filter((F.from_user.id==owner) | (F.chat.id==test_group))
     router.callback_query.filter(F.data.startswith('mafb:'))
     state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
-    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Мандрівник','Детектив','Репортерка','Фельдшер','Самовбивця','Маніяк','Диверсант','Чаклун','Отруювач']
+    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Мандрівник','Детектив','Репортерка','Фельдшер','Самовбивця','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець']
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('⬅️ Назад','testback')]])
     def menu():
@@ -42,6 +42,8 @@ def install(dp,owner):
         result='🎩 Гра розпочалася!'
         try:
             await bot.send_message(private,'🎭 Твоя роль: '+game.roles[1])
+            if 1 in game.contracts:
+                await bot.send_message(private,'Секретний контракт: '+game.names[game.contracts[1]])
             while state.get('token')==token:
                 public=result+'\n\nРаунд: '+str(game.round)+'\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
                 if game.winner or 1 not in game.alive:
