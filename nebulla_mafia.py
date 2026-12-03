@@ -188,12 +188,12 @@ def install(dp,owner):
             if state.get('token')==token:
                 state['phase_key']=None
                 state['game']=None
-    @router.message(Command('mafia'), F.chat.type=='private', F.from_user.id==owner)
+    @router.message(Command('mafia'), F.from_user.id==owner, (F.chat.type=='private') | (F.chat.id==test_group))
     async def open_mafia(m):
         await m.answer('🎩 Nebulla Mafia · закритий стенд власника\nКаталог і тест розподілу ролей. Доступна базова симуляція партії. Реальні партії та платежі ще недоступні.',reply_markup=menu())
     @router.message(Command('game'), F.chat.type.in_({'group','supergroup'}))
     async def group_game(m):
-        if m.from_user.id!=owner and m.chat.id!=test_group: return
+        if m.chat.id!=test_group: return
         if state.get('task') and not state['task'].done():
             await m.answer('Партія вже триває.')
             return
@@ -219,7 +219,7 @@ def install(dp,owner):
             return
         await c.answer()
         if key in ('play','testback','testrole','testcount','teststart') or key.startswith(('tr:','tc:')):
-            if c.from_user.id!=owner or c.message.chat.type!='private': return
+            if c.from_user.id!=owner or (c.message.chat.type!='private' and c.message.chat.id!=test_group): return
             if key=='testback':
                 await c.message.edit_text('Меню Мафії',reply_markup=menu())
                 return
@@ -319,7 +319,7 @@ def install(dp,owner):
             else:
                 await c.bot.send_message(c.from_user.id,'Хід прийнято. Очікуй завершення фази.')
             return
-        elif c.message.chat.type!='private':
+        elif c.message.chat.type!='private' and c.message.chat.id!=test_group:
             return
         elif key=='roles':
             msg='\n\n'.join(k+':\n'+', '.join(v) for k,v in ROLES.items())
