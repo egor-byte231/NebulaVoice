@@ -770,10 +770,8 @@ def broadcast_body(d, hours=0, expires=None):
     from aiogram.types import MessageEntity
     def units(value):
         return len(value.encode('utf-16-le'))//2
-    prefix='📢 Оповіщення від Nebulla\n\n'
-    result=prefix+d['body']
-    entities=[MessageEntity(type='bold',offset=units('📢 '),length=units('Оповіщення від Nebulla'))]
-    entities.extend(e.model_copy(update={'offset':e.offset+units(prefix)}) for e in d.get('entities',[]))
+    result=d['body']
+    entities=list(d.get('entities',[]))
     if hours and expires:
         from zoneinfo import ZoneInfo
         date=datetime.datetime.fromtimestamp(expires,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
