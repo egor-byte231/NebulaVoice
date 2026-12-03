@@ -55,7 +55,9 @@ def install(dp,owner):
                 public=result+'\n\nРаунд: '+str(game.round)+'\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive))
                 if game.winner or (1 not in game.alive and game.phase!='sabotage'):
                     await bot.send_message(group,public+'\n'+('Перемога: '+game.winner if game.winner else game.names[1]+' вибув. Гру завершено.'))
-                    await bot.send_message(private,'Гру завершено.',reply_markup=menu() if private==owner else None)
+                    await bot.send_message(private,'Гру завершено.'+('\nТвоя особиста перемога!' if 1 in game.personal_winners else ''),reply_markup=menu() if private==owner else None)
+                    if game.personal_winners:
+                        await bot.send_message(group,'🏆 Особисті перемоги: '+', '.join(game.names[i] for i in sorted(game.personal_winners)))
                     return
                 phase=game.phase
                 duration={'night':20,'day':15,'vote':20,'trial':15,'sabotage':20,'inherit':20}[phase]
