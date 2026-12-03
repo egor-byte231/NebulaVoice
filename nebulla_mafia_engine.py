@@ -70,6 +70,7 @@ class Game:
     def targets(self):
         if self.phase=='night':
             return self.night_targets(1)
+        if self.phase=='sabotage': return sorted(self.alive)
         if self.phase=='vote': return sorted(self.alive-{1})
         if self.phase=='trial':
             options=[0,1] if self.accused!=1 else []
@@ -134,7 +135,7 @@ class Game:
         choices=self.night_targets(i)
         return rng.choice(choices) if choices else None
     def advance(self,target,night_actions=None):
-        if self.phase=='end' or 1 not in self.alive or (target is not None and target not in self.targets()):
+        if self.phase=='end' or (1 not in self.alive and self.phase!='sabotage') or (target is not None and target not in self.targets()):
             raise ValueError('Недоступний хід')
         result=[]
         alive_before=set(self.alive)
@@ -275,6 +276,12 @@ class Game:
                     if actor==1 and candidates: result.append('Перевірка: Нова ціль — '+self.names[self.phantom_goals[actor]])
             self.night_dead=alive_before-self.alive
             self.phase='day'
+        elif self.phase=='sabotage':
+            victim=target if target is not None else (rng.choice(sorted(self.alive)) if self.alive else None)
+            if victim is not None:
+                self.alive.remove(victim)
+                result.append('Диверсант усунув '+self.names[victim]+': '+self.roles[victim])
+            self.phase='night'; self.round+=1
         elif self.phase=='day':
             self.phase='vote'
             result.append('Обговорення завершено. Починається голосування.')
@@ -332,6 +339,9 @@ class Game:
                 self.exiled.add(self.accused)
                 for actor,goals in self.puppet_goals.items():
                     if goals<=self.exiled: self.personal_winners.add(actor)
+                if self.roles[self.accused]=='Диверсант' and self.accused==1 and self.alive:
+                    self.phase='sabotage'
+                    return 'Вигнано Диверсанта. Очікуємо вибір жертви.'
                 if self.roles[self.accused]=='Диверсант':
                     choices=sorted(self.alive)
                     if choices:
