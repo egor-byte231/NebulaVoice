@@ -8,7 +8,12 @@ class MafiaTests(unittest.TestCase):
                 with self.subTest(count=count,ratio=ratio):
                     game=Game(count,ratio=ratio)
                     self.assertEqual(len(game.roles),count)
-                    self.assertEqual(sum(game.dark(i) for i in game.alive),max(1,count//(ratio+1)))
+                    core=max(1,count//(ratio+1))
+                    roles=list(game.roles.values())
+                    self.assertEqual(sum(game.dark(i) for i in game.alive),core+int(count>=17)+int(count>=18))
+                    self.assertEqual(roles.count('Мафія'),core-1)
+                    self.assertEqual(roles.count('Адвокат')+roles.count('Провокатор'),int(count>=17))
+                    self.assertEqual(roles.count('Чорна вдова'),int(count>=18))
                     self.assertEqual(list(game.roles.values()).count('Дон'),1)
 
     def test_simulations(self):
