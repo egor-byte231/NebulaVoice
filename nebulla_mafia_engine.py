@@ -7,15 +7,20 @@ class Game:
         if not 4 <= count <= 35:
             raise ValueError('Кількість гравців: 4–35')
         dark=max(1,count//4)
-        if selected_role=='Мафія':
-            dark=max(2,dark)
-            if count<5: raise ValueError('Для Мафії потрібно від 5 гравців')
         roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
-        if count>=6 or selected_role=='Слідчий':
-            roles.append('Слідчий')
-        for role,minimum in [('Фартовий',5),('Спокусниця',8),('Провокатор',17),('Адвокат',17),('Чорна вдова',18)]:
-            if (count>=minimum or selected_role==role) and len(roles)<count-1:
+        thresholds=[('Фартовий',5),('Слідчий',6),('Спокусниця',8),('Самовбивця',9),('Мандрівник',10),('Диверсант',12),('Репортерка',13),('Фантом',14),('Детектив',15),('Фельдшер',18),('Ангел',20),('Смерть',20),('Отруювач',22),('Найманець',24),('Ляльковод',25)]
+        for pair,minimum in [(('Маніяк','Чаклун'),16),(('Адвокат','Провокатор'),17)]:
+            if count>=minimum:
+                role=selected_role if selected_role in pair else rng.choice(pair)
+                if minimum==17:
+                    if 'Мафія' in roles: roles[roles.index('Мафія')]=role
+                else: thresholds.append((role,minimum))
+        if count>=18 and 'Мафія' in roles:
+            roles[roles.index('Мафія')]='Чорна вдова'
+        for role,minimum in sorted(thresholds,key=lambda x:x[1]):
+            if count>=minimum and len(roles)<count-1:
                 roles.append(role)
+        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
@@ -79,11 +84,11 @@ class Game:
                     j=self.night_choice(i)
                     if j is not None: actions[i]=j
             if target is not None: actions[1]=target
-            blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова')}
+            blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова') and not (self.roles[i]=='Спокусниця' and self.roles[j]=='Дон' and actions.get(j)==i)}
             for i,j in actions.items():
                 self.last_target[i]=j
                 if i==1 and self.roles[i]=='Спокусниця':
-                    result.append('Перевірка: '+self.names[j]+(' має активну здібність' if self.night_targets(j) else ' не має доступної нічної дії'))
+                    result.append('Перевірка: '+self.names[j]+(' має активну здібність' if self.roles[j] in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця') else ' не має активної нічної здібності'))
             actions={i:j for i,j in actions.items() if i not in blocked}
             votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
             saved=None
