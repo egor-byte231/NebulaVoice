@@ -23,7 +23,7 @@ def install(dp,owner):
     router.message.filter((F.from_user.id==owner) | (F.chat.id==test_group))
     router.callback_query.filter(F.data.startswith('mafb:'))
     state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
-    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель']
+    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова']
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('⬅️ Назад','testback')]])
     def menu():
@@ -70,7 +70,7 @@ def install(dp,owner):
                 if phase=='night':
                     loop=asyncio.get_running_loop()
                     start=loop.time()
-                    actors=[i for i in game.alive if i!=1 and game.roles[i] in ('Дон','Мафія','Лікар','Слідчий')]
+                    actors=[i for i in game.alive if i!=1 and game.night_targets(i)]
                     schedule=sorted((random.uniform(2,duration-3),i) for i in actors)
                     for delay,i in schedule:
                         await asyncio.sleep(max(0,start+delay-loop.time()))

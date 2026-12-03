@@ -13,6 +13,9 @@ class Game:
         roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
         if count>=6 or selected_role=='Слідчий':
             roles.append('Слідчий')
+        for role,minimum in [('Фартовий',5),('Спокусниця',8),('Провокатор',17),('Адвокат',17),('Чорна вдова',18)]:
+            if (count>=minimum or selected_role==role) and len(roles)<count-1:
+                roles.append(role)
         roles+=['Мирний житель']*(count-len(roles))
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
@@ -26,6 +29,10 @@ class Game:
         self.phase='night'
         self.round=1
         self.self_healed=False
+        self.last_heal={}
+        self.last_target={}
+        self.extra_votes=Counter()
+        self.private_results=[]
         self.winner=None
         names=['Ти','Андрій','Олена','Дмитро','Софія','Іван','Марія','Артем','Максим','Анна','Олексій','Катерина','Роман','Юлія','Віктор','Ірина','Богдан','Наталія','Павло','Оксана','Денис','Валерія','Сергій','Дарина','Микола','Вікторія','Тарас','Христина','Олег','Аліна','Владислав','Поліна','Євген','Лілія','Руслан']
         self.names=dict(enumerate(names[:count],1))
@@ -34,63 +41,79 @@ class Game:
         self.accused=None
     def targets(self):
         if self.phase=='night':
-            role=self.roles[1]
-            if role=='Мирний житель': return []
-            return [i for i in sorted(self.alive) if (i!=1 or (role=='Лікар' and not self.self_healed)) and not (self.dark(1) and self.dark(i))]
+            return self.night_targets(1)
         if self.phase=='vote': return sorted(self.alive-{1})
         if self.phase=='trial': return [0,1] if self.accused!=1 else []
         return []
+    def use_luck(self):
+        self.lucky_used=True
+        return rng.random()<0.5
     def dark(self,i):
-        return self.roles[i] in ('Дон','Мафія')
+        return self.roles[i] in ('Дон','Мафія','Адвокат','Провокатор','Чорна вдова')
     def check(self):
         dark=sum(self.dark(i) for i in self.alive)
         light=len(self.alive)-dark
         if not dark: self.winner='Мирні'
         elif dark>=light: self.winner='Мафія'
         if self.winner: self.phase='end'
-    def night_choice(self,i):
+    def night_targets(self,i):
         role=self.roles[i]
-        if role not in ('Дон','Мафія','Лікар','Слідчий'): return None
-        choices=[j for j in sorted(self.alive) if j!=i and (not self.dark(j) if self.dark(i) else True)]
-        if role=='Лікар' and not self.self_healed: choices.append(i)
+        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця'): return []
+        choices=set(self.alive)-{i}
+        if role in ('Дон','Мафія'): choices={j for j in choices if not self.dark(j)}
+        if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
+        if role=='Лікар' and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
+        if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
+        return sorted(choices)
+    def night_choice(self,i):
+        choices=self.night_targets(i)
         return rng.choice(choices) if choices else None
     def advance(self,target,night_actions=None):
         if self.phase=='end' or 1 not in self.alive or (target is not None and target not in self.targets()):
             raise ValueError('Недоступний хід')
         result=[]
         if self.phase=='night':
-            actions=dict(night_actions or {})
-            for i in sorted(self.alive):
-                role=self.roles[i]
-                if role not in ('Дон','Мафія','Лікар','Слідчий'): continue
-                choices=[j for j in sorted(self.alive) if j!=i and (not self.dark(j) if self.dark(i) else True)]
-                if role=='Лікар' and not self.self_healed: choices.append(i)
-                if choices and (i!=1 or target in choices):
-                    if i==1: actions[i]=target
-                    elif night_actions is None: actions[i]=rng.choice(choices)
-            votes=Counter(j for i,j in actions.items() if self.dark(i))
-            doctor=next((i for i in actions if self.roles[i]=='Лікар'),None)
-            saved=actions.get(doctor)
-            if doctor is not None and saved==doctor: self.self_healed=True
+            actions={i:j for i,j in (night_actions or {}).items() if i in self.alive and j in self.night_targets(i)}
+            if night_actions is None:
+                for i in self.alive-{1}:
+                    j=self.night_choice(i)
+                    if j is not None: actions[i]=j
+            if target is not None: actions[1]=target
+            blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова')}
             for i,j in actions.items():
-                if self.roles[i]=='Слідчий':
-                    self.knowledge[j]=self.dark(j)
-                    if i==1: result.append('Перевірка: '+self.names[j]+' — '+self.roles[j])
+                self.last_target[i]=j
+                if i==1 and self.roles[i]=='Спокусниця':
+                    result.append('Перевірка: '+self.names[j]+(' має активну здібність' if self.night_targets(j) else ' не має доступної нічної дії'))
+            actions={i:j for i,j in actions.items() if i not in blocked}
+            votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
+            saved=None
+            disguised={j for i,j in actions.items() if self.roles[i]=='Адвокат'}
+            for i,j in actions.items():
+                role=self.roles[i]
+                if role=='Лікар':
+                    saved=j
+                    if i==j: self.last_heal[i]=self.round
+                elif role=='Провокатор': self.extra_votes[j]+=1
+                elif role=='Слідчий':
+                    shown='Мирний житель' if j in disguised else self.roles[j]
+                    self.knowledge[j]=self.dark(j) and j not in disguised
+                    if i==1: result.append('Перевірка: '+self.names[j]+' — '+shown)
             if votes:
                 top=max(votes.values())
                 tied=[j for j,v in votes.items() if v==top]
                 don=next((i for i in actions if self.roles[i]=='Дон'),None)
                 victim=actions[don] if don is not None and actions[don] in tied else rng.choice(tied)
-                if victim!=saved:
+                if victim!=saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
                     result.append(f'Вночі вибув {self.names[victim]}: {self.roles[victim]}')
-                else: result.append('Лікар врятував жертву.')
+                else: result.append('Жертва пережила напад.')
             self.phase='day'
         elif self.phase=='day':
             self.phase='vote'
             result.append('Обговорення завершено. Починається голосування.')
         elif self.phase=='vote':
-            votes=Counter()
+            votes=Counter({j:v for j,v in self.extra_votes.items() if j in self.alive})
+            self.extra_votes.clear()
             if target is not None: votes[target]+=1
             for i in sorted(self.alive-{1}):
                 choices=[j for j in sorted(self.alive-{i}) if not (self.dark(i) and self.dark(j))]
