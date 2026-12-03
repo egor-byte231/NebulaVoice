@@ -48,6 +48,7 @@ class Game:
         self.death_powers={i:set() for i in self.alive if self.roles[i]=='Смерть'}
         self.puppet_goals={i:set(rng.sample(sorted(self.alive-{i}),2)) for i in self.alive if self.roles[i]=='Ляльковод'}
         self.exiled=set()
+        self.redirects=[]
         self.phantom_goals={i:next((j for j in self.alive if self.roles[j]=='Спокусниця'),None) for i in self.alive if self.roles[i]=='Фантом'}
         self.protected_until={}
         self.contracts={i:rng.choice(sorted(self.alive-{i})) for i in self.alive if self.roles[i]=='Найманець'}
@@ -149,7 +150,7 @@ class Game:
                     self.alive.add(j)
                     result.append('Воскресіння: '+self.names[j])
                 elif role=='Ляльковод':
-                    self.extra_votes[j]+=1
+                    self.redirects.append(j)
                 elif role=='Провокатор': self.extra_votes[j]+=1
                 elif role=='Мандрівник':
                     visitors=[v for v in self.last_visits.get(j,[]) if v!=i]
@@ -214,13 +215,19 @@ class Game:
         elif self.phase=='vote':
             votes=Counter({j:v for j,v in self.extra_votes.items() if j in self.alive})
             self.extra_votes.clear()
-            if target is not None: votes[target]+=1
+            ballots={}
+            if target is not None: ballots[1]=target
             for i in sorted(self.alive-{1}):
                 choices=[j for j in sorted(self.alive-{i}) if not (self.dark(i) and self.dark(j))]
                 if not choices: continue
                 def score(j):
                     return self.suspicion[j]+(5 if self.roles[i]=='Слідчий' and self.knowledge.get(j) else 0)+rng.random()*2
-                votes[max(choices,key=score)]+=1
+                ballots[i]=max(choices,key=score)
+            for destination in self.redirects:
+                candidates=[i for i,j in ballots.items() if j!=destination and i!=destination and self.roles[i]!='Ляльковод']
+                if destination in self.alive and candidates: ballots[rng.choice(candidates)]=destination
+            self.redirects.clear()
+            votes.update(ballots.values())
             top=max(votes.values(),default=0)
             tied=[j for j,v in votes.items() if v==top]
             result.append('Голоси: '+', '.join(f'{self.names[j]} — {v}' for j,v in votes.most_common()))
@@ -249,6 +256,12 @@ class Game:
                 self.phase='night'; self.round+=1
                 return 'Дипломат скасував вирок.'
             if yes>len(eligible)/2:
+                diplomat=next((i for i in sorted(self.alive-{1}) if self.roles[i]=='Дипломат' and i not in self.diplomat_used),None)
+                if diplomat is not None and self.faction(self.accused)=='light':
+                    self.diplomat_used.add(diplomat)
+                    self.accused=None
+                    self.phase='night'; self.round+=1
+                    return 'Дипломат скасував вирок.'
                 self.alive.remove(self.accused)
                 self.exiled.add(self.accused)
                 for actor,goals in self.puppet_goals.items():
@@ -268,6 +281,8 @@ class Game:
             self.phase='night';self.round+=1
         if not any(self.roles[i]=='Дон' for i in self.alive):
             successor=next((i for i in sorted(self.alive) if self.roles[i]=='Мафія'),None)
+            if successor is None:
+                successor=next((i for i in sorted(self.alive) if self.roles[i]=='Чорна вдова'),None)
             if successor is not None: self.roles[successor]='Дон'
         for predecessor,successor_role in [('Слідчий','Детектив'),('Лікар','Фельдшер')]:
             if not any(self.roles[i]==predecessor for i in self.alive):
