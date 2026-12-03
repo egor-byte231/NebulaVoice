@@ -70,7 +70,9 @@ class Game:
         self.suspicion=Counter()
         self.knowledge={}
         self.accused=None
+        self.history=[]
     def targets(self):
+        if 1 not in self.alive and self.phase!='sabotage': return []
         if self.phase=='night':
             return self.night_targets(1)
         if self.phase=='inherit': return [0,1]
@@ -148,7 +150,7 @@ class Game:
         choices=self.night_targets(i)
         return rng.choice(choices) if choices else None
     def advance(self,target,night_actions=None):
-        if self.phase=='end' or (1 not in self.alive and self.phase!='sabotage') or (target is not None and target not in self.targets()):
+        if self.phase=='end' or (target is not None and target not in self.targets()):
             raise ValueError('Недоступний хід')
         result=[]
         alive_before=set(self.alive)
@@ -187,6 +189,10 @@ class Game:
                 if self.roles[i]=='Маніяк' and i not in actions:
                     self.charged.add(i)
             actions={i:j for i,j in actions.items() if i not in blocked or (self.roles[i]=='Маніяк' and i in self.charged)}
+            for i,j in actions.items():
+                self.history.append(f'Ніч {self.round}: {self.names[i]} ({self.roles[i]}) → {self.names[j]}')
+            for j in sorted(blocked):
+                self.history.append(f'Ніч {self.round}: заблокована здібність — {self.names[j]}')
             self.last_visits={j:[i for i,t in actions.items() if t==j] for j in self.alive}
             votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
             saved=None
@@ -206,7 +212,9 @@ class Game:
                         if i==1: result.append('Перевірка: Ти отримав здібність лікування.')
                 elif role=='Ангел':
                     self.angel_used.add(i)
-                    if j in self.alive: self.protected_until[j]=self.round+1
+                    if j in self.alive:
+                        self.protected_until[j]=self.round+1
+                        result.append('🪽 Ангел надав захист одному з мешканців.')
                     else:
                         self.alive.add(j)
                         result.append('Ангел воскресив '+self.names[j])
@@ -260,6 +268,7 @@ class Game:
             for i,j in actions.items():
                 if self.roles[i]=='Отруювач' and j not in self.poisoned and j!=saved:
                     self.poisoned[j]=self.round+1
+                    result.append('☠️ Отруювач залишив небезпечний слід.')
             for i in actions:
                 if self.roles[i]=='Маніяк': self.charged.discard(i)
             if votes:
@@ -279,9 +288,10 @@ class Game:
             for victim in set(attacks)&self.sorcerer_reflect:
                 reflected.update(i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Маніяк','Найманець','Чаклун') or i in investigator_attacks))
             attacks.extend(reflected)
+            if reflected: result.append('🔮 Чаклун відбив напад.')
             for victim in sorted(set(attacks)):
                 if self.protected_until.get(victim,0)>=self.round or self.roles[victim]=='Чаклун':
-                    result.append('Жертва пережила напад.')
+                    result.append('🪽 Ангельський захист відвернув напад.' if self.protected_until.get(victim,0)>=self.round else '🔮 Чаклун пережив напад.')
                     continue
                 if victim!=saved and victim not in phantom_saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
@@ -291,8 +301,13 @@ class Game:
                         if goal==victim and actions.get(actor)==victim and actor in self.alive:
                             self.personal_winners.add(actor)
                             result.append('Особиста перемога: '+self.names[actor])
-                    result.append(f'Вночі вибув {self.names[victim]}: {self.roles[victim]}')
-                else: result.append('Жертва пережила напад.')
+                    result.append(f'🕯 Жертва ночі: {self.names[victim]} — {self.roles[victim]}. '+rng.choice(['Місто втратило ще одного мешканця.','Цей світанок став останнім.','Ніч залишила по собі ще одну таємницю.']))
+                    self.history.append(f'Ніч {self.round}: вибуття — {self.names[victim]}')
+                else:
+                    if victim==saved or victim in phantom_saved:
+                        result.append('💉 Лікування врятувало життя одного з мешканців.')
+                        self.history.append(f'Ніч {self.round}: врятовано — {self.names[victim]}')
+                    else: result.append('🍀 Удача допомогла пережити напад.')
             for actor,goal in list(self.phantom_goals.items()):
                 if actor in self.alive and goal not in self.alive and actor not in self.personal_winners:
                     candidates=sorted(self.alive-{actor})
@@ -310,7 +325,7 @@ class Game:
             victim=target if target is not None else (rng.choice(sorted(self.alive)) if self.alive else None)
             if victim is not None:
                 self.alive.remove(victim)
-                result.append('Диверсант усунув '+self.names[victim]+': '+self.roles[victim])
+                result.append('💥 Жертва Диверсанта: '+self.names[victim]+' — '+self.roles[victim])
             self.phase='night'; self.round+=1
         elif self.phase=='day':
             self.phase='vote'
@@ -376,7 +391,7 @@ class Game:
                     if choices:
                         victim=rng.choice(choices)
                         self.alive.remove(victim)
-                        result.append('Диверсант усунув '+self.names[victim]+': '+self.roles[victim])
+                        result.append('💥 Жертва Диверсанта: '+self.names[victim]+' — '+self.roles[victim])
                 if self.roles[self.accused]=='Самовбивця':
                     self.personal_winners.add(self.accused)
                     result.append('Особиста перемога: '+self.names[self.accused])
