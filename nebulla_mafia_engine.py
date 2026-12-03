@@ -3,16 +3,32 @@ from collections import Counter
 from random import SystemRandom
 rng=SystemRandom()
 class Game:
-    def __init__(self):
-        roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Мирний житель','Мирний житель','Мирний житель']
-        rng.shuffle(roles)
+    def __init__(self, count=8, selected_role=None):
+        if not 4 <= count <= 35:
+            raise ValueError('Кількість гравців: 4–35')
+        dark=max(1,count//4)
+        if selected_role=='Мафія':
+            dark=max(2,dark)
+            if count<5: raise ValueError('Для Мафії потрібно від 5 гравців')
+        roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
+        if count>=6 or selected_role=='Слідчий':
+            roles.append('Слідчий')
+        roles+=['Мирний житель']*(count-len(roles))
+        if selected_role is not None:
+            if selected_role not in roles: raise ValueError('Роль недоступна')
+            roles.remove(selected_role)
+            rng.shuffle(roles)
+            roles.insert(0,selected_role)
+        else:
+            rng.shuffle(roles)
         self.roles=dict(enumerate(roles,1))
         self.alive=set(self.roles)
         self.phase='night'
         self.round=1
         self.self_healed=False
         self.winner=None
-        self.names=dict(enumerate(['Ти','Андрій','Олена','Дмитро','Софія','Іван','Марія','Артем'],1))
+        names=['Ти','Андрій','Олена','Дмитро','Софія','Іван','Марія','Артем','Максим','Анна','Олексій','Катерина','Роман','Юлія','Віктор','Ірина','Богдан','Наталія','Павло','Оксана','Денис','Валерія','Сергій','Дарина','Микола','Вікторія','Тарас','Христина','Олег','Аліна','Владислав','Поліна','Євген','Лілія','Руслан']
+        self.names=dict(enumerate(names[:count],1))
         self.suspicion=Counter()
         self.knowledge={}
         self.accused=None

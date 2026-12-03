@@ -22,7 +22,10 @@ def install(dp,owner):
     test_group=-1003926014033
     router.message.filter((F.from_user.id==owner) | (F.chat.id==test_group))
     router.callback_query.filter(F.data.startswith('mafb:'))
-    state={'mode':0,'ratio':3,'limit':12}
+    state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
+    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель']
+    def setup_menu():
+        return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('⬅️ Назад','testback')]])
     def menu():
         return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
     async def announce_role(bot,group,game,role):
@@ -127,11 +130,39 @@ def install(dp,owner):
             await c.answer('Це не твоя партія',show_alert=True)
             return
         await c.answer()
-        if key=='play' and c.message.chat.type=='private':
+        if key in ('play','testback','testrole','testcount','teststart') or key.startswith(('tr:','tc:')):
+            if c.from_user.id!=owner or c.message.chat.type!='private': return
+            if key=='testback':
+                await c.message.answer('Меню Мафії',reply_markup=menu())
+                return
+            if key=='testrole':
+                await c.message.answer('Обери роль. Доступні реалізовані ролі.',reply_markup=keyboard([[('🎲 Випадкова','tr:random')]]+[[(r,'tr:'+str(i))] for i,r in enumerate(test_roles)]+[[('⬅️ Назад','play')]]))
+                return
+            if key=='testcount':
+                values=list(range(4,36))
+                await c.message.answer('Обери загальну кількість гравців:',reply_markup=keyboard([[(str(n),'tc:'+str(n)) for n in values[i:i+4]] for i in range(0,len(values),4)]+[[('⬅️ Назад','play')]]))
+                return
+            if key.startswith('tr:'):
+                value=key[3:]
+                if value=='random': state['test_role']=None
+                elif value.isdigit() and int(value)<len(test_roles): state['test_role']=test_roles[int(value)]
+                else: return
+            if key.startswith('tc:'):
+                value=key[3:]
+                if not value.isdigit() or not 4<=int(value)<=35: return
+                state['test_count']=int(value)
+            if key!='teststart':
+                await c.message.answer('⚙️ Налаштування партії',reply_markup=setup_menu())
+                return
+            try:
+                game=Game(state['test_count'],state['test_role'])
+            except ValueError as exc:
+                await c.message.answer(str(exc),reply_markup=setup_menu())
+                return
             old=state.get('task')
             if old and not old.done(): old.cancel()
             state['player']=owner
-            state['game']=Game()
+            state['game']=game
             state['token']=secrets.token_hex(4)
             state['task']=asyncio.create_task(run_game(c.message,state['game'],state['token']))
             return
