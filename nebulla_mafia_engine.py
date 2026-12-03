@@ -120,11 +120,15 @@ class Game:
         if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
         if role=='Чаклун': return [9100,9101]+sorted(choices)
+        if role=='Ляльковод': return [5000+a*36+b for a in sorted(choices) for b in sorted(self.alive-{a})]
         if role=='Адвокат': return [3000+j*16+k for j in sorted(choices) for k in range(len(LIGHT_DISGUISES))]
         if role=='Репортерка': return [1000+a*36+b for a in sorted(choices) for b in sorted(choices) if a<b]
         if role=='Слідчий': return sorted(choices)+[100+j for j in sorted(choices)]
         return sorted(choices)
     def action_label(self,i,action):
+        if self.roles[i]=='Ляльковод':
+            a,b=divmod(action-5000,36)
+            return self.names[a]+' → '+self.names[b]
         if action==9100: return 'Пробачити нападника'
         if action==9101: return 'Відбити напад'
         if self.roles[i]=='Адвокат':
@@ -163,6 +167,8 @@ class Game:
                     if j==9101: self.sorcerer_reflect.add(i)
                     else: self.sorcerer_reflect.discard(i)
                     del actions[i]
+            puppet_choices={i:divmod(j-5000,36) for i,j in actions.items() if self.roles[i]=='Ляльковод'}
+            actions={i:(puppet_choices[i][0] if i in puppet_choices else j) for i,j in actions.items()}
             lawyer_choices={i:divmod(j-3000,16) for i,j in actions.items() if self.roles[i]=='Адвокат'}
             actions={i:(lawyer_choices[i][0] if i in lawyer_choices else j) for i,j in actions.items()}
             reporter_pairs={i:divmod(j-1000,36) for i,j in actions.items() if self.roles[i]=='Репортерка'}
@@ -207,7 +213,7 @@ class Game:
                     self.alive.add(j)
                     result.append('Воскресіння: '+self.names[j])
                 elif role=='Ляльковод':
-                    self.redirects.append(j)
+                    self.redirects.append(puppet_choices[i])
                 elif role=='Провокатор': self.extra_votes[j]+=1
                 elif role=='Мандрівник':
                     visitors=[v for v in self.last_visits.get(j,[]) if v!=i]
@@ -317,9 +323,8 @@ class Game:
                 def score(j):
                     return self.suspicion[j]+(5 if self.roles[i]=='Слідчий' and self.knowledge.get(j) else 0)+rng.random()*2
                 ballots[i]=max(choices,key=score)
-            for destination in self.redirects:
-                candidates=[i for i,j in ballots.items() if j!=destination and i!=destination and self.roles[i]!='Ляльковод']
-                if destination in self.alive and candidates: ballots[rng.choice(candidates)]=destination
+            for voter,destination in self.redirects:
+                if voter in ballots and destination in self.alive and voter!=destination: ballots[voter]=destination
             self.redirects.clear()
             votes.update(ballots.values())
             top=max(votes.values(),default=0)
