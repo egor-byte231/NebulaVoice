@@ -45,6 +45,7 @@ class Game:
         self.personal_winners=set()
         self.charged=set()
         self.sorcerer_active=set()
+        self.widow_declined=set()
         self.sorcerer_reflect=set()
         self.poisoned={}
         self.angel_used=set()
@@ -71,6 +72,7 @@ class Game:
     def targets(self):
         if self.phase=='night':
             return self.night_targets(1)
+        if self.phase=='inherit': return [0,1]
         if self.phase=='sabotage': return sorted(self.alive)
         if self.phase=='vote': return sorted(self.alive-{1})
         if self.phase=='trial':
@@ -289,6 +291,12 @@ class Game:
                     if actor==1 and candidates: result.append('Перевірка: Нова ціль — '+self.names[self.phantom_goals[actor]])
             self.night_dead=alive_before-self.alive
             self.phase='day'
+        elif self.phase=='inherit':
+            if target==1:
+                self.roles[1]='Дон'
+                result.append('Перевірка: Ти успадкувала роль Дона.')
+            else: self.widow_declined.add(1)
+            self.phase=self.inherit_resume
         elif self.phase=='sabotage':
             victim=target if target is not None else (rng.choice(sorted(self.alive)) if self.alive else None)
             if victim is not None:
@@ -369,9 +377,13 @@ class Game:
             result.append(f'За вигнання: {yes} із {len(eligible)}')
             self.phase='night';self.round+=1
         if not any(self.roles[i]=='Дон' for i in self.alive):
-            successor=next((i for i in sorted(self.alive) if self.roles[i]=='Мафія'),None)
-            if successor is None:
-                successor=next((i for i in sorted(self.alive) if self.roles[i]=='Чорна вдова'),None)
+            widow=next((i for i in sorted(self.alive) if self.roles[i]=='Чорна вдова' and i not in self.widow_declined),None)
+            if widow==1 and self.phase!='inherit':
+                self.inherit_resume=self.phase
+                self.phase='inherit'
+                return '\n'.join(result)
+            successor=widow if widow is not None and rng.random()<0.5 else next((i for i in sorted(self.alive) if self.roles[i]=='Мафія'),None)
+            if widow is not None and successor!=widow: self.widow_declined.add(widow)
             if successor is not None: self.roles[successor]='Дон'
         for predecessor,successor_role in [('Слідчий','Детектив'),('Лікар','Фельдшер')]:
             if not any(self.roles[i]==predecessor for i in self.alive):
