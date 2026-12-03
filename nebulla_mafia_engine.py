@@ -64,6 +64,7 @@ class Game:
         self.last_visits={}
         self.investigations={}
         self.winner=None
+        self.last_population_change_round=1
         names=['Ти','Андрій','Олена','Дмитро','Софія','Іван','Марія','Артем','Максим','Анна','Олексій','Катерина','Роман','Юлія','Віктор','Ірина','Богдан','Наталія','Павло','Оксана','Денис','Валерія','Сергій','Дарина','Микола','Вікторія','Тарас','Христина','Олег','Аліна','Владислав','Поліна','Євген','Лілія','Руслан']
         self.names=dict(enumerate(names[:count],1))
         self.suspicion=Counter()
@@ -98,6 +99,8 @@ class Game:
             self.personal_winners.update(killers)
         elif not dark and not killers: self.winner='Мирні'
         elif dark>=len(self.alive)-dark and not killers: self.winner='Мафія'
+        if not self.winner and self.round-self.last_population_change_round>=10:
+            self.winner='Нічия'
         if self.winner:
             self.personal_winners.update(i for i in self.alive if self.roles[i]=='Отруювач')
             self.phase='end'
@@ -398,6 +401,7 @@ class Game:
                     if successor==1: result.append('Перевірка: Твоя нова роль — '+predecessor)
         for i in self.alive:
             if self.roles[i]=='Смерть': self.death_tokens[i]+=len(alive_before-self.alive)
+        if alive_before!=self.alive: self.last_population_change_round=self.round
         self.check()
         if self.winner:
             self.personal_winners.update(i for i,powers in self.death_powers.items() if i in self.alive and powers=={'revive','attack'})
