@@ -67,6 +67,10 @@ def install(dp,owner):
                 if phase=='night' and game.roles[1]=='Репортерка':
                     firsts=sorted({divmod(i-1000,36)[0] for i in targets})
                     rows=[[(game.names[i],f'pair:{state["phase_key"]}:{i}')] for i in firsts]
+                state['lawyer_first']=None
+                if phase=='night' and game.roles[1]=='Адвокат':
+                    allies=sorted({divmod(i-3000,16)[0] for i in targets})
+                    rows=[[(game.names[i],f'law:{state["phase_key"]}:{i}')] for i in allies]
                 stop=[('⏹ Завершити гру','stop:'+token)]
                 state['action_chat']=group if phase=='trial' else private
                 sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
@@ -133,10 +137,10 @@ def install(dp,owner):
     @router.callback_query(F.data.startswith('mafb:'))
     async def action(c):
         key=c.data.split(':',1)[1]
-        if c.from_user.id!=owner and (c.from_user.id!=state.get('player') or not key.startswith(('turn:','stop:','pair:'))):
+        if c.from_user.id!=owner and (c.from_user.id!=state.get('player') or not key.startswith(('turn:','stop:','pair:','law:'))):
             await c.answer('Недоступно',show_alert=True)
             return
-        if key.startswith(('turn:','stop:','pair:')) and c.from_user.id!=state.get('player'):
+        if key.startswith(('turn:','stop:','pair:','law:')) and c.from_user.id!=state.get('player'):
             await c.answer('Це не твоя партія',show_alert=True)
             return
         await c.answer()
@@ -187,6 +191,17 @@ def install(dp,owner):
             if c.from_user.id==owner:
                 await c.bot.send_message(owner,'Меню Мафії',reply_markup=menu())
             return
+        elif key.startswith('law:'):
+            game=state.get('game')
+            if not game or game.phase!='night' or game.roles[1]!='Адвокат' or state.get('night_announced'): return
+            phase_key,first=key[4:].rsplit(':',1)
+            if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat'): return
+            first=int(first)
+            choices=[i for i in game.targets() if divmod(i-3000,16)[0]==first]
+            if not choices: return
+            state['lawyer_first']=first
+            await c.message.edit_reply_markup(reply_markup=keyboard([[(game.action_label(1,i).split(' — ',1)[1],f'turn:{phase_key}:{i}')] for i in choices]))
+            return
         elif key.startswith('pair:'):
             game=state.get('game')
             if not game or game.phase!='night' or game.roles[1]!='Репортерка' or state.get('night_announced'): return
@@ -206,6 +221,7 @@ def install(dp,owner):
                 if phase_key!=state.get('phase_key') or c.message.chat.id!=state.get('action_chat') or int(target) not in game.targets(): return
                 if game.phase=='night' and state.get('night_announced'): return
                 if game.phase=='night' and game.roles[1]=='Репортерка' and divmod(int(target)-1000,36)[0]!=state.get('reporter_first'): return
+                if game.phase=='night' and game.roles[1]=='Адвокат' and divmod(int(target)-3000,16)[0]!=state.get('lawyer_first'): return
                 state['choice']=int(target)
                 if game.phase=='night':
                     state['night_announced']=True
