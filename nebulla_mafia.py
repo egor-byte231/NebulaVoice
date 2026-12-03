@@ -188,14 +188,14 @@ def install(dp,owner):
         if key in ('play','testback','testrole','testcount','teststart') or key.startswith(('tr:','tc:')):
             if c.from_user.id!=owner or c.message.chat.type!='private': return
             if key=='testback':
-                await c.message.answer('Меню Мафії',reply_markup=menu())
+                await c.message.edit_text('Меню Мафії',reply_markup=menu())
                 return
             if key=='testrole':
-                await c.message.answer('Обери роль. Доступні реалізовані ролі.',reply_markup=keyboard([[('🎲 Випадкова','tr:random')]]+[[(r,'tr:'+str(i))] for i,r in enumerate(test_roles)]+[[('⬅️ Назад','play')]]))
+                await c.message.edit_text('Обери роль. Доступні реалізовані ролі.',reply_markup=keyboard([[('🎲 Випадкова','tr:random')]]+[[(r,'tr:'+str(i))] for i,r in enumerate(test_roles)]+[[('⬅️ Назад','play')]]))
                 return
             if key=='testcount':
                 values=list(range(4,36))
-                await c.message.answer('Обери загальну кількість гравців:',reply_markup=keyboard([[(str(n),'tc:'+str(n)) for n in values[i:i+4]] for i in range(0,len(values),4)]+[[('⬅️ Назад','play')]]))
+                await c.message.edit_text('Обери загальну кількість гравців:',reply_markup=keyboard([[(str(n),'tc:'+str(n)) for n in values[i:i+4]] for i in range(0,len(values),4)]+[[('⬅️ Назад','play')]]))
                 return
             if key.startswith('tr:'):
                 value=key[3:]
@@ -207,13 +207,14 @@ def install(dp,owner):
                 if not value.isdigit() or not 4<=int(value)<=35: return
                 state['test_count']=int(value)
             if key!='teststart':
-                await c.message.answer('⚙️ Налаштування партії',reply_markup=setup_menu())
+                await c.message.edit_text('⚙️ Налаштування партії',reply_markup=setup_menu())
                 return
             try:
                 game=Game(state['test_count'],state['test_role'],state['ratio'])
             except ValueError as exc:
-                await c.message.answer(str(exc),reply_markup=setup_menu())
+                await c.message.edit_text(str(exc),reply_markup=setup_menu())
                 return
+            await c.message.edit_text('🎮 Тестова партія розпочинається…',reply_markup=None)
             old=state.get('task')
             if old and not old.done(): old.cancel()
             state['player']=owner
@@ -228,8 +229,8 @@ def install(dp,owner):
             state['game']=None
             task=state.get('task')
             if task: task.cancel()
-            await c.message.answer('Гру завершено.')
-            if c.from_user.id==owner:
+            await c.message.edit_text('Гру завершено.',reply_markup=menu() if c.from_user.id==owner and c.message.chat.type=='private' else None)
+            if c.from_user.id==owner and c.message.chat.type!='private':
                 await c.bot.send_message(owner,'Меню Мафії',reply_markup=menu())
             return
         elif key.startswith('puppet:'):
@@ -307,5 +308,5 @@ def install(dp,owner):
             msg='🧪 Симуляція (не справжня партія)\n'+'\n'.join(f'{i+1}. {r}' for i,r in enumerate(roles))
         else:
             return
-        await c.message.answer(msg,reply_markup=menu())
+        await c.message.edit_text(msg,reply_markup=menu())
     dp.include_router(router)
