@@ -20,7 +20,7 @@ class Game:
         for role,minimum in sorted(thresholds,key=lambda x:x[1]):
             if count>=minimum and len(roles)<count-1:
                 roles.append(role)
-        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант') else 'Мирний житель' for r in roles]
+        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант','Чаклун','Отруювач') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
@@ -40,6 +40,7 @@ class Game:
         self.private_results=[]
         self.personal_winners=set()
         self.charged=set()
+        self.poisoned={}
         self.last_visits={}
         self.investigations={}
         self.winner=None
@@ -72,10 +73,12 @@ class Game:
             self.personal_winners.update(killers)
         elif not dark and not killers: self.winner='Мирні'
         elif dark>=len(self.alive)-dark and not killers: self.winner='Мафія'
-        if self.winner: self.phase='end'
+        if self.winner:
+            self.personal_winners.update(i for i in self.alive if self.roles[i]=='Отруювач')
+            self.phase='end'
     def night_targets(self,i):
         role=self.roles[i]
-        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк'): return []
+        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк','Отруювач'): return []
         choices=set(self.alive)-{i}
         if role in ('Дон','Мафія'): choices={j for j in choices if not self.dark(j)}
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
@@ -135,6 +138,13 @@ class Game:
             if 1 in self.alive and self.roles[1]=='Фельдшер' and saved is not None:
                 result.append('Перевірка: Лікар обрав '+self.names[saved])
             attacks=[j for i,j in actions.items() if self.roles[i]=='Маніяк']
+            for victim,due in list(self.poisoned.items()):
+                if due<=self.round:
+                    if victim in self.alive and victim!=saved: attacks.append(victim)
+                    del self.poisoned[victim]
+            for i,j in actions.items():
+                if self.roles[i]=='Отруювач' and j not in self.poisoned and j!=saved:
+                    self.poisoned[j]=self.round+1
             for i in actions:
                 if self.roles[i]=='Маніяк': self.charged.discard(i)
             if votes:
@@ -144,6 +154,9 @@ class Game:
                 victim=actions[don] if don is not None and actions[don] in tied else rng.choice(tied)
                 attacks.append(victim)
             for victim in sorted(set(attacks)):
+                if self.roles[victim]=='Чаклун':
+                    result.append('Жертва пережила напад.')
+                    continue
                 if victim!=saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
                     result.append(f'Вночі вибув {self.names[victim]}: {self.roles[victim]}')
