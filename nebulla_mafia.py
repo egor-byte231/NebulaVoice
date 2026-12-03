@@ -62,7 +62,7 @@ def install(dp,owner):
                 state['night_announced']=False
                 state['choice']=None
                 state['phase_key']=f'{token}:{game.round}:{phase}'
-                rows=[[(({0:'👎 Ні',1:'👍 Так',2:'🕊 Скасувати вирок',3:'🔄 Повторне голосування'}[i]) if phase=='trial' else game.names[i],f'turn:{state["phase_key"]}:{i}')] for i in targets]
+                rows=[[(({0:'👎 Ні',1:'👍 Так',2:'🕊 Скасувати вирок',3:'🔄 Повторне голосування'}[i]) if phase=='trial' else (game.action_label(1,i) if phase=='night' else game.names[i]),f'turn:{state["phase_key"]}:{i}')] for i in targets]
                 stop=[('⏹ Завершити гру','stop:'+token)]
                 state['action_chat']=group if phase=='trial' else private
                 sent=await bot.send_message(group,public+f'\n{label}\n⏳ {duration} с',reply_markup=keyboard((rows if phase=='trial' else [])+[stop]))
