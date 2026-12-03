@@ -40,6 +40,7 @@ class Game:
         self.private_results=[]
         self.personal_winners=set()
         self.charged=set()
+        self.sorcerer_active=set()
         self.poisoned={}
         self.angel_used=set()
         self.diplomat_used=set()
@@ -93,8 +94,11 @@ class Game:
             self.phase='end'
     def night_targets(self,i):
         role=self.roles[i]
-        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод'): return []
+        if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Чаклун'): return []
         choices=set(self.alive)-{i}
+        if role=='Чаклун':
+            if i not in self.sorcerer_active: return []
+            choices={j for j in choices if self.roles[j]!='Мафія'}
         if role=='Ангел' and i in self.angel_used: return []
         if role=='Ангел': choices.update(self.night_dead-self.alive)
         if role=='Смерть':
@@ -188,7 +192,9 @@ class Game:
                     attacks.append(j)
                 if self.roles[i]=='Фантом' and j==self.phantom_goals.get(i): attacks.append(j)
             for i,goal in self.phantom_goals.items():
-                if i not in self.alive or i in blocked or i not in actions or goal not in self.alive: continue
+                if i not in self.alive or goal not in self.alive: continue
+                if self.roles[goal]=='Спокусниця' and actions.get(goal)==i: attacks.append(goal)
+                if i in blocked or i not in actions: continue
                 if actions.get(goal)==i: attacks.append(goal)
                 elif actions.get(goal)==actions[i]: attacks.append(actions[i])
                 if any(self.roles[a]=='Слідчий' and t==actions[i] for a,t in actions.items()):
@@ -209,6 +215,13 @@ class Game:
                 don=next((i for i in actions if self.roles[i]=='Дон'),None)
                 victim=actions[don] if don is not None and actions[don] in tied else rng.choice(tied)
                 attacks.append(victim)
+            for i in self.alive:
+                if self.roles[i]=='Чаклун' and (self.last_visits.get(i) or len(self.alive)<=4):
+                    self.sorcerer_active.add(i)
+            attacks.extend(j for i,j in actions.items() if self.roles[i]=='Чаклун')
+            for victim in set(attacks):
+                if self.roles[victim]=='Чаклун':
+                    self.sorcerer_active.add(victim)
             for victim in sorted(set(attacks)):
                 if self.protected_until.get(victim,0)>=self.round or self.roles[victim]=='Чаклун':
                     result.append('Жертва пережила напад.')
@@ -216,7 +229,7 @@ class Game:
                 if victim!=saved and victim not in phantom_saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
                     for actor,goal in self.phantom_goals.items():
-                        if goal==victim and (actions.get(actor)==victim or actions.get(victim)==actor): self.personal_winners.add(actor)
+                        if goal==victim and actor in self.alive and (actions.get(actor)==victim or actions.get(victim)==actor): self.personal_winners.add(actor)
                     for actor,goal in self.contracts.items():
                         if goal==victim and actions.get(actor)==victim and actor in self.alive:
                             self.personal_winners.add(actor)
