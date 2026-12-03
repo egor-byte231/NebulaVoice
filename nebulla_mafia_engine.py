@@ -15,10 +15,10 @@ class Game:
             if count>=minimum:
                 role=selected_role if selected_role in pair else rng.choice(pair)
                 if minimum==17:
-                    if 'Мафія' in roles: roles[roles.index('Мафія')]=role
+                    roles.append(role)
                 else: thresholds.append((role,minimum))
-        if count>=18 and 'Мафія' in roles:
-            roles[roles.index('Мафія')]='Чорна вдова'
+        if count>=18:
+            roles.append('Чорна вдова')
         for role,minimum in sorted(thresholds,key=lambda x:x[1]):
             if count>=minimum and len(roles)<count-1:
                 roles.append(role)
