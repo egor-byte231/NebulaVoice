@@ -2,6 +2,7 @@
 from collections import Counter
 from random import SystemRandom
 rng=SystemRandom()
+LIGHT_DISGUISES=('Мирний житель','Слідчий','Детектив','Лікар','Фельдшер','Дипломат','Ангел','Спокусниця','Мандрівник','Диверсант','Фартовий','Репортерка')
 class Game:
     def __init__(self, count=8, selected_role=None):
         if not 4 <= count <= 35:
@@ -111,10 +112,14 @@ class Game:
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
         if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
+        if role=='Адвокат': return [3000+j*16+k for j in sorted(choices) for k in range(len(LIGHT_DISGUISES))]
         if role=='Репортерка': return [1000+a*36+b for a in sorted(choices) for b in sorted(choices) if a<b]
         if role=='Слідчий': return sorted(choices)+[100+j for j in sorted(choices)]
         return sorted(choices)
     def action_label(self,i,action):
+        if self.roles[i]=='Адвокат':
+            j,k=divmod(action-3000,16)
+            return self.names[j]+' — '+LIGHT_DISGUISES[k]
         if action==9000: return '🔄 Замінити контракт'
         if self.roles[i]=='Репортерка':
             a,b=divmod(action-1000,36)
@@ -143,6 +148,8 @@ class Game:
                     self.contracts[i]=rng.choice(sorted(self.alive-{i,self.contracts[i]}))
                     del actions[i]
                     if i==1: result.append('Перевірка: Новий контракт — '+self.names[self.contracts[i]])
+            lawyer_choices={i:divmod(j-3000,16) for i,j in actions.items() if self.roles[i]=='Адвокат'}
+            actions={i:(lawyer_choices[i][0] if i in lawyer_choices else j) for i,j in actions.items()}
             reporter_pairs={i:divmod(j-1000,36) for i,j in actions.items() if self.roles[i]=='Репортерка'}
             actions={i:(reporter_pairs[i][0] if i in reporter_pairs else j) for i,j in actions.items()}
             investigator_attacks={i for i,j in actions.items() if self.roles[i]=='Слідчий' and j>=100}
@@ -160,7 +167,7 @@ class Game:
             votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
             saved=None
             phantom_saved=set()
-            disguised={j for i,j in actions.items() if self.roles[i]=='Адвокат'}
+            disguised={j:LIGHT_DISGUISES[lawyer_choices[i][1]] for i,j in actions.items() if i in lawyer_choices}
             for i,j in actions.items():
                 role=self.roles[i]
                 if role=='Лікар':
@@ -200,7 +207,7 @@ class Game:
                         same=self.faction(j)==self.faction(other)
                         if i==1: result.append('Перевірка: '+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
                 elif role=='Слідчий' and i not in investigator_attacks:
-                    shown='Мирний житель' if j in disguised else self.roles[j]
+                    shown=disguised.get(j,self.roles[j])
                     self.knowledge[j]=self.dark(j) and j not in disguised
                     self.investigations[j]=shown
                     if i==1 or (1 in self.alive and self.roles[1]=='Детектив'): result.append('Перевірка: '+self.names[j]+' — '+shown)
