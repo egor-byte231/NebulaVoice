@@ -55,14 +55,14 @@ def install(dp,owner):
                     await bot.send_message(private,'Гру завершено.',reply_markup=menu() if private==owner else None)
                     return
                 phase=game.phase
-                duration={'night':20,'day':15,'vote':20,'trial':15,'sabotage':20}[phase]
+                duration={'night':20,'day':15,'vote':20,'trial':15,'sabotage':20,'inherit':20}[phase]
                 targets=game.targets()
-                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'sabotage':'Диверсант обирає жертву.'}[phase]
+                label={'night':'🌙 Місто засинає. Настає ніч.','day':'☀️ Місто прокидається. Час обговорення.','vote':'🗳 Починається голосування в ЛС.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'sabotage':'Диверсант обирає жертву.','inherit':'Очікуємо завершення нічних дій.'}[phase]
                 state['group']=group
                 state['night_announced']=False
                 state['choice']=None
                 state['phase_key']=f'{token}:{game.round}:{phase}'
-                rows=[[(({0:'👎 Ні',1:'👍 Так',2:'🕊 Скасувати вирок',3:'🔄 Повторне голосування'}[i]) if phase=='trial' else (game.action_label(1,i) if phase=='night' else game.names[i]),f'turn:{state["phase_key"]}:{i}')] for i in targets]
+                rows=[[(({0:'👎 Ні',1:'👍 Так',2:'🕊 Скасувати вирок',3:'🔄 Повторне голосування'}[i]) if phase=='trial' else ({0:'Залишитися Чорною вдовою',1:'Стати Доном'}[i] if phase=='inherit' else (game.action_label(1,i) if phase=='night' else game.names[i])),f'turn:{state["phase_key"]}:{i}')] for i in targets]
                 state['reporter_first']=None
                 if phase=='night' and game.roles[1]=='Репортерка':
                     firsts=sorted({divmod(i-1000,36)[0] for i in targets})
@@ -77,8 +77,8 @@ def install(dp,owner):
                 if phase=='night' and any(game.roles[i]=='Мирний житель' for i in game.alive):
                     await announce_role(bot,group,game,'Мирний житель')
                 secret=None
-                if phase in ('night','vote','sabotage'):
-                    prompt='Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
+                if phase in ('night','vote','sabotage','inherit'):
+                    prompt='Успадкувати роль Дона?' if phase=='inherit' else 'Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
                     secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
                 night_actions={}
                 if phase=='night':
