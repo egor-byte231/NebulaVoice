@@ -49,6 +49,7 @@ class Game:
         self.puppet_goals={i:set(rng.sample(sorted(self.alive-{i}),2)) for i in self.alive if self.roles[i]=='Ляльковод'}
         self.exiled=set()
         self.redirects=[]
+        self.phantom_healers=set()
         self.phantom_goals={i:next((j for j in self.alive if self.roles[j]=='Спокусниця'),None) for i in self.alive if self.roles[i]=='Фантом'}
         self.protected_until={}
         self.contracts={i:rng.choice(sorted(self.alive-{i})) for i in self.alive if self.roles[i]=='Найманець'}
@@ -102,7 +103,7 @@ class Game:
         if role=='Найманець': return sorted(choices & {self.contracts.get(i)})
         if role in ('Дон','Мафія'): choices={j for j in choices if not self.dark(j)}
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
-        if role=='Лікар' and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
+        if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
         return sorted(choices)
     def night_choice(self,i):
@@ -132,12 +133,20 @@ class Game:
             self.last_visits={j:[i for i,t in actions.items() if t==j] for j in self.alive}
             votes=Counter(j for i,j in actions.items() if self.roles[i] in ('Дон','Мафія'))
             saved=None
+            phantom_saved=set()
             disguised={j for i,j in actions.items() if self.roles[i]=='Адвокат'}
             for i,j in actions.items():
                 role=self.roles[i]
                 if role=='Лікар':
                     saved=j
                     if i==j: self.last_heal[i]=self.round
+                elif role=='Фантом':
+                    if i in self.phantom_healers:
+                        phantom_saved.add(j)
+                        if i==j: self.last_heal[i]=self.round
+                    elif self.roles[j]=='Лікар':
+                        self.phantom_healers.add(i)
+                        if i==1: result.append('Перевірка: Ти отримав здібність лікування.')
                 elif role=='Ангел':
                     self.angel_used.add(i)
                     if j in self.alive: self.protected_until[j]=self.round+1
@@ -178,6 +187,13 @@ class Game:
                     self.death_powers[i].add('attack')
                     attacks.append(j)
                 if self.roles[i]=='Фантом' and j==self.phantom_goals.get(i): attacks.append(j)
+            for i,goal in self.phantom_goals.items():
+                if i not in self.alive or i in blocked or i not in actions or goal not in self.alive: continue
+                if actions.get(goal)==i: attacks.append(goal)
+                elif actions.get(goal)==actions[i]: attacks.append(actions[i])
+                if any(self.roles[a]=='Слідчий' and t==actions[i] for a,t in actions.items()):
+                    self.suspicion[i]+=3
+                    result.append('Слідчий викрив Фантома: '+self.names[i])
             for victim,due in list(self.poisoned.items()):
                 if due<=self.round:
                     if victim in self.alive and victim!=saved: attacks.append(victim)
@@ -197,16 +213,21 @@ class Game:
                 if self.protected_until.get(victim,0)>=self.round or self.roles[victim]=='Чаклун':
                     result.append('Жертва пережила напад.')
                     continue
-                if victim!=saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
+                if victim!=saved and victim not in phantom_saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
                     for actor,goal in self.phantom_goals.items():
-                        if goal==victim and actions.get(actor)==victim: self.personal_winners.add(actor)
+                        if goal==victim and (actions.get(actor)==victim or actions.get(victim)==actor): self.personal_winners.add(actor)
                     for actor,goal in self.contracts.items():
                         if goal==victim and actions.get(actor)==victim and actor in self.alive:
                             self.personal_winners.add(actor)
                             result.append('Особиста перемога: '+self.names[actor])
                     result.append(f'Вночі вибув {self.names[victim]}: {self.roles[victim]}')
                 else: result.append('Жертва пережила напад.')
+            for actor,goal in list(self.phantom_goals.items()):
+                if actor in self.alive and goal not in self.alive and actor not in self.personal_winners:
+                    candidates=sorted(self.alive-{actor})
+                    self.phantom_goals[actor]=rng.choice(candidates) if candidates else None
+                    if actor==1 and candidates: result.append('Перевірка: Нова ціль — '+self.names[self.phantom_goals[actor]])
             self.night_dead=alive_before-self.alive
             self.phase='day'
         elif self.phase=='day':
