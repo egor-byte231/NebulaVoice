@@ -109,7 +109,12 @@ class Game:
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
         if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
+        if role=='Слідчий': return sorted(choices)+[100+j for j in sorted(choices)]
         return sorted(choices)
+    def action_label(self,i,action):
+        if action>=100 and self.roles[i]=='Слідчий': return '⚔️ Усунути: '+self.names[action-100]
+        if self.roles[i]=='Слідчий': return '🔎 Перевірити: '+self.names[action]
+        return self.names[action]
     def night_choice(self,i):
         choices=self.night_targets(i)
         return rng.choice(choices) if choices else None
@@ -125,6 +130,8 @@ class Game:
                     j=self.night_choice(i)
                     if j is not None: actions[i]=j
             if target is not None: actions[1]=target
+            investigator_attacks={i for i,j in actions.items() if self.roles[i]=='Слідчий' and j>=100}
+            actions={i:(j-100 if i in investigator_attacks else j) for i,j in actions.items()}
             blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова') and not (self.roles[i]=='Спокусниця' and self.roles[j]=='Дон' and actions.get(j)==i)}
             for i,j in actions.items():
                 self.last_target[i]=j
@@ -177,14 +184,14 @@ class Game:
                         other=rng.choice(others)
                         same=self.faction(j)==self.faction(other)
                         if i==1: result.append('Перевірка: '+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
-                elif role=='Слідчий':
+                elif role=='Слідчий' and i not in investigator_attacks:
                     shown='Мирний житель' if j in disguised else self.roles[j]
                     self.knowledge[j]=self.dark(j) and j not in disguised
                     self.investigations[j]=shown
                     if i==1 or (1 in self.alive and self.roles[1]=='Детектив'): result.append('Перевірка: '+self.names[j]+' — '+shown)
             if 1 in self.alive and self.roles[1]=='Фельдшер' and saved is not None:
                 result.append('Перевірка: Лікар обрав '+self.names[saved])
-            attacks=[j for i,j in actions.items() if self.roles[i] in ('Маніяк','Найманець')]
+            attacks=[j for i,j in actions.items() if self.roles[i] in ('Маніяк','Найманець') or i in investigator_attacks]
             for i,j in actions.items():
                 if self.roles[i]=='Смерть' and j in alive_before and self.death_tokens[i]>=3:
                     self.death_tokens[i]-=3
