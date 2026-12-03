@@ -8,7 +8,7 @@ class Game:
             raise ValueError('Кількість гравців: 4–35')
         dark=max(1,count//4)
         roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
-        thresholds=[('Фартовий',5),('Слідчий',6),('Спокусниця',8),('Самовбивця',9),('Мандрівник',10),('Диверсант',12),('Репортерка',13),('Фантом',14),('Детектив',15),('Фельдшер',18),('Ангел',20),('Смерть',20),('Отруювач',22),('Найманець',24),('Ляльковод',25)]
+        thresholds=[('Фартовий',5),('Слідчий',6),('Спокусниця',8),('Самовбивця',9),('Мандрівник',10),('Диверсант',12),('Репортерка',13),('Фантом',14),('Детектив',15),('Фельдшер',18),('Ангел',20),('Смерть',20),('Отруювач',22),('Найманець',24),('Ляльковод',25),('Дипломат',21)]
         for pair,minimum in [(('Маніяк','Чаклун'),16),(('Адвокат','Провокатор'),17)]:
             if count>=minimum:
                 role=selected_role if selected_role in pair else rng.choice(pair)
@@ -20,7 +20,7 @@ class Game:
         for role,minimum in sorted(thresholds,key=lambda x:x[1]):
             if count>=minimum and len(roles)<count-1:
                 roles.append(role)
-        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод') else 'Мирний житель' for r in roles]
+        roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Дипломат') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
@@ -42,6 +42,8 @@ class Game:
         self.charged=set()
         self.poisoned={}
         self.angel_used=set()
+        self.diplomat_used=set()
+        self.night_dead=set()
         self.death_tokens=Counter()
         self.death_powers={i:set() for i in self.alive if self.roles[i]=='Смерть'}
         self.puppet_goals={i:set(rng.sample(sorted(self.alive-{i}),2)) for i in self.alive if self.roles[i]=='Ляльковод'}
@@ -61,7 +63,10 @@ class Game:
         if self.phase=='night':
             return self.night_targets(1)
         if self.phase=='vote': return sorted(self.alive-{1})
-        if self.phase=='trial': return [0,1] if self.accused!=1 else []
+        if self.phase=='trial':
+            options=[0,1] if self.accused!=1 else []
+            if self.roles[1]=='Дипломат' and 1 not in self.diplomat_used: options += [2,3]
+            return options
         return []
     def use_luck(self):
         self.lucky_used=True
@@ -89,7 +94,7 @@ class Game:
         if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод'): return []
         choices=set(self.alive)-{i}
         if role=='Ангел' and i in self.angel_used: return []
-        if role=='Ангел': choices.update(set(self.roles)-self.alive)
+        if role=='Ангел': choices.update(self.night_dead-self.alive)
         if role=='Смерть':
             choices=set(self.roles)-self.alive if self.death_tokens[i]>=2 else set()
             if self.death_tokens[i]>=3: choices.update(self.alive-{i})
@@ -201,6 +206,7 @@ class Game:
                             result.append('Особиста перемога: '+self.names[actor])
                     result.append(f'Вночі вибув {self.names[victim]}: {self.roles[victim]}')
                 else: result.append('Жертва пережила напад.')
+            self.night_dead=alive_before-self.alive
             self.phase='day'
         elif self.phase=='day':
             self.phase='vote'
@@ -234,6 +240,14 @@ class Game:
                 if self.roles[i]=='Слідчий' and self.accused in self.knowledge:
                     probability=0.95 if self.knowledge[self.accused] else 0.1
                 yes+=int(rng.random()<probability)
+            if target in (2,3) and self.roles[1]=='Дипломат' and 1 not in self.diplomat_used:
+                self.diplomat_used.add(1)
+                self.accused=None
+                if target==3:
+                    self.phase='vote'
+                    return 'Дипломат призначив повторне голосування.'
+                self.phase='night'; self.round+=1
+                return 'Дипломат скасував вирок.'
             if yes>len(eligible)/2:
                 self.alive.remove(self.accused)
                 self.exiled.add(self.accused)
