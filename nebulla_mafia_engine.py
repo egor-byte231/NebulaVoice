@@ -45,6 +45,7 @@ class Game:
         self.personal_winners=set()
         self.charged=set()
         self.sorcerer_active=set()
+        self.sorcerer_reflect=set()
         self.poisoned={}
         self.angel_used=set()
         self.diplomat_used=set()
@@ -103,7 +104,7 @@ class Game:
         if role not in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця','Мандрівник','Репортерка','Детектив','Маніяк','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Чаклун'): return []
         choices=set(self.alive)-{i}
         if role=='Чаклун':
-            if i not in self.sorcerer_active: return []
+            if i not in self.sorcerer_active: return [9100,9101]
             choices={j for j in choices if self.roles[j]!='Мафія'}
         if role=='Ангел' and i in self.angel_used: return []
         if role=='Ангел': choices.update(self.night_dead-self.alive)
@@ -116,11 +117,14 @@ class Game:
         if role=='Адвокат': choices={j for j in self.alive if self.dark(j)}
         if (role=='Лікар' or i in self.phantom_healers) and self.round-self.last_heal.get(i,-99)>=3: choices.add(i)
         if role in ('Лікар','Адвокат','Спокусниця'): choices.discard(self.last_target.get(i))
+        if role=='Чаклун': return [9100,9101]+sorted(choices)
         if role=='Адвокат': return [3000+j*16+k for j in sorted(choices) for k in range(len(LIGHT_DISGUISES))]
         if role=='Репортерка': return [1000+a*36+b for a in sorted(choices) for b in sorted(choices) if a<b]
         if role=='Слідчий': return sorted(choices)+[100+j for j in sorted(choices)]
         return sorted(choices)
     def action_label(self,i,action):
+        if action==9100: return 'Пробачити нападника'
+        if action==9101: return 'Відбити напад'
         if self.roles[i]=='Адвокат':
             j,k=divmod(action-3000,16)
             return self.names[j]+' — '+LIGHT_DISGUISES[k]
@@ -152,6 +156,11 @@ class Game:
                     self.contracts[i]=rng.choice(sorted(self.alive-{i,self.contracts[i]}))
                     del actions[i]
                     if i==1: result.append('Перевірка: Новий контракт — '+self.names[self.contracts[i]])
+            for i,j in list(actions.items()):
+                if self.roles[i]=='Чаклун' and j in (9100,9101):
+                    if j==9101: self.sorcerer_reflect.add(i)
+                    else: self.sorcerer_reflect.discard(i)
+                    del actions[i]
             lawyer_choices={i:divmod(j-3000,16) for i,j in actions.items() if self.roles[i]=='Адвокат'}
             actions={i:(lawyer_choices[i][0] if i in lawyer_choices else j) for i,j in actions.items()}
             reporter_pairs={i:divmod(j-1000,36) for i,j in actions.items() if self.roles[i]=='Репортерка'}
@@ -255,6 +264,10 @@ class Game:
             for victim in set(attacks):
                 if self.roles[victim]=='Чаклун':
                     self.sorcerer_active.add(victim)
+            reflected=set()
+            for victim in set(attacks)&self.sorcerer_reflect:
+                reflected.update(i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Маніяк','Найманець','Чаклун') or i in investigator_attacks))
+            attacks.extend(reflected)
             for victim in sorted(set(attacks)):
                 if self.protected_until.get(victim,0)>=self.round or self.roles[victim]=='Чаклун':
                     result.append('Жертва пережила напад.')
