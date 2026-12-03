@@ -23,7 +23,7 @@ def install(dp,owner):
     router.message.filter((F.from_user.id==owner) | (F.chat.id==test_group))
     router.callback_query.filter(F.data.startswith('mafb:'))
     state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
-    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова']
+    test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Мандрівник','Детектив','Репортерка','Фельдшер','Самовбивця']
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('⬅️ Назад','testback')]])
     def menu():
