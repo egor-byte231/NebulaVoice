@@ -4,10 +4,11 @@ from random import SystemRandom
 rng=SystemRandom()
 LIGHT_DISGUISES=('Мирний житель','Слідчий','Детектив','Лікар','Фельдшер','Дипломат','Ангел','Спокусниця','Мандрівник','Диверсант','Фартовий','Репортерка')
 class Game:
-    def __init__(self, count=8, selected_role=None):
+    def __init__(self, count=8, selected_role=None, ratio=3):
         if not 4 <= count <= 35:
             raise ValueError('Кількість гравців: 4–35')
-        dark=max(1,count//4)
+        if ratio not in (3,4): raise ValueError('Недоступний баланс')
+        dark=max(1,count//(ratio+1))
         roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
         thresholds=[('Фартовий',5),('Слідчий',6),('Спокусниця',8),('Самовбивця',9),('Мандрівник',10),('Диверсант',12),('Репортерка',13),('Фантом',14),('Детектив',15),('Фельдшер',18),('Ангел',20),('Смерть',20),('Отруювач',22),('Найманець',24),('Ляльковод',25),('Дипломат',21)]
         for pair,minimum in [(('Маніяк','Чаклун'),16),(('Адвокат','Провокатор'),17)]:
@@ -23,6 +24,8 @@ class Game:
                 roles.append(role)
         roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Дипломат') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
+        if selected_role=='Мафія' and 'Мафія' not in roles and count>=4:
+            if 'Мирний житель' in roles: roles[roles.index('Мирний житель')]='Мафія'
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
             roles.remove(selected_role)
