@@ -201,30 +201,46 @@ def install(dp,owner):
         except Exception:
             rooms.pop(m.chat.id,None); raise
         asyncio.create_task(lobby_timer(m.bot,m.chat.id,room))
+    test_settings={}
+    def test_menu(group):
+        cfg=test_settings.setdefault(group,{'count':8,'role':None})
+        return mk([('🎭 Роль: '+(cfg['role'] or 'Випадкова'),'maft:role'),('👥 Гравців: '+str(cfg['count']),'maft:count'),('🎮 Почати гру','maft:play'),('🤖 Тільки боти','maft:bots'),('⬅️ Назад','maft:back')])
     @multi.message(Command('mafiatest','mafia'), F.from_user.id==owner)
     async def owner_test(m):
-        group=m.chat.id
-        if group in rooms:
-            await m.answer('Партія або набір уже відкриті.'); return
-        args=(m.text or '').split(maxsplit=2)
-        if len(args)<2:
-            await m.answer('Використай /mafiatest 12 Дон або /mafiatest 12 (випадкова роль). Для гри лише з ботами: /mafiatest 12 bots'); return
-        try: count=int(args[1])
-        except ValueError:
-            await m.answer('Кількість гравців: 4–35.'); return
-        role=args[2] if len(args)>2 else None
-        bots_only=role=='bots'
-        if not 4<=count<=35 or (role and not bots_only and role not in ROLE_DESCRIPTIONS):
-            await m.answer('Некоректна кількість або роль.'); return
+        await m.answer('Меню Мафії — налаштування тесту',reply_markup=test_menu(m.chat.id))
+    @multi.callback_query(F.data.startswith('maft:'), F.from_user.id==owner)
+    async def owner_test_callback(c):
+        group=c.message.chat.id
+        cfg=test_settings.setdefault(group,{'count':8,'role':None})
+        action=c.data.split(':',1)[1]
+        if action=='role':
+            roles=[None]+list(ROLE_DESCRIPTIONS)
+            cfg['role']=roles[(roles.index(cfg['role'])+1)%len(roles)]
+        elif action=='count':
+            cfg['count']=4 if cfg['count']==35 else cfg['count']+1
+        elif action=='back':
+            await c.answer()
+            await c.message.edit_text('Меню закрито.')
+            return
+        elif action in ('play','bots'):
+            if group in rooms:
+                await c.answer('Партія або набір уже відкриті.',show_alert=True); return
+            await c.answer()
+            await launch_test(c.bot,group,c.from_user,cfg['count'],cfg['role'],action=='bots')
+            return
+        await c.answer()
+        await c.message.edit_reply_markup(reply_markup=test_menu(group))
+    async def launch_test(bot,group,user,count,role,bots_only):
+        if group in rooms: return
         game=Game(count,selected_role=None if bots_only else role,ratio=3)
         ids={i:-i for i in game.roles}
         if not bots_only:
             ids[1]=owner
-            game.names[1]=m.from_user.full_name
+            game.names[1]=user.full_name
         room={'token':secrets.token_hex(5),'host':owner,'users':{uid:game.names[i] for i,uid in ids.items()},'game':game,'ids':ids,'test':True,'starting':True}
         rooms[group]=room
         save_room(group,room)
-        room['task']=asyncio.create_task(multi_run(m.bot,group,room))
+        room['task']=asyncio.create_task(multi_run(bot,group,room))
     @multi.message(Command('start'), F.chat.type=='private', F.text.regexp(r'^/start(?:@\\w+)? mafia_[0-9a-f]{10}$'))
     async def lobby_join(m):
         token=m.text.split()[-1][6:]
