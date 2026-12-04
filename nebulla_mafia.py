@@ -413,11 +413,13 @@ def install(dp,owner):
                     await c.message.edit_text('Обери дію або ціль:',reply_markup=multi_keys(room,i))
                     return
                 if i not in modes or modes[i] not in groups:
-                    await c.answer('Спочатку обери дію.'); return
-                options=groups[modes[i]][1]
+                    if action!='p':
+                        await c.answer('Спочатку обери дію.'); return
+                    options=list(groups)
+                else: options=groups[modes[i]][1]
             elif action=='a': return
             if action=='p':
-                if value<0 or value>=len(options): return
+                if value<0 or value%5 or value>=len([j for j in options if not (room['game'].phase=='vote' and j==0)]): return
                 await c.answer()
                 room.setdefault('vote_pages',{})[i]=value
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
@@ -500,7 +502,11 @@ def install(dp,owner):
             groups=action_groups(room,i)
             mode=room.get('investigator_modes',{}).get(i)
             if mode not in groups:
-                return mk([(label,'mafm:a:'+prefix+str(k)) for k,(label,_) in groups.items()])
+                entries=list(groups.items())
+                rows=[(label,'mafm:a:'+prefix+str(k)) for k,(label,_) in entries[offset:offset+5]]
+                if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-5))))
+                if offset+5<len(entries): rows.append(('➡️','mafm:p:'+prefix+str(offset+5)))
+                return mk(rows)
             opts=groups[mode][1]
         labels={0:'Ні',1:'Так',2:'Скасувати вирок',3:'Повторне голосування'}
         choices=room.get('choices',{})
@@ -510,13 +516,18 @@ def install(dp,owner):
         elif phase in ('vote','trial'):
             votes=Counter(choices.values())
         rows=[]
-        for j in opts[offset:offset+20]:
+        page_opts=opts
+        if phase=='vote' and 0 in opts:
+            page_opts=[j for j in opts if j!=0]
+        visible=page_opts[offset:offset+5]
+        if phase=='vote' and 0 in opts: visible=[0]+visible
+        for j in visible:
             label=game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else ('Пропустити голосування' if phase=='vote' and j==0 else game.names[j])
             suffix=(' — '+str(votes[j])) if votes is not None else ''
             mark='✓ ' if choices.get(i)==j else ''
             rows.append((mark+label[:80-len(mark)-len(suffix)]+suffix,'mafm:v:'+prefix+str(j)))
-        if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
-        if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
+        if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-5))))
+        if offset+5<len(page_opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+5)))
         if staged: rows.append(('⬅️ Назад до вибору','mafm:a:'+prefix+'-1'))
         return mk(rows)
     def trial_keys(room):
