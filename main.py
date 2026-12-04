@@ -772,6 +772,46 @@ def broadcast_keyboard(stage,nonce):
     rows.append([InlineKeyboardButton(text='❌ Скасувати',callback_data='broadcast:cancel:'+nonce)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+def broadcast_parse_links(body, entities):
+    import re
+    from urllib.parse import urlsplit
+    from aiogram.types import MessageEntity
+    def units(value):
+        return len(value.encode('utf-16-le'))//2
+    pattern=re.compile(r'\[link=([^\]\r\n]+?),\s*tekst=([^\]\r\n]+)\]')
+    edits=[]
+    parts=[]
+    cursor=0
+    shift=0
+    links=[]
+    for match in pattern.finditer(body):
+        url,label=(v.strip() for v in match.groups())
+        parsed=urlsplit(url)
+        if parsed.scheme not in ('http','https') or not parsed.hostname or any(c.isspace() for c in url) or not label:
+            raise ValueError('Некоректне посилання або порожній текст.')
+        start,end=units(body[:match.start()]),units(body[:match.end()])
+        length=units(label)
+        links.append(MessageEntity(type='text_link',offset=start+shift,length=length,url=url))
+        edits.append((start,end,length))
+        shift+=length-(end-start)
+        parts.extend((body[cursor:match.start()],label))
+        cursor=match.end()
+    parts.append(body[cursor:])
+    result=''.join(parts)
+    if '[link=' in result:
+        raise ValueError('Формат: [link=https://example.com, tekst=Назва]')
+    adjusted=[]
+    for entity in entities:
+        start,end=entity.offset,entity.offset+entity.length
+        overlaps=[(a,b,n) for a,b,n in edits if start<b and end>a]
+        if overlaps and (str(entity.type) in ('url','text_link','mention','text_mention','email','phone_number','code','pre','custom_emoji') or any(start>a or end<b for a,b,n in overlaps)):
+            continue
+        new_start=start+sum(n-(b-a) for a,b,n in edits if b<=start)
+        new_end=end+sum(n-(b-a) for a,b,n in edits if b<=end)
+        if new_end>new_start:
+            adjusted.append(entity.model_copy(update={'offset':new_start,'length':new_end-new_start}))
+    return result,sorted(adjusted+links,key=lambda e:(e.offset,-e.length))
+
 def broadcast_body(d, hours=0, expires=None):
     from aiogram.types import MessageEntity
     def units(value):
@@ -827,11 +867,15 @@ async def broadcast_pin_capture(m:Message):
 async def broadcast_capture(m:Message):
     body=m.caption or m.text or ''
     kind='photo' if m.photo else 'audio' if m.audio else 'video' if m.video else 'animation' if m.animation else 'text'
+    try:
+        body,entities=broadcast_parse_links(body,list(m.caption_entities or [] if kind!='text' else m.entities or []))
+    except ValueError as error:
+        return await m.answer('⚠️ '+str(error),parse_mode=None)
     limit=700 if kind!='text' else 3700
     if len(body.encode('utf-16-le'))//2>limit:
         return await m.answer(f'Максимум {limit} символів. Надішли коротший текст.')
     file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else m.video.file_id if m.video else m.animation.file_id if m.animation else None
-    broadcast_draft.update(body=body,kind=kind,file_id=file_id,entities=list(m.caption_entities or [] if kind!='text' else m.entities or []),stage='draft')
+    broadcast_draft.update(body=body,kind=kind,file_id=file_id,entities=entities,stage='draft')
     await m.answer('📝 Чернетку збережено.',reply_markup=broadcast_keyboard('draft',broadcast_draft['nonce']))
 
 @dp.callback_query(F.data.startswith('broadcast:'),F.from_user.id==OWNER,F.message.chat.type=='private')
@@ -4366,7 +4410,7 @@ async def owner_action(c:CallbackQuery):
         global broadcast_draft
         if broadcast_running: return await c.message.answer('Розсилка вже триває.')
         broadcast_draft={'nonce':secrets.token_hex(8),'stage':'writing'}
-        return await c.message.answer('📢 Надішли текст, фото, відео, GIF або аудіо з підписом.',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
+        return await c.message.answer('📢 Надішли текст, фото, відео, GIF або аудіо з підписом.\n\nКлікабельний текст: [link=https://example.com, tekst=Назва]',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
