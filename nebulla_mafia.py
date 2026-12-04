@@ -713,4 +713,12 @@ def install(dp,owner):
         finally:
             if completed: delete_room(group)
             rooms.pop(group,None)
+    async def mafia_start_middleware(handler,event,data):
+        if getattr(getattr(event,'chat',None),'type',None)=='private':
+            parts=(getattr(event,'text',None) or '').split()
+            if len(parts)==2 and parts[0].split('@')[0]=='/start' and parts[1].startswith('mafia_'):
+                await lobby_join(event)
+                return
+        return await handler(event,data)
+    dp.message.outer_middleware(mafia_start_middleware)
     dp.include_router(multi)
