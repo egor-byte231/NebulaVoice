@@ -249,7 +249,9 @@ def install(dp,owner):
         if group in rooms: return
         game=Game(count,selected_role=None if bots_only else role,ratio=3)
         ids={i:-i for i in game.roles}
-        if not bots_only:
+        if bots_only:
+            game.names[1]='Михайло'
+        else:
             ids[1]=owner
             game.names[1]=user.full_name
         room={'token':secrets.token_hex(5),'host':owner,'users':{uid:game.names[i] for i,uid in ids.items()},'game':game,'ids':ids,'test':True,'starting':True}
