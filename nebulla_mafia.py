@@ -406,7 +406,7 @@ def install(dp,owner):
                 label='🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?'
                 lines=[(player_link(game.names[j],room['ids'][j]) if phase=='vote' else {0:'Ні',1:'Так',2:'Скасувати',3:'Повторити'}.get(j,str(j)))+': '+str(n) for j,n in votes.most_common()]
             else: continue
-            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\\nГолоси:\\n'+('\\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode='HTML')
+            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\nГолоси:\n'+('\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode='HTML')
             except Exception: pass
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
