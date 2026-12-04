@@ -24,6 +24,8 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
+from nebulla_rp import install as install_rp
+install_rp(dp)
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
