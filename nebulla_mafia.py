@@ -330,6 +330,18 @@ def install(dp,owner):
         name=room['lastword_pending'].pop(uid)
         await m.bot.send_message(group,'🕯 Останнє слово — '+name+':\n'+body,parse_mode=None)
         await m.answer('Останнє слово надіслано.')
+    async def elimination_notice(bot,room,i,reason):
+        uid=room['ids'][i]
+        if uid<=0: return
+        messages={
+            'night':'🌑 Місто заснуло, але для тебе ця ніч стала останньою. Ти не пережив нічний напад.',
+            'poison':'☠️ Отрута зробила свою справу. Цієї ночі твоє життя обірвалося.',
+            'trial':'⚖️ Місто винесло вирок. Більшість проголосувала за твоє вигнання.',
+            'sabotage':'💥 Останній удар забрав тебе з собою. Ти став жертвою вибуху.',
+            'afk':'🕰 Місто не дочекалося твоїх дій. Ти пропустив три ходи поспіль.',
+        }
+        try: await bot.send_message(uid,messages[reason]+'\n\n🕯 Ти вибув із гри.',parse_mode=None)
+        except Exception: pass
     async def lastwords(bot,group,room,dead):
         game=room['game']
         room['lastword_pending']={room['ids'][i]:game.names[i] for i in dead if room['ids'][i]>0}
@@ -420,6 +432,7 @@ def install(dp,owner):
                     missed[i]=0 if i in choices else missed[i]+1
                     if missed[i]>=3 and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
+                        await elimination_notice(bot,room,i,'afk')
                         await bot.send_message(group,game.names[i]+' вибув через AFK.')
                     elif missed[i]:
                         try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/3')
@@ -428,6 +441,8 @@ def install(dp,owner):
                 if game.winner: break
                 old_roles=dict(game.roles)
                 alive_before=set(game.alive)
+                poison_due={i for i,due in game.poisoned.items() if due<=game.round} if phase=='night' else set()
+                accused_before=game.accused if phase=='trial' else None
                 result=game.advance(choices.get(game.special_actor) if phase in ('inherit','sabotage') else None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
                 for actor,messages in game.private_results.items():
                     if actor in ids and ids[actor]>0:
@@ -436,6 +451,9 @@ def install(dp,owner):
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
                 if public: await bot.send_message(group,'\n'.join(public))
                 dead=alive_before-game.alive
+                for i in sorted(dead):
+                    reason=('poison' if i in poison_due else 'night') if phase=='night' else ('trial' if i==accused_before else 'sabotage')
+                    await elimination_notice(bot,room,i,reason)
                 if dead: await lastwords(bot,group,room,dead)
                 for i in ids:
                     if ids[i]>0 and old_roles[i]!=game.roles[i]:
