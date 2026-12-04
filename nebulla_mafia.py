@@ -62,7 +62,7 @@ def install(dp,owner):
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('🤖 Тільки боти','testbots')],[('⬅️ Назад','testback')]])
     def menu():
-        return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
+        return keyboard([[('🎭 Ролі','roles'),('🎒 Бафи','buffs')],[('⚙️ Режим','mode'),('⚖️ Баланс 1:3','ratio')],[('👥 Ліміт','limit'),('🧪 Тест розподілу','deal')],[('🎮 Почати гру','play')]])
     @router.message(Command('mafiastyle'), F.chat.type.in_({'group','supergroup'}))
     async def mafia_style(m):
         member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
@@ -128,7 +128,7 @@ def install(dp,owner):
                 state['group']=group
                 state['night_announced']=False
                 state['choice']=None
-                state['phase_key']=f'{token}:{game.round}:{phase}'
+                state['phase_key']=f'{token}:{secrets.token_hex(4)}:{phase}'
                 rows=[[(({0:'👎 Ні',1:'👍 Так',2:'🕊 Скасувати вирок',3:'🔄 Повторне голосування'}[i]) if phase=='trial' else ({0:'Залишитися Чорною вдовою',1:'Стати Доном'}[i] if phase=='inherit' else (game.action_label(1,i) if phase=='night' else game.names[i])),f'turn:{state["phase_key"]}:{i}')] for i in targets]
                 state['reporter_first']=None
                 if phase=='night' and game.roles[1]=='Репортерка':
@@ -169,7 +169,10 @@ def install(dp,owner):
                     if any(game.roles[i] in ('Дон','Мафія') for i in night_actions) or (game.roles[1] in ('Дон','Мафія') and state.get('choice') is not None):
                         await bot.send_message(group,'🎩 Темний клан завершив вибір жертви.')
                 else:
-                    await asyncio.sleep(duration)
+                    deadline=asyncio.get_running_loop().time()+duration
+                    while asyncio.get_running_loop().time()<deadline and state.get('token')==token:
+                        if phase!='day' and targets and state.get('choice') is not None: break
+                        await asyncio.sleep(0.2)
                 if state.get('token')!=token: return
                 choice=state.get('choice')
                 if bots_only and phase!='night':
@@ -336,7 +339,7 @@ def install(dp,owner):
             state['mode']=(state['mode']+1)%len(MODES)
             msg='Режим стенда: '+MODES[state['mode']]
         elif key=='ratio':
-            state['ratio']=7-state['ratio']
+            state['ratio']=3
             msg='Баланс: 1 мафія на '+str(state['ratio'])+' мирних'
         elif key=='limit':
             limits=[12,25,35]
