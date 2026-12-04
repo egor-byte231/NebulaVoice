@@ -161,6 +161,10 @@ class Game:
                     j=self.night_choice(i)
                     if j is not None: actions[i]=j
             if target is not None: actions[1]=target
+            special={i for i,j in actions.items() if j in (9000,9100,9101)}
+            preliminary_blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова') and j in self.alive and not (self.roles[i]=='Спокусниця' and self.roles[j]=='Дон' and actions.get(j)==i)}
+            for i in special & preliminary_blocked:
+                del actions[i]
             for i,j in list(actions.items()):
                 if j==9000 and self.roles[i]=='Найманець':
                     self.contract_replaced.add(i)
