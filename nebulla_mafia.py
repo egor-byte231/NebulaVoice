@@ -611,7 +611,20 @@ def install(dp,owner):
                         await bot.send_message(ids[i],role_card(game.roles[i]))
             save_room(group,room)
             record_match(room)
-            await bot.send_message(group,'🏆 '+escape(str(game.winner))+'\n'+player_quote([player_link(game.names[i],ids[i])+' — '+escape(game.roles[i]) for i in ids],html=True),parse_mode='HTML')
+            finale_stories={"Мафія":["Місто впало. Темний клан захопив владу.","Останній опір згас. Мафія диктує правила.","Тіні перемогли. Вулиці належать мафії.","Місто опинилося в руках темного клану.","Завіса опустилася. Дон святкує перемогу."],"Мирні":["Місто нарешті може видихнути. Загрозу усунуто.","Правда перемогла. Вулиці знову безпечні.","Мешканці вистояли проти темряви.","Світанок приніс свободу місту.","Спільними зусиллями місто здолало ворогів."],"Маніяк":["Остання таємниця міста належить Маніяку.","Самотній мисливець переграв усіх.","Місто не змогло зупинити Маніяка.","У цій історії переміг той, хто діяв сам.","Останнє слово залишилося за Маніяком."],"Нічия":["Жодна сторона не здобула переваги.","Місто завмерло між світлом і темрявою.","Протистояння завершилося без переможця.","Жоден клан не зміг поставити крапку.","Ця історія залишилася без переможного фіналу."]}
+            finale_endings=["Завіса опускається.","Цю історію місто запам’ятає.","Остання сторінка справи перегорнута.","На цьому партію завершено."]
+            headings={'Мафія':'🏆 Перемога темного клану!','Мирні':'🏆 Перемога світлого клану!','Маніяк':'🏆 Перемога Маніяка!','Нічия':'⚖️ Нічия!'}
+            reasons={'Мафія':'Темний клан отримав чисельну перевагу або зрівнявся з рештою живих гравців. Маніяк вибув.','Мирні':'Усі представники темного клану та Маніяк вибули.','Маніяк':'Темний клан вибув, а в місті залишилося не більше двох живих.','Нічия':'Протягом десяти раундів кількість живих не змінювалася.'}
+            winner=game.winner
+            story=random.choice(finale_stories.get(winner,['Партію завершено.']))+' '+random.choice(finale_endings)
+            winners=[i for i in ids if i in game.personal_winners or (winner=='Мафія' and game.faction(i)=='dark') or (winner=='Мирні' and game.faction(i)=='light')]
+            def final_player(i):
+                return player_link(game.names[i],ids[i])+' — '+escape(game.roles[i])
+            body='<b>'+escape(headings.get(winner,str(winner)))+'</b>\n\n'+escape(story)+'\n\n'+escape(reasons.get(winner,''))+f'\n\n<b>📊 Результати гри</b>\n👥 Учасників: {len(ids)}\n🌙 Раунд завершення: {game.round}\n🕯 Живих: {len(game.alive)}'
+            if winners:
+                body+='\n\n<b>🏅 Переможці</b>\n'+player_quote([final_player(i) for i in winners],html=True)
+            body+='\n\n<b>🎭 Ролі всіх учасників</b>\n'+player_quote([final_player(i)+(' — 🟢' if i in game.alive else ' — 🕯') for i in ids],html=True)
+            await bot.send_message(group,body,parse_mode='HTML')
             completed=True
         except Exception:
             await bot.send_message(group,'⚠️ Помилка партії.')
