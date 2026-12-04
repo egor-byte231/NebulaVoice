@@ -376,7 +376,7 @@ def install(dp,owner):
     @multi.message(Command('extend'), F.chat.type.in_({'group','supergroup'}))
     async def lobby_extend(m):
         room=rooms.get(m.chat.id)
-        if not room or room.get('starting') or not await lobby_admin(m,room): return
+        if not room or room.get('starting') or room.get('game') is not None: return
         if rooms.get(m.chat.id) is not room or room.get('starting'): return
         room['deadline']+=30
         room['deadline_wall']=time.time()+max(0,room['deadline']-time.monotonic())
