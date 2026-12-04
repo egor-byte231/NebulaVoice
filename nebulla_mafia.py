@@ -449,13 +449,15 @@ def install(dp,owner):
                     if value==-1:
                         modes.pop(i,None)
                     elif i not in modes and value in groups:
+                        if not any(j in room['game'].night_targets(i) for j in groups[value][1]):
+                            await c.answer(night_status(room['game'],i) or 'Дія зараз недоступна.',show_alert=True); return
                         modes[i]=value
                     else:
                         await c.answer('Недоступна дія.'); return
                     room.setdefault('vote_pages',{})[i]=0
                     save_room(group,room)
                     await c.answer()
-                    await c.message.edit_text('Обери дію або ціль:',reply_markup=multi_keys(room,i))
+                    await c.message.edit_text('Обери дію або ціль:\n'+night_status(room['game'],i),reply_markup=multi_keys(room,i))
                     return
                 if i not in modes or modes[i] not in groups:
                     if action!='p':
@@ -469,6 +471,8 @@ def install(dp,owner):
                 room.setdefault('vote_pages',{})[i]=value
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
             elif value in options and (c.message.chat.id==uid or value in (0,1)):
+                if room['game'].phase=='night' and value not in room['game'].night_targets(i):
+                    await c.answer(night_status(room['game'],i) or 'Дія зараз недоступна.',show_alert=True); return
                 previous=room['choices'].get(i)
                 room['choices'][i]=value
                 save_room(group,room)
@@ -533,17 +537,39 @@ def install(dp,owner):
             body=voter+' пропустив голосування' if value==0 else voter+' проголосував за '+player_link(game.names[value],room['ids'][value])
         await send_phase_message(bot,group,'🗳 '+body,parse_mode='HTML')
     staged_roles={'Слідчий','Чаклун','Смерть','Найманець','Адвокат','Репортерка','Ляльковод'}
+    def night_display_options(game,i):
+        valid=game.night_targets(i)
+        role=game.roles[i]
+        extra=[]
+        if role=='Смерть': extra=list(set(game.roles)-{i})
+        elif role=='Ангел': extra=list((game.alive-{i}) | (game.night_dead-game.alive))
+        elif role=='Чаклун': extra=[j for j in game.alive-{i} if game.roles[j]!='Мафія']
+        elif role=='Найманець': extra=[9000]
+        elif role=='Лікар' or i in game.phantom_healers: extra=[i]
+        return sorted(set(valid)|set(extra))
+    def night_status(game,i):
+        role=game.roles[i]
+        if role=='Смерть': return f'💀 Баланс: {game.death_tokens[i]} жетонів.\nВоскресіння — 2; напад — 3.'
+        if role=='Ангел': return '🪽 Здібність уже використано.' if i in game.angel_used else '🪽 Здібність доступна один раз за гру.'
+        if role=='Чаклун': return '🔮 Полювання активне.' if i in game.sorcerer_active else '🔒 Полювання ще не активовано.'
+        if role=='Найманець': return '📜 Заміна контракту вже використана.' if i in game.contract_replaced else '📜 Заміна контракту доступна один раз.'
+        if role=='Лікар' or i in game.phantom_healers:
+            return f'💊 Самолікування: через {max(0,3-(game.round-game.last_heal.get(i,-99)))} ночей.'
+        return ''
     def action_groups(room,i):
         game=room['game']; role=game.roles[i]; groups={}
         for j in room['options'][i]:
             if role=='Слідчий': k=int(j>=100); label='⚔️ Вбити' if k else '🔎 Перевірити'
-            elif role=='Чаклун': k=j if j in (9100,9101) else 0; label={9100:'Пробачити нападника',9101:'Відбити напад',0:'Розвідати'}[k]
-            elif role=='Смерть': k=int(j in game.alive); label='Вбити' if k else 'Воскресити'
+            elif role=='Чаклун': k=j if j in (9100,9101) else 0; label={9100:'Пробачити нападника',9101:'Відбити напад',0:'Полювання'}[k]
+            elif role=='Смерть': k=int(j in game.alive); label='⚔️ Вбити (3 жетони)' if k else '🪽 Воскресити (2 жетони)'
             elif role=='Найманець': k=int(j==9000); label='Замінити контракт' if k else 'Виконати контракт'
             else:
                 base,divisor={'Адвокат':(3000,16),'Репортерка':(1000,36),'Ляльковод':(5000,36)}[role]
                 k=(j-base)//divisor; label=game.names[k]
             groups.setdefault(k,(label,[]))[1].append(j)
+        if role=='Смерть':
+            groups.setdefault(0,('🪽 Воскресити (2 жетони)',[]))
+            groups.setdefault(1,('⚔️ Вбити (3 жетони)',[]))
         return groups
     def multi_keys(room,i,offset=0):
         game=room['game']; opts=room['options'][i]; phase=game.phase
@@ -635,8 +661,8 @@ def install(dp,owner):
                     room.setdefault('choices',{})
                 options={}
                 for i in game.alive:
-                    opts=game.night_targets(i) if phase=='night' else ([0]+sorted(game.alive-{i})) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
-                    if opts: options[i]=opts
+                    opts=night_display_options(game,i) if phase=='night' else ([0]+sorted(game.alive-{i})) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
+                    if opts or (phase=='night' and game.roles[i]=='Смерть'): options[i]=opts
                 if phase in ('inherit','sabotage'):
                     options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
                 room['options']=options
@@ -735,6 +761,7 @@ def install(dp,owner):
                     if ids[i]<0 or (phase=='night' and game.roles[i] in staged_roles and i in room['choices']): continue
                     try:
                         prompt='🌙 Голосування темної сторони\n\nПід покровом ночі оберіть спільну жертву.' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування\n\nКого місто має викликати на суд?' if phase=='vote' else '⚖️ Суд Лінча\n\nЧи має підозрюваний покинути місто?' if phase=='trial' else label+'\n\nЗроби свій хід.'
+                        if phase=='night' and night_status(game,i): prompt+='\n\n'+night_status(game,i)
                         msg=await mafia_send(bot,ids[i],prompt,reply_markup=multi_keys(room,i))
                         room['vote_messages'][i]=msg.message_id
                     except Exception: pass
@@ -756,7 +783,7 @@ def install(dp,owner):
                                 phrase=night_phrase(game.roles[i],getattr(game,'last_night_phrase',{}))
                                 if phrase: await send_phase_message(bot,group,phrase)
                         await refresh_votes(bot,group,room)
-                    if phase!='day' and options.keys()<=room['choices'].keys(): break
+                    if phase!='day' and {i for i in options if phase!='night' or game.night_targets(i)}<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
                 choices=dict(room['choices']); room['phase_token']=None
                 for actor,message_id in room.get('vote_messages',{}).items():
@@ -766,7 +793,7 @@ def install(dp,owner):
                     try: await bot.edit_message_reply_markup(chat_id=group,message_id=room.pop('trial_message_id'),reply_markup=None)
                     except Exception: pass
                 for i in options:
-                    if ids[i]<0: continue
+                    if ids[i]<0 or (phase=='night' and not game.night_targets(i)): continue
                     missed[i]=0 if i in choices else missed[i]+1
                     if cfg['afk'] and missed[i]>=cfg['afk'] and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
