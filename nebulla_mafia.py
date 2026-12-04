@@ -3,6 +3,11 @@ import random
 import asyncio
 import secrets
 import time
+import sqlite3
+import json
+import os
+from collections import Counter
+from types import SimpleNamespace
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
@@ -58,6 +63,42 @@ def install(dp,owner):
     router.callback_query.filter(F.data.startswith('mafb:'))
     state={'mode':0,'ratio':3,'limit':12,'test_count':8,'test_role':None}
     styles={}
+    db_path=os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')
+    def pack(v):
+        if isinstance(v,Counter): return {'counter': [[pack(k),pack(x)] for k,x in v.items()]}
+        if isinstance(v,dict): return {'dict': [[pack(k),pack(x)] for k,x in v.items()]}
+        if isinstance(v,set): return {'set':[pack(x) for x in v]}
+        if isinstance(v,tuple): return {'tuple':[pack(x) for x in v]}
+        if isinstance(v,list): return [pack(x) for x in v]
+        return v
+    def unpack(v):
+        if isinstance(v,list): return [unpack(x) for x in v]
+        if isinstance(v,dict):
+            if 'counter' in v: return Counter({unpack(k):unpack(x) for k,x in v['counter']})
+            if 'dict' in v: return {unpack(k):unpack(x) for k,x in v['dict']}
+            if 'set' in v: return set(map(unpack,v['set']))
+            if 'tuple' in v: return tuple(map(unpack,v['tuple']))
+        return v
+    def checkpoint(game,group,private,bots_only,missed,result):
+        with sqlite3.connect(db_path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_checkpoint (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('INSERT OR REPLACE INTO mafia_checkpoint VALUES (1,?)',(json.dumps(pack(dict(game=vars(game),group=group,private=private,bots_only=bots_only,missed=missed,result=result))),))
+    def clear_checkpoint():
+        with sqlite3.connect(db_path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_checkpoint (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('DELETE FROM mafia_checkpoint')
+    async def restore_mafia(bot, **kwargs):
+        with sqlite3.connect(db_path) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_checkpoint (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+            row=db.execute('SELECT payload FROM mafia_checkpoint WHERE id=1').fetchone()
+        if not row: return
+        saved=unpack(json.loads(row[0]))
+        game=Game.__new__(Game)
+        vars(game).update(saved['game'])
+        state.update(player=saved['private'],bots_only=saved['bots_only'],game=game,token=secrets.token_hex(4))
+        message=SimpleNamespace(bot=bot,chat=SimpleNamespace(id=saved['group'],type='supergroup'))
+        state['task']=asyncio.create_task(run_game(message,game,state['token'],saved['bots_only'],saved))
+    router.startup.register(restore_mafia)
     test_roles=['Дон','Мафія','Лікар','Слідчий','Мирний житель','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Мандрівник','Детектив','Репортерка','Фельдшер','Самовбивця','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Дипломат']
     def setup_menu():
         return keyboard([[('🎭 Роль: '+(state['test_role'] or 'Випадкова'),'testrole')],[('👥 Гравців: '+str(state['test_count']),'testcount')],[('🎮 Почати гру','teststart')],[('🤖 Тільки боти','testbots')],[('⬅️ Назад','testback')]])
@@ -82,16 +123,17 @@ def install(dp,owner):
         if label: await bot.send_message(group,label)
     async def announce_night(bot,group,game,i):
         await announce_role(bot,group,game,game.roles[i])
-    async def run_game(message,game,token, bots_only=False):
+    async def run_game(message,game,token, bots_only=False, restored=None):
         bot=message.bot
         group=message.chat.id if message.chat.type in ('group','supergroup') else test_group
         private=state['player']
         if bots_only: game.names[1]='Михайло'
         result='🎩 Гра розпочалася!'
         started=time.monotonic()
-        missed=0
+        missed=restored['missed'] if restored else 0
+        if restored: result='🔄 Партію відновлено.\n'+restored['result']
         try:
-            if not bots_only:
+            if not bots_only and not restored:
                 await bot.send_message(private,role_card(game.roles[1]))
                 if game.roles[1] in ('Дон','Мафія','Адвокат','Чорна вдова'):
                     allies=[game.names[i]+' — '+game.roles[i] for i in sorted(game.alive-{1}) if game.dark(i) and game.roles[i]!='Провокатор']
@@ -103,6 +145,7 @@ def install(dp,owner):
                 if 1 in game.phantom_goals and game.phantom_goals[1] is not None:
                     await bot.send_message(private,'Твоя ціль — знайти Спокусницю.')
             while state.get('token')==token:
+                checkpoint(game,group,private,bots_only,missed,result)
                 public=result+'\n\nЖиві гравці — '+str(len(game.alive))+':\n'+'\n'.join(f'{i}. {game.names[i]}' for i in sorted(game.alive))
                 if game.winner:
                     elapsed=int(time.monotonic()-started)
@@ -121,6 +164,7 @@ def install(dp,owner):
                             chunk+=entry+'\n'
                         if chunk: await bot.send_message(group,chunk)
                     await bot.send_message(private,'Гру завершено.'+('\nТвоя особиста перемога!' if not bots_only and 1 in game.personal_winners else ''),reply_markup=menu() if private==owner else None)
+                    clear_checkpoint()
                     return
                 phase=game.phase
                 duration={'night':30,'day':15,'vote':20,'trial':15,'sabotage':20,'inherit':20}[phase]
@@ -285,6 +329,7 @@ def install(dp,owner):
             return
         elif key.startswith('stop:'):
             if key.split(':',1)[1]!=state.get('token'): return
+            clear_checkpoint()
             state['token']=None
             state['phase_key']=None
             state['game']=None
