@@ -457,7 +457,7 @@ def install(dp,owner):
             rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
         await m.answer('🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
     def save_room(group,room):
-        data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices')}
+        data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices','join_markup','vote_messages')}
         data['game']=vars(room['game'])
         with multi_db() as db:
             db.execute('INSERT OR REPLACE INTO mafia_rooms VALUES (?,?)',(group,json.dumps(pack(data))))
@@ -475,14 +475,95 @@ def install(dp,owner):
     multi.startup.register(restore_multi)
     def mk(rows):
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=k)] for t,k in rows])
+    def lobby_text(room):
+        remaining=max(0,int(room['deadline']-time.monotonic()+.999))
+        return '🎭 Починається реєстрація на гру в Мафію!\n\nГравці ('+str(len(room['users']))+'/35):\n'+('\n'.join(f'{i}. {name}' for i,name in enumerate(room['users'].values(),1)) or 'Поки немає')+f'\n\n⏳ Залишилось: {remaining} с'
+    async def refresh_lobby(bot,group,room,closed=None):
+        try:
+            await bot.edit_message_text(chat_id=group,message_id=room['message_id'],text=lobby_text(room)+(('\n'+closed) if closed else ''),parse_mode=None,reply_markup=None if closed else room['join_markup'])
+        except Exception: pass
+    async def start_lobby(bot,group,room):
+        if rooms.get(group) is not room or room.get('starting'): return
+        room['starting']=True
+        if len(room['users'])<4:
+            rooms.pop(group,None)
+            await refresh_lobby(bot,group,room,'Недостатньо гравців (мінімум 4).')
+            return
+        game=Game(len(room['users']),ratio=3)
+        game.multiplayer=True
+        room['game']=game
+        room['ids']=dict(enumerate(room['users'],1))
+        game.names={i:room['users'][u] for i,u in room['ids'].items()}
+        room.pop('join_markup',None)
+        await refresh_lobby(bot,group,room,'Реєстрацію завершено. Починаємо гру!')
+        room['task']=asyncio.create_task(multi_run(bot,group,room))
+    async def lobby_timer(bot,group,room):
+        while rooms.get(group) is room and not room.get('starting'):
+            if time.monotonic()>=room['deadline']:
+                await start_lobby(bot,group,room); return
+            await asyncio.sleep(1)
     @multi.message(Command('mafiagame'), F.chat.type.in_({'group','supergroup'}))
     async def multi_open(m):
         if m.chat.id!=test_group and m.from_user.id!=owner: return
         if m.chat.id in rooms:
             await m.answer('Партія або набір уже відкриті.'); return
         token=secrets.token_hex(5)
-        rooms[m.chat.id]={'token':token,'host':m.from_user.id,'users':{},'game':None}
-        await m.answer('🎭 Набір у мафію (4–35 гравців). Спочатку відкрийте бота в ЛС та натисніть /start.',reply_markup=mk([('Приєднатися',f'mafm:j:{token}'),('Почати',f'mafm:s:{token}'),('Скасувати',f'mafm:x:{token}')]))
+        me=await m.bot.get_me()
+        if m.chat.id in rooms: return
+        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')]])
+        room={'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+120,'join_markup':markup}
+        rooms[m.chat.id]=room
+        try:
+            msg=await m.answer(lobby_text(room),reply_markup=markup,parse_mode=None)
+            room['message_id']=msg.message_id
+        except Exception:
+            rooms.pop(m.chat.id,None); raise
+        asyncio.create_task(lobby_timer(m.bot,m.chat.id,room))
+    @multi.message(Command('start'), F.chat.type=='private', F.text.regexp(r'^/start(?:@\\w+)? mafia_[0-9a-f]{10}$'))
+    async def lobby_join(m):
+        token=m.text.split()[-1][6:]
+        entry=next(((g,r) for g,r in rooms.items() if r['token']==token),None)
+        if not entry:
+            await m.answer('Реєстрацію завершено.'); return
+        group,room=entry
+        uid=m.from_user.id
+        if len(room['users'])>=35 and uid not in room['users']:
+            await m.answer('Максимальна кількість гравців (35) уже набрана.'); return
+        if room.get('starting') or time.monotonic()>=room['deadline']:
+            await m.answer('Реєстрацію завершено.'); return
+        room['users'][uid]=m.from_user.full_name[:60]
+        full=len(room['users'])>=35
+        if full:
+            await start_lobby(m.bot,group,room)
+        else:
+            await refresh_lobby(m.bot,group,room)
+        await m.answer('Вас зареєстровано на гру в чаті '+room['title']+'.',parse_mode=None)
+    async def lobby_admin(m,room):
+        if m.from_user.id==room['host'] and room['game'] is None: return True
+        member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
+        return member.status in ('administrator','creator')
+    @multi.message(Command('extend'), F.chat.type.in_({'group','supergroup'}))
+    async def lobby_extend(m):
+        room=rooms.get(m.chat.id)
+        if not room or room.get('starting') or not await lobby_admin(m,room): return
+        if rooms.get(m.chat.id) is not room or room.get('starting'): return
+        room['deadline']+=30
+        await refresh_lobby(m.bot,m.chat.id,room)
+        await m.answer('⏳ Реєстрацію продовжено на 30 секунд.')
+    @multi.message(Command('stop'), F.chat.type.in_({'group','supergroup'}))
+    async def lobby_stop(m):
+        room=rooms.get(m.chat.id)
+        if not room or not await lobby_admin(m,room): return
+        if rooms.get(m.chat.id) is not room: return
+        if room['game'] is None:
+            room['starting']=True
+            rooms.pop(m.chat.id,None)
+            await refresh_lobby(m.bot,m.chat.id,room,'Реєстрацію скасовано.')
+        else:
+            room['task'].cancel()
+            delete_room(m.chat.id)
+            rooms.pop(m.chat.id,None)
+            await m.answer('Гру зупинено адміністратором.')
     @multi.callback_query(F.data.startswith('mafm:'))
     async def multi_callback(c):
         parts=c.data.split(':')
@@ -493,34 +574,7 @@ def install(dp,owner):
             await c.answer('Партія завершена.'); return
         group,room=entry
         uid=c.from_user.id
-        if action=='j' and room['game'] is None and not room.get('starting'):
-            if c.message.chat.id!=group: return
-            if len(room['users'])>=35 and uid not in room['users']:
-                await c.answer('Ліміт гравців.'); return
-            try: await c.bot.send_message(uid,'Ти можеш брати участь у Nebulla Mafia.')
-            except Exception:
-                await c.answer('Спочатку відкрий бота в ЛС.',show_alert=True); return
-            if room.get('starting') or room['game'] is not None or rooms.get(group) is not room:
-                await c.answer('Набір закрито.'); return
-            if len(room['users'])>=35 and uid not in room['users']:
-                await c.answer('Ліміт гравців.'); return
-            room['users'][uid]=c.from_user.full_name[:60]
-            await c.answer(f"Учасників: {len(room['users'])}")
-        elif action=='x' and uid==room['host'] and room['game'] is None and not room.get('starting'):
-            rooms.pop(group,None)
-            await c.answer('Набір скасовано.')
-        elif action=='s' and uid==room['host'] and room['game'] is None and not room.get('starting'):
-            if len(room['users'])<4:
-                await c.answer('Потрібно щонайменше 4 гравці.',show_alert=True); return
-            room['starting']=True
-            game=Game(len(room['users']),ratio=3)
-            game.multiplayer=True
-            room['game']=game
-            room['ids']=dict(enumerate(room['users'],1))
-            game.names={i:room['users'][u] for i,u in room['ids'].items()}
-            await c.answer('Починаємо.')
-            room['task']=asyncio.create_task(multi_run(c.bot,group,room))
-        elif action in ('v','p') and len(parts)==5 and room.get('phase_token')==parts[3] and c.message.chat.id==uid:
+        if action in ('v','p') and len(parts)==5 and room.get('phase_token')==parts[3] and c.message.chat.id==uid:
             i=next((i for i,u in room.get('ids',{}).items() if u==uid),None)
             if i is None or i not in room.get('options',{}):
                 await c.answer('Хід недоступний.'); return
@@ -534,6 +588,7 @@ def install(dp,owner):
             elif value in options:
                 room['choices'][i]=value
                 await c.answer('Хід прийнято.')
+                await refresh_votes(c.bot,group,room)
     @multi.message(Command('lastword'), F.chat.type=='private')
     async def multi_lastword(m):
         uid=m.from_user.id
@@ -566,6 +621,21 @@ def install(dp,owner):
         if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
         if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
         return mk(rows)
+    async def refresh_votes(bot,group,room):
+        game=room['game']
+        phase=game.phase
+        for i,msg in room.get('vote_messages',{}).items():
+            if phase=='night' and game.roles[i] in ('Дон','Мафія'):
+                votes=Counter(v for actor,v in room['choices'].items() if game.roles[actor] in ('Дон','Мафія'))
+                label='🌙 Голосування темної сторони: вибір спільної нічної жертви'
+                lines=[game.names[j]+': '+str(n) for j,n in votes.most_common()]
+            elif phase in ('vote','trial'):
+                votes=Counter(room['choices'].values())
+                label='🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?'
+                lines=[(game.names[j] if phase=='vote' else {0:'Ні',1:'Так',2:'Скасувати',3:'Повторити'}.get(j,str(j)))+': '+str(n) for j,n in votes.most_common()]
+            else: continue
+            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\\nГолоси:\\n'+('\\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode=None)
+            except Exception: pass
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
         game.multiplayer=True
@@ -597,8 +667,12 @@ def install(dp,owner):
                 room['options']=options
                 label={'night':'🌙 Ніч','day':'☀️ День','vote':'🗳 Голосування','trial':'⚖️ Суд: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
                 await bot.send_message(group,f'{label} {game.round} — {duration} с\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive)))
+                room['vote_messages']={}
                 for i in options:
-                    try: await bot.send_message(ids[i],label,reply_markup=multi_keys(room,i))
+                    try:
+                        prompt='🌙 Голосування темної сторони: вибір спільної нічної жертви' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?' if phase=='trial' else label
+                        msg=await bot.send_message(ids[i],prompt,reply_markup=multi_keys(room,i))
+                        room['vote_messages'][i]=msg.message_id
                     except Exception: pass
                 deadline=asyncio.get_running_loop().time()+duration
                 while asyncio.get_running_loop().time()<deadline:
