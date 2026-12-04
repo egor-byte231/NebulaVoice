@@ -346,9 +346,12 @@ def install(dp,owner):
                 room.setdefault('vote_pages',{})[i]=value
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
             elif value in options:
+                previous=room['choices'].get(i)
                 room['choices'][i]=value
                 save_room(group,room)
                 await c.answer('Хід прийнято.')
+                if room['game'].phase=='vote' and previous!=value:
+                    await announce_nomination(c.bot,group,room,i,value)
                 await refresh_votes(c.bot,group,room)
     @multi.message(Command('lastword'), F.chat.type=='private')
     async def multi_lastword(m):
@@ -386,6 +389,11 @@ def install(dp,owner):
         while room['lastword_pending'] and asyncio.get_running_loop().time()<deadline:
             await asyncio.sleep(.25)
         room.pop('lastword_pending',None)
+    async def announce_nomination(bot,group,room,i,value):
+        game=room['game']
+        voter=player_link(game.names[i],room['ids'][i])
+        body=voter+' пропустив голосування' if value==0 else voter+' проголосував за '+player_link(game.names[value],room['ids'][value])
+        await bot.send_message(group,'🗳 '+body,parse_mode='HTML')
     def multi_keys(room,i,offset=0):
         game=room['game']; opts=room['options'][i]; phase=game.phase
         prefix=room['token']+':'+room['phase_token']+':'
@@ -398,7 +406,7 @@ def install(dp,owner):
             votes=Counter(choices.values())
         rows=[]
         for j in opts[offset:offset+20]:
-            label=game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else game.names[j]
+            label=game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else ('Пропустити голосування' if phase=='vote' and j==0 else game.names[j])
             suffix=(' — '+str(votes[j])) if votes is not None else ''
             mark='✓ ' if choices.get(i)==j else ''
             rows.append((mark+label[:80-len(mark)-len(suffix)]+suffix,'mafm:v:'+prefix+str(j)))
@@ -442,7 +450,7 @@ def install(dp,owner):
                     room.setdefault('choices',{})
                 options={}
                 for i in game.alive:
-                    opts=game.night_targets(i) if phase=='night' else sorted(game.alive-{i}) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
+                    opts=game.night_targets(i) if phase=='night' else ([0]+sorted(game.alive-{i})) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
                     if opts: options[i]=opts
                 if phase in ('inherit','sabotage'):
                     options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
@@ -543,6 +551,7 @@ def install(dp,owner):
                         if choice in options[i]:
                             room['choices'][i]=choice
                             save_room(group,room)
+                            if phase=='vote': await announce_nomination(bot,group,room,i,choice)
                             if phase=='night' and game.roles[i] not in ('Дон','Мафія'):
                                 phrase=night_phrase(game.roles[i],getattr(game,'last_night_phrase',{}))
                                 if phrase: await bot.send_message(group,phrase)
