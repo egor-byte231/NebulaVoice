@@ -410,7 +410,7 @@ def install(dp,owner):
             while not game.winner:
                 save_room(group,room)
                 phase=game.phase
-                duration={'night':60,'day':45,'vote':40,'trial':30,'inherit':20,'sabotage':20}[phase]
+                duration={'night':30,'day':15,'vote':20,'trial':15,'inherit':20,'sabotage':20}[phase]
                 room['phase_token']=secrets.token_hex(4)
                 room['choices']={}
                 options={}
