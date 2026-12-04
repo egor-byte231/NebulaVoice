@@ -118,6 +118,28 @@ def install(dp,owner):
     async def settings_admin(bot,group,uid):
         try: return (await bot.get_chat_member(group,uid)).status in ('administrator','creator')
         except Exception: return False
+    report_times={}
+    @multi.message(Command('mafiabug'))
+    async def mafia_bug_report(m):
+        if not m.from_user: return
+        parts=(m.text or '').split(maxsplit=1)
+        if len(parts)<2 or not parts[1].strip():
+            await m.answer('Опиши помилку: /mafiabug текст помилки',parse_mode=None); return
+        uid=m.from_user.id
+        now=time.monotonic()
+        if now-report_times.get(uid,-1000)<60:
+            await m.answer('Наступний звіт можна надіслати через хвилину.'); return
+        report_times[uid]=now
+        room=rooms.get(m.chat.id)
+        game=room.get('game') if room else None
+        context=f'Раунд: {game.round}; фаза: {game.phase}' if game else 'Активна партія не визначена'
+        body=f'🐛 Звіт про помилку Nebulla Mafia\nАвтор: {m.from_user.full_name} (@{m.from_user.username or "—"})\nID: {uid}\nЧат: {m.chat.title or "ЛС"} ({m.chat.id})\n{context}\n\n{parts[1].strip()[:3000]}'
+        try:
+            await m.bot.send_message(owner,body,parse_mode=None)
+        except Exception:
+            report_times.pop(uid,None)
+            await m.answer('Не вдалося доставити звіт. Спробуй пізніше.'); return
+        await m.answer('✅ Звіт надіслано власнику. Дякуємо за допомогу!')
     @multi.message(Command('mafiasettings'), F.chat.type.in_({'group','supergroup'}))
     async def mafia_settings(m):
         if not await settings_admin(m.bot,m.chat.id,m.from_user.id):
@@ -782,6 +804,7 @@ def install(dp,owner):
             if winners:
                 body+='\n\n<b>🏅 Переможці</b>\n'+player_quote([final_player(i) for i in winners],html=True)
             body+='\n\n<b>🎭 Ролі всіх учасників</b>\n'+player_quote([final_player(i)+(' — 🟢' if i in game.alive else ' — 🕯') for i in ids],html=True)
+            body+='\n\n⚠️ Nebulla Mafia перебуває на стадії розробки. Якщо помітили помилку, повідомте власника: <code>/mafiabug текст помилки</code>.'
             await bot.send_message(group,body,parse_mode='HTML')
             completed=True
         except Exception:
