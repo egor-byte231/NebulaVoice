@@ -333,7 +333,7 @@ def install(dp,owner):
             await c.answer('Партія завершена.'); return
         group,room=entry
         uid=c.from_user.id
-        if action in ('v','p') and len(parts)==5 and room.get('phase_token')==parts[3] and c.message.chat.id==uid:
+        if action in ('v','p') and len(parts)==5 and room.get('phase_token')==parts[3] and (c.message.chat.id==uid or (room['game'].phase=='trial' and c.message.chat.id==group and action=='v' and c.message.message_id==room.get('trial_message_id'))):
             i=next((i for i,u in room.get('ids',{}).items() if u==uid),None)
             if i is None or i not in room.get('options',{}):
                 await c.answer('Хід недоступний.'); return
@@ -345,11 +345,11 @@ def install(dp,owner):
                 await c.answer()
                 room.setdefault('vote_pages',{})[i]=value
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
-            elif value in options:
+            elif value in options and (c.message.chat.id==uid or value in (0,1)):
                 previous=room['choices'].get(i)
                 room['choices'][i]=value
                 save_room(group,room)
-                await c.answer('Хід прийнято.')
+                await c.answer(('✓ Твій голос: '+('Так' if value==1 else 'Ні')) if room['game'].phase=='trial' and value in (0,1) else 'Хід прийнято.')
                 if room['game'].phase=='vote' and previous!=value:
                     await announce_nomination(c.bot,group,room,i,value)
                 await refresh_votes(c.bot,group,room)
@@ -413,8 +413,15 @@ def install(dp,owner):
         if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
         if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
         return mk(rows)
+    def trial_keys(room):
+        votes=Counter(room.get('choices',{}).values())
+        prefix=room['token']+':'+room['phase_token']+':'
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f'⚖️ Так — {votes[1]}',callback_data='mafm:v:'+prefix+'1'),InlineKeyboardButton(text=f'🕊 Ні — {votes[0]}',callback_data='mafm:v:'+prefix+'0')]])
     async def refresh_votes(bot,group,room):
         token=room.get('phase_token')
+        if token and room['game'].phase=='trial' and room.get('trial_message_id'):
+            try: await bot.edit_message_reply_markup(chat_id=group,message_id=room['trial_message_id'],reply_markup=trial_keys(room))
+            except Exception: pass
         for i,msg in list(room.get('vote_messages',{}).items()):
             if not token or room.get('phase_token')!=token: return
             try:
@@ -534,7 +541,12 @@ def install(dp,owner):
                 restored=False
                 room['vote_messages']={}
                 room['vote_pages']={}
+                room.pop('trial_message_id',None)
+                if phase=='trial':
+                    msg=await bot.send_message(group,'⚖️ <b>Суд Лінча</b>\n\nПідозрюваний: '+player_link(game.names[game.accused],ids[game.accused])+'\n\nЧи має підозрюваний покинути місто?',parse_mode='HTML',reply_markup=trial_keys(room))
+                    room['trial_message_id']=msg.message_id
                 for i in options:
+                    if phase=='trial' and not any(v in (2,3) for v in options[i]): continue
                     if ids[i]<0: continue
                     try:
                         prompt='🌙 Голосування темної сторони\n\nПід покровом ночі оберіть спільну жертву.' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування\n\nКого місто має викликати на суд?' if phase=='vote' else '⚖️ Суд Лінча\n\nЧи має підозрюваний покинути місто?' if phase=='trial' else label+'\n\nЗроби свій хід.'
@@ -559,6 +571,9 @@ def install(dp,owner):
                     if phase!='day' and options.keys()<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
                 choices=dict(room['choices']); room['phase_token']=None
+                if phase=='trial' and room.get('trial_message_id'):
+                    try: await bot.edit_message_reply_markup(chat_id=group,message_id=room.pop('trial_message_id'),reply_markup=None)
+                    except Exception: pass
                 for i in options:
                     if ids[i]<0: continue
                     missed[i]=0 if i in choices else missed[i]+1
