@@ -217,7 +217,22 @@ def install(dp,owner):
             roles=[None]+list(ROLE_DESCRIPTIONS)
             cfg['role']=roles[(roles.index(cfg['role'])+1)%len(roles)]
         elif action=='count':
-            cfg['count']=4 if cfg['count']==35 else cfg['count']+1
+            rows=[]
+            for first in range(4,36,4):
+                rows.append([InlineKeyboardButton(text=('✓ ' if n==cfg['count'] else '')+str(n),callback_data=f'maft:n{n}') for n in range(first,min(first+4,36))])
+            rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='maft:settings')])
+            await c.answer()
+            await c.message.edit_text('👥 Обери кількість гравців\n\nВід 4 до 35 учасників. Поточна кількість: '+str(cfg['count']),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            return
+        elif action=='settings' or (action.startswith('n') and action[1:].isdigit()):
+            if action!='settings':
+                count=int(action[1:])
+                if not 4<=count<=35:
+                    await c.answer('Недоступна кількість.'); return
+                cfg['count']=count
+            await c.answer()
+            await c.message.edit_text('Меню Мафії — налаштування тесту',reply_markup=test_menu(group))
+            return
         elif action=='back':
             await c.answer()
             await c.message.edit_text('Меню закрито.')
