@@ -149,7 +149,7 @@ class Game:
     def night_choice(self,i):
         choices=self.night_targets(i)
         return rng.choice(choices) if choices else None
-    def advance(self,target,night_actions=None):
+    def advance(self,target,night_actions=None, *, ballots_by_player=None, trial_by_player=None):
         if self.phase=='end' or (target is not None and target not in self.targets()):
             raise ValueError('Недоступний хід')
         result=[]
@@ -339,12 +339,14 @@ class Game:
             self.extra_votes.clear()
             ballots={}
             if target is not None: ballots[1]=target
-            for i in sorted(self.alive-{1}):
+            for i in sorted(self.alive-{1}) if ballots_by_player is None else []:
                 choices=[j for j in sorted(self.alive-{i}) if not (self.dark(i) and self.dark(j))]
                 if not choices: continue
                 def score(j):
                     return self.suspicion[j]+(5 if self.roles[i]=='Слідчий' and self.knowledge.get(j) else 0)+rng.random()*2
                 ballots[i]=max(choices,key=score)
+            if ballots_by_player is not None:
+                ballots={i:j for i,j in ballots_by_player.items() if i in self.alive and j in self.alive and i!=j}
             for voter,destination in self.redirects:
                 if voter in ballots and destination in self.alive and voter!=destination: ballots[voter]=destination
             self.redirects.clear()
@@ -363,15 +365,21 @@ class Game:
         elif self.phase=='trial':
             eligible=self.alive-{self.accused}
             yes=int(target==1 and 1 in eligible)
-            for i in sorted(eligible-{1}):
+            for i in sorted(eligible-{1}) if trial_by_player is None else []:
                 probability=0.25 if self.dark(i) and self.dark(self.accused) else 0.65
                 if self.roles[i]=='Слідчий' and self.accused in self.knowledge:
                     probability=0.95 if self.knowledge[self.accused] else 0.1
                 yes+=int(rng.random()<probability)
-            if target in (2,3) and self.roles[1]=='Дипломат' and 1 not in self.diplomat_used:
-                self.diplomat_used.add(1)
+            if trial_by_player is not None:
+                yes=sum(trial_by_player.get(i)==1 for i in eligible)
+            diplomat_choice=next(((i,v) for i,v in sorted((trial_by_player or {}).items()) if i in eligible and self.roles[i]=='Дипломат' and i not in self.diplomat_used and v in (2,3)),None)
+            if trial_by_player is None and target in (2,3) and self.roles[1]=='Дипломат' and 1 not in self.diplomat_used:
+                diplomat_choice=(1,target)
+            if diplomat_choice is not None:
+                actor,decision=diplomat_choice
+                self.diplomat_used.add(actor)
                 self.accused=None
-                if target==3:
+                if decision==3:
                     self.phase='vote'
                     return 'Дипломат призначив повторне голосування.'
                 self.phase='night'; self.round+=1
@@ -381,7 +389,7 @@ class Game:
                     self.phase='night'; self.round+=1
                     return '🪽 Ангельський захист відвернув вигнання.'
                 diplomat=next((i for i in sorted(self.alive-{1}) if self.roles[i]=='Дипломат' and i not in self.diplomat_used),None)
-                if diplomat is not None and self.faction(self.accused)=='light':
+                if trial_by_player is None and diplomat is not None and self.faction(self.accused)=='light':
                     self.diplomat_used.add(diplomat)
                     self.accused=None
                     self.phase='night'; self.round+=1
