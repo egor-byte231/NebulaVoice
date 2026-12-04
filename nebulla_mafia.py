@@ -122,7 +122,7 @@ def install(dp,owner):
             rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
         await m.answer('🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
     def save_room(group,room):
-        data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices','join_markup','vote_messages')}
+        data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','join_markup','vote_messages')}
         data['game']=vars(room['game']) if room['game'] is not None else None
         with multi_db() as db:
             db.execute('INSERT OR REPLACE INTO mafia_rooms VALUES (?,?)',(group,json.dumps(pack(data))))
@@ -329,6 +329,7 @@ def install(dp,owner):
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
             elif value in options:
                 room['choices'][i]=value
+                save_room(group,room)
                 await c.answer('Хід прийнято.')
                 await refresh_votes(c.bot,group,room)
     @multi.message(Command('lastword'), F.chat.type=='private')
@@ -396,7 +397,6 @@ def install(dp,owner):
         completed=False
         try:
             save_room(group,room)
-            if restored: await bot.send_message(group,'🔄 Партію відновлено з початку останньої фази.')
             for i,uid in (ids.items() if not restored else []):
                 if uid<0: continue
                 await bot.send_message(uid,role_card(game.roles[i]))
@@ -412,7 +412,13 @@ def install(dp,owner):
                 phase=game.phase
                 duration={'night':30,'day':15,'vote':20,'trial':15,'inherit':20,'sabotage':20}[phase]
                 room['phase_token']=secrets.token_hex(4)
-                room['choices']={}
+                phase_key=(game.round,phase)
+                resuming=restored and room.get('announced_phase')==phase_key
+                if not resuming:
+                    room['choices']={}
+                    room['phase_deadline']=time.time()+duration
+                else:
+                    room.setdefault('choices',{})
                 options={}
                 for i in game.alive:
                     opts=game.night_targets(i) if phase=='night' else sorted(game.alive-{i}) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
@@ -420,8 +426,12 @@ def install(dp,owner):
                 if phase in ('inherit','sabotage'):
                     options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
                 room['options']=options
-                label={'night':'🌙 Ніч','day':'☀️ День','vote':'🗳 Голосування','trial':'⚖️ Суд: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
-                await bot.send_message(group,f'{escape(label)} {game.round} — {duration} с\nЖиві:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True),parse_mode='HTML')
+                label={'night':'🌙 Ніч. Місто засинає…','day':'☀️ День. Світанок розкриває таємниці ночі. Час обговорення.','vote':'🗳 Голосування. Місто обирає підозрюваного.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
+                if not resuming and not (restored and 'announced_phase' not in room):
+                    await bot.send_message(group,f'{escape(label)} {game.round} — {duration} с\nЖиві гравці — {len(game.alive)}:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True),parse_mode='HTML')
+                room['announced_phase']=phase_key
+                save_room(group,room)
+                restored=False
                 room['vote_messages']={}
                 for i in options:
                     if ids[i]<0: continue
@@ -431,13 +441,18 @@ def install(dp,owner):
                         room['vote_messages'][i]=msg.message_id
                     except Exception: pass
                 loop=asyncio.get_running_loop()
-                deadline=loop.time()+duration
-                schedule=sorted((loop.time()+random.uniform(1, max(2,duration-3)),i) for i in options if ids[i]<0)
+                deadline=loop.time()+max(0,room.get('phase_deadline',time.time()+duration)-time.time())
+                schedule=sorted((loop.time()+random.uniform(1, max(2,duration-3)),i) for i in options if ids[i]<0 and i not in room['choices'])
                 while loop.time()<deadline:
                     while schedule and schedule[0][0]<=loop.time():
                         _,i=schedule.pop(0)
                         choice=game.night_choice(i) if phase=='night' else random.choice(options[i])
-                        if choice in options[i]: room['choices'][i]=choice
+                        if choice in options[i]:
+                            room['choices'][i]=choice
+                            save_room(group,room)
+                            if phase=='night' and game.roles[i] not in ('Дон','Мафія'):
+                                phrase=night_phrase(game.roles[i],getattr(game,'last_night_phrase',{}))
+                                if phrase: await bot.send_message(group,phrase)
                         await refresh_votes(bot,group,room)
                     if phase!='day' and options.keys()<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
@@ -459,6 +474,10 @@ def install(dp,owner):
                 poison_due={i for i,due in game.poisoned.items() if due<=game.round} if phase=='night' else set()
                 accused_before=game.accused if phase=='trial' else None
                 result=game.advance(choices.get(game.special_actor) if phase in ('inherit','sabotage') else None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
+                room.pop('announced_phase',None)
+                room.pop('phase_deadline',None)
+                room['choices']={}
+                save_room(group,room)
                 for actor,messages in game.private_results.items():
                     if actor in ids and ids[actor]>0:
                         try: await bot.send_message(ids[actor],'\n'.join(messages))
