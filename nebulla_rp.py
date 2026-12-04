@@ -1,0 +1,112 @@
+import asyncio
+import html
+import random
+import re
+import sqlite3
+import time
+from aiogram import F
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+CHAT = -1003926014033
+ACTIONS = [["обійняти","обнять","🤗","ніжно обіймає","цьом"],["цьом","чмок","😘","дарує цьом","обійняти"],["погладити","погладить","🥰","ніжно гладить по голові","обійняти"],["поцілувати","поцеловать","💋","дарує поцілунок","цьом"],["потиснути руку","пожать руку","🤝","тисне руку","потиснути руку"],["полоскотати","пощекотать","😂","лоскоче","вкусити"],["нагодувати","накормить","🍕","пригощає піцою","потиснути руку"],["подарувати квіти","подарить цветы","💐","дарує квіти","обійняти"],["фліртувати","флиртовать","😏","загадково підморгує","цьом"],["вкусити","укусить","🦷","жартома кусає","полоскотати"],["дати ляпаса","дать пощёчину","👋","дає віртуального ляпаса","копнути"],["копнути","пнуть","🦵","жартома копає","дати ляпаса"],["вбити","убить","☠️","відправляє на той світ у RP","воскресити"],["отруїти","отравить","🧪","накладає ігрове отруєння","воскресити"],["воскресити","воскресить","✨","повертає до життя","обійняти"],["викрасти","похитить","🚐","викрадає у вигаданій історії","воскресити"],["здати в дурдом","сдать в дурдом","🏥","відправляє у жартівливу психлікарню","копнути"],["потанцювати","потанцевать","💃","запрошує на танець","обійняти"],["випити","выпить","🍻","піднімає келих за дружбу","потиснути руку"],["добраніч","спокойной ночи","🌙","бажає солодких снів","обійняти"]]
+ALIASES = {alias: i for i, row in enumerate(ACTIONS) for alias in row[:2]}
+CONTROL = {'!рп','!rp','!вимкнути рп','!увімкнути рп','!ігнор рп','!зняти ігнор рп'}
+PATTERN = re.compile(r'^('+'|'.join(re.escape(x) for x in sorted(ALIASES,key=len,reverse=True))+r')(?:\s+(@[a-zA-Z0-9_]{5,32}))?$',re.I)
+def db():
+    c=sqlite3.connect('nebulla_rp.sqlite3')
+    c.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER)')
+    c.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT)')
+    return c
+def setting(key, default=0):
+    with db() as c:
+        row=c.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+        return row[0] if row else default
+def put(key,value):
+    with db() as c:
+        c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,value))
+def remember(u):
+    if u and not u.is_bot:
+        with db() as c:
+            c.execute('INSERT OR REPLACE INTO users VALUES (?,?,?)',(u.id,(u.username or '').lower(),u.full_name))
+def link(uid,name):
+    return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
+def install(dp):
+    cooldown={}
+    pending={}
+    lock=asyncio.Lock()
+    @dp.message.outer_middleware()
+    async def rp_observe(handler,event,data):
+        if event.chat.id==CHAT:
+            remember(event.from_user)
+            if event.reply_to_message:
+                remember(event.reply_to_message.from_user)
+        return await handler(event,data)
+    def matches(m):
+        return bool(m.text and (m.text.strip().lower() in CONTROL or PATTERN.fullmatch(m.text.strip())))
+    async def send(bot,actor,target,i):
+        row=ACTIONS[i]
+        a,b=link(*actor),link(*target)
+        phrase=random.choice([f'{a} {row[3]}: {b}.',f'{a} → {b}: {row[3]}.',f'{a} {row[3]} — {b}!'])
+        j=ALIASES[row[4]]
+        keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ACTIONS[j][2]+' '+ACTIONS[j][0],callback_data=f'rp:{j}')]])
+        msg=await bot.send_message(CHAT,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+        now=time.monotonic()
+        for k,v in list(pending.items()):
+            if now-v[3]>3600: pending.pop(k,None)
+        pending[msg.message_id]=(actor,target,j,now)
+    @dp.message(F.chat.id==CHAT,F.text,matches)
+    async def rp_message(m):
+        u=m.from_user
+        if not u or u.is_bot or m.sender_chat: return
+        raw=m.text.strip().lower()
+        if raw in CONTROL:
+            if raw in ('!рп','!rp'):
+                return await m.answer('🎭 Nebulla RP\n\n'+'\n'.join(x[2]+' '+x[0]+' / '+x[1] for x in ACTIONS)+'\n\nВідповідай на повідомлення або додай @username.')
+            if raw in ('!ігнор рп','!зняти ігнор рп'):
+                put('ignore:'+str(u.id),int(raw=='!ігнор рп'))
+                return await m.answer('Налаштування збережено.')
+            member=await m.bot.get_chat_member(CHAT,u.id)
+            if member.status not in ('administrator','creator'): return await m.answer('Лише адміністратор.')
+            put('disabled',int(raw=='!вимкнути рп'))
+            return await m.answer('RP вимкнено.' if setting('disabled') else 'RP увімкнено.')
+        if setting('disabled'): return
+        match=PATTERN.fullmatch(raw)
+        if not match: return
+        i=ALIASES[match.group(1)]
+        target=None
+        if match.group(2):
+            with db() as c:
+                rows=c.execute('SELECT id,name FROM users WHERE username=?',(match.group(2)[1:],)).fetchall()
+            if len(rows)==1:
+                try:
+                    member=await m.bot.get_chat_member(CHAT,rows[0][0])
+                    if member.status not in ('left','kicked') and not member.user.is_bot and (member.user.username or '').lower()==match.group(2)[1:]:
+                        target=(member.user.id,member.user.full_name)
+                except Exception: pass
+        elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.from_user.is_bot and not m.reply_to_message.sender_chat:
+            v=m.reply_to_message.from_user
+            target=(v.id,v.full_name)
+        if not target: return await m.answer('Відповідай на повідомлення учасника або вкажи відомий @username.')
+        if target[0]==u.id: return
+        if setting('ignore:'+str(target[0])): return await m.answer('Цей учасник вимкнув RP-дії щодо себе.')
+        now=time.monotonic()
+        if now-cooldown.get(u.id,-100)<3: return
+        cooldown[u.id]=now
+        await send(m.bot,(u.id,u.full_name),target,i)
+    @dp.callback_query(F.data.startswith('rp:'))
+    async def rp_callback(c):
+        if not c.message or c.message.chat.id!=CHAT: return await c.answer('Недоступно.',show_alert=True)
+        async with lock:
+            item=pending.get(c.message.message_id)
+            if not item or time.monotonic()-item[3]>3600: return await c.answer('Дія застаріла.',show_alert=True)
+            actor,target,j,_=item
+            if c.from_user.id!=target[0]: return await c.answer('Ця кнопка для іншого учасника.',show_alert=True)
+            if setting('disabled') or setting('ignore:'+str(actor[0])): return await c.answer('Дія недоступна.',show_alert=True)
+            if c.data!=f'rp:{j}': return await c.answer()
+            now=time.monotonic()
+            if now-cooldown.get(target[0],-100)<3: return await c.answer('Зачекай 3 секунди.')
+            cooldown[target[0]]=now
+            pending.pop(c.message.message_id,None)
+        await c.answer()
+        await c.message.edit_reply_markup(reply_markup=None)
+        await send(c.bot,target,actor,j)
