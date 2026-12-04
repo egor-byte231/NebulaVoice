@@ -697,7 +697,7 @@ def install(dp,owner):
                     options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
                 room['options']=options
                 label={'night':'🌙 Ніч','day':'☀️ День','vote':'🗳 Голосування','trial':'⚖️ Суд: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
-                await bot.send_message(group,f'{escape(label)} {game.round} — {duration} с\nЖиві:\n'+player_quote([f'{i}. {game.names[i]}' for i in sorted(game.alive)]),parse_mode='HTML')
+                await bot.send_message(group,f'{escape(label)} {game.round} — {duration} с\nЖиві:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True),parse_mode='HTML')
                 room['vote_messages']={}
                 for i in options:
                     try:
