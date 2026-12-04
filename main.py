@@ -408,7 +408,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     if owner and page in ('root','owner'):
         rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
     if page=='mafia':
-        rows.append([InlineKeyboardButton(text='📖 Документація',url='https://egor-byte231.github.io/NebulaVoice/')])
+        rows.append([InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/')])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
