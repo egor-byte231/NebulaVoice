@@ -47,6 +47,8 @@ class Game:
         self.sorcerer_active=set()
         self.widow_declined=set()
         self.sorcerer_reflect=set()
+        self.sorcerer_reflected=set()
+        self.sorcerer_killed=set()
         self.poisoned={}
         self.angel_used=set()
         self.diplomat_used=set()
@@ -105,6 +107,7 @@ class Game:
             self.winner='Нічия'
         if self.winner:
             self.personal_winners.update(i for i in self.alive if self.roles[i]=='Отруювач')
+            self.personal_winners.update(i for i in self.alive if self.roles[i]=='Чаклун' and i in getattr(self,'sorcerer_reflected',set()) and i in getattr(self,'sorcerer_killed',set()))
             self.phase='end'
     def night_targets(self,i):
         role=self.roles[i]
@@ -295,9 +298,13 @@ class Game:
             for victim in set(attacks):
                 if self.roles[victim]=='Чаклун':
                     self.sorcerer_active.add(victim)
+            self.sorcerer_reflected=getattr(self,'sorcerer_reflected',set())
+            self.sorcerer_killed=getattr(self,'sorcerer_killed',set())
             reflected=set()
             for victim in set(attacks)&self.sorcerer_reflect:
-                reflected.update(i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Мафія','Маніяк','Найманець','Чаклун') or i in investigator_attacks))
+                attackers={i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Мафія','Маніяк','Найманець','Чаклун') or i in investigator_attacks)}
+                if attackers: self.sorcerer_reflected.add(victim)
+                reflected.update(attackers)
             attacks.extend(reflected)
             if reflected: result.append('🔮 Чаклун відбив напад.')
             for victim in sorted(set(attacks)):
@@ -307,6 +314,7 @@ class Game:
                     continue
                 if victim!=saved and victim not in phantom_saved and not (self.roles[victim]=='Фартовий' and not getattr(self,'lucky_used',False) and self.use_luck()):
                     self.alive.remove(victim)
+                    self.sorcerer_killed.update(i for i,j in actions.items() if j==victim and self.roles[i]=='Чаклун')
                     for actor,goal in self.phantom_goals.items():
                         if goal==victim and actor in self.alive and (actions.get(actor)==victim or actions.get(victim)==actor): self.personal_winners.add(actor)
                     for actor,goal in self.contracts.items():
