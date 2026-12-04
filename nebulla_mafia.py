@@ -512,13 +512,13 @@ def install(dp,owner):
         await refresh_lobby(bot,group,room,'Реєстрацію завершено. Починаємо гру!')
         room['task']=asyncio.create_task(multi_run(bot,group,room))
     async def lobby_timer(bot,group,room):
-        next_notice=time.monotonic()+15
+        next_notice=time.monotonic()+30
         while rooms.get(group) is room and not room.get('starting'):
             now=time.monotonic()
             if now>=room['deadline']:
                 await start_lobby(bot,group,room); return
             if now>=next_notice:
-                next_notice+=15
+                next_notice+=30
                 remaining=max(1,int(room['deadline']-now+.999))
                 try: await bot.send_message(group,f'⏳ До кінця реєстрації залишилось {remaining} с.')
                 except Exception: pass
