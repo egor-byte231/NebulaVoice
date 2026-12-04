@@ -174,7 +174,7 @@ class Game:
                     self.contract_replaced.add(i)
                     self.contracts[i]=rng.choice(sorted(self.alive-{i,self.contracts[i]}))
                     del actions[i]
-                    notify(i,'Перевірка: Новий контракт — '+self.names[self.contracts[i]])
+                    notify(i,'Перевірка: 📜 Новий контракт\nЦіль: '+self.names[self.contracts[i]])
             for i,j in list(actions.items()):
                 if self.roles[i]=='Чаклун' and j in (9100,9101):
                     if j==9101: self.sorcerer_reflect.add(i)
@@ -192,7 +192,7 @@ class Game:
             for i,j in actions.items():
                 if i not in blocked: self.last_target[i]=j
                 if i not in blocked and self.roles[i]=='Спокусниця':
-                    notify(i,'Перевірка: '+self.names[j]+(' має активну здібність' if self.roles[j] in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця') else ' не має активної нічної здібності'))
+                    notify(i,'Перевірка: 🔎 Перевірка здібності\n'+self.names[j]+(' має активну здібність' if self.roles[j] in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця') else ' не має активної нічної здібності'))
             for i in self.alive:
                 if self.roles[i]=='Маніяк' and i not in actions:
                     self.charged.add(i)
@@ -217,7 +217,7 @@ class Game:
                         if i==j: self.last_heal[i]=self.round
                     elif self.roles[j]=='Лікар':
                         self.phantom_healers.add(i)
-                        notify(i,'Перевірка: Ти отримав здібність лікування.')
+                        notify(i,'Перевірка: 💉 Нова здібність\nТи отримав здібність лікування.')
                 elif role=='Ангел':
                     self.angel_used.add(i)
                     if j in self.alive:
@@ -236,26 +236,26 @@ class Game:
                 elif role=='Провокатор': self.extra_votes[j]+=1
                 elif role=='Мандрівник':
                     visitors=[v for v in self.last_visits.get(j,[]) if v!=i]
-                    notify(i,'Перевірка: '+self.names[j]+' — '+(self.names[rng.choice(visitors)] if visitors else 'відвідувачів не помічено'))
+                    notify(i,'Перевірка: 👣 Спостереження за відвідувачами\n'+self.names[j]+' — '+(self.names[rng.choice(visitors)] if visitors else 'відвідувачів не помічено'))
                 elif role=='Детектив':
                     visited=any(v!=i for v in self.last_visits.get(j,[]))
-                    notify(i,'Перевірка: '+self.names[j]+(' — були відвідувачі' if visited else ' — відвідувачів не було'))
+                    notify(i,'Перевірка: 🔎 Твоє розслідування\n'+self.names[j]+(' — були відвідувачі' if visited else ' — відвідувачів не було'))
                 elif role=='Репортерка':
                     others=[reporter_pairs[i][1]] if i in reporter_pairs else []
                     if others:
                         other=others[0]
                         same=self.faction(j)==self.faction(other)
-                        notify(i,'Перевірка: '+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
+                        notify(i,'Перевірка: ⚖️ Порівняння кланів\n'+self.names[j]+' і '+self.names[other]+(' — один клан' if same else ' — різні клани'))
                 elif role=='Слідчий' and i not in investigator_attacks:
                     shown=disguised.get(j,self.roles[j])
                     self.knowledge[j]=self.dark(j) and j not in disguised
                     self.investigations[j]=shown
-                    notify(i,'Перевірка: '+self.names[j]+' — '+shown)
+                    notify(i,'Перевірка: 🔎 Твоя перевірка ролі\n'+self.names[j]+' — '+shown)
                     for detective in self.alive:
-                        if self.roles[detective]=='Детектив': notify(detective,'Перевірка: '+self.names[j]+' — '+shown)
+                        if self.roles[detective]=='Детектив': notify(detective,'Перевірка: 📋 Таємний звіт Слідчого\nСлідчий перевірив: '+self.names[j]+' — '+shown)
             if saved is not None:
                 for medic in self.alive:
-                    if self.roles[medic]=='Фельдшер': notify(medic,'Перевірка: Лікар обрав '+self.names[saved])
+                    if self.roles[medic]=='Фельдшер': notify(medic,'Перевірка: 📋 Таємний звіт Лікаря\nЛікар обрав '+self.names[saved])
             attacks=[j for i,j in actions.items() if self.roles[i] in ('Маніяк','Найманець') or i in investigator_attacks]
             for i,j in actions.items():
                 if self.roles[i]=='Смерть' and j in alive_before and self.death_tokens[i]>=3:
@@ -324,13 +324,13 @@ class Game:
                 if actor in self.alive and goal not in self.alive and actor not in self.personal_winners:
                     candidates=sorted(self.alive-{actor})
                     self.phantom_goals[actor]=rng.choice(candidates) if candidates else None
-                    if candidates: notify(actor,'Перевірка: Нова ціль — '+self.names[self.phantom_goals[actor]])
+                    if candidates: notify(actor,'Перевірка: 👻 Нова ціль Фантома\nТвоя ціль — '+self.names[self.phantom_goals[actor]])
             self.night_dead=alive_before-self.alive
             self.phase='day'
         elif self.phase=='inherit':
             if target==1:
                 self.roles[getattr(self,'special_actor',1)]='Дон'
-                result.append('Перевірка: Ти успадкувала роль Дона.')
+                result.append('Перевірка: 🖤 Спадщина Дона\nТи успадкувала роль Дона.')
             else: self.widow_declined.add(getattr(self,'special_actor',1))
             self.phase=self.inherit_resume
         elif self.phase=='sabotage':
@@ -438,7 +438,7 @@ class Game:
                 successor=next((i for i in sorted(self.alive) if self.roles[i]==successor_role),None)
                 if successor is not None:
                     self.roles[successor]=predecessor
-                    notify(successor,'Перевірка: Твоя нова роль — '+predecessor)
+                    notify(successor,'Перевірка: 🎭 Зміна ролі\nТвоя нова роль — '+predecessor)
         for i in self.alive:
             if self.roles[i]=='Смерть': self.death_tokens[i]+=len(alive_before-self.alive)
         if alive_before!=self.alive: self.last_population_change_round=self.round
