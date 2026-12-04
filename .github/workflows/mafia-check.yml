@@ -1,0 +1,15 @@
+name: Mafia checks
+on:
+  push:
+    branches: [azure-vps]
+  workflow_dispatch:
+jobs:
+  mafia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile nebulla_mafia.py nebulla_mafia_engine.py
+      - run: python -m unittest test_nebulla_mafia test_mafia_regression -v
