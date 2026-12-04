@@ -386,13 +386,36 @@ def install(dp,owner):
             await c.answer('Партія завершена.'); return
         group,room=entry
         uid=c.from_user.id
-        if action in ('v','p') and len(parts)==5 and room.get('phase_token')==parts[3] and (c.message.chat.id==uid or (room['game'].phase=='trial' and c.message.chat.id==group and action=='v' and c.message.message_id==room.get('trial_message_id'))):
+        if action in ('v','p','a') and len(parts)==5 and room.get('phase_token')==parts[3] and (c.message.chat.id==uid or (room['game'].phase=='trial' and c.message.chat.id==group and action=='v' and c.message.message_id==room.get('trial_message_id'))):
             i=next((i for i,u in room.get('ids',{}).items() if u==uid),None)
             if i is None or i not in room.get('options',{}):
                 await c.answer('Хід недоступний.'); return
             options=room['options'][i]
             try: value=int(parts[4])
             except ValueError: return
+            investigator=room['game'].phase=='night' and room['game'].roles[i]=='Слідчий'
+            if investigator:
+                if i in room['choices']:
+                    await c.answer('Хід уже зроблено.'); return
+                if c.message.message_id!=room.get('vote_messages',{}).get(i):
+                    await c.answer('Ця кнопка застаріла.'); return
+                modes=room.setdefault('investigator_modes',{})
+                if action=='a':
+                    if i in modes or value not in (0,1):
+                        await c.answer('Дію вже обрано.'); return
+                    modes[i]=value
+                    room.setdefault('vote_pages',{})[i]=0
+                    save_room(group,room)
+                    await c.answer()
+                    msg=await safe_private(c.bot,uid,'⚔️ Кого бажаєш усунути?' if value else '🔎 Кого бажаєш перевірити?',reply_markup=multi_keys(room,i))
+                    if msg: room['vote_messages'][i]=msg.message_id
+                    try: await c.message.delete()
+                    except Exception: pass
+                    return
+                if i not in modes:
+                    await c.answer('Спочатку обери дію.'); return
+                options=[j for j in options if (j>=100)==bool(modes[i])]
+            elif action=='a': return
             if action=='p':
                 if value<0 or value>=len(options): return
                 await c.answer()
@@ -402,6 +425,15 @@ def install(dp,owner):
                 previous=room['choices'].get(i)
                 room['choices'][i]=value
                 save_room(group,room)
+                if investigator:
+                    room['vote_messages'].pop(i,None)
+                    await c.answer('Хід прийнято.')
+                    try: await c.message.delete()
+                    except Exception: pass
+                    if value<100:
+                        await safe_private(c.bot,uid,'🔎 Попередня перевірка\n'+room['game'].names[value]+' — '+room['game'].roles[value]+'\nОстаточний звіт після нічних дій.')
+                    else: await safe_private(c.bot,uid,'⚔️ Ціль обрано: '+room['game'].names[value-100])
+                    return
                 await c.answer(('✓ Твій голос: '+('Так' if value==1 else 'Ні')) if room['game'].phase=='trial' and value in (0,1) else 'Хід прийнято.')
                 if room['game'].phase=='vote' and previous!=value:
                     await announce_nomination(c.bot,group,room,i,value)
@@ -450,6 +482,10 @@ def install(dp,owner):
     def multi_keys(room,i,offset=0):
         game=room['game']; opts=room['options'][i]; phase=game.phase
         prefix=room['token']+':'+room['phase_token']+':'
+        if phase=='night' and game.roles[i]=='Слідчий':
+            mode=room.get('investigator_modes',{}).get(i)
+            if mode is None: return mk([('🔎 Перевірити','mafm:a:'+prefix+'0'),('⚔️ Вбити','mafm:a:'+prefix+'1')])
+            opts=[j for j in opts if (j>=100)==bool(mode)]
         labels={0:'Ні',1:'Так',2:'Скасувати вирок',3:'Повторне голосування'}
         choices=room.get('choices',{})
         votes=None
@@ -485,6 +521,7 @@ def install(dp,owner):
         except Exception: return None
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
+        cfg=room.setdefault('settings',group_settings(group))
         game.multiplayer=True
         completed=False
         try:
@@ -508,6 +545,7 @@ def install(dp,owner):
                 resuming=restored and room.get('announced_phase')==phase_key
                 if not resuming:
                     room['choices']={}
+                    room['investigator_modes']={}
                     room['phase_deadline']=time.time()+duration
                 else:
                     room.setdefault('choices',{})
@@ -610,7 +648,7 @@ def install(dp,owner):
                     save_room(group,room)
                 for i in options:
                     if phase=='trial' and not any(v in (2,3) for v in options[i]): continue
-                    if ids[i]<0: continue
+                    if ids[i]<0 or (phase=='night' and game.roles[i]=='Слідчий' and i in room['choices']): continue
                     try:
                         prompt='🌙 Голосування темної сторони\n\nПід покровом ночі оберіть спільну жертву.' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування\n\nКого місто має викликати на суд?' if phase=='vote' else '⚖️ Суд Лінча\n\nЧи має підозрюваний покинути місто?' if phase=='trial' else label+'\n\nЗроби свій хід.'
                         msg=await bot.send_message(ids[i],prompt,reply_markup=multi_keys(room,i))
