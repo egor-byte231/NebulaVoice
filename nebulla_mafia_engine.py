@@ -72,7 +72,7 @@ class Game:
         self.accused=None
         self.history=[]
     def targets(self):
-        if 1 not in self.alive and self.phase!='sabotage': return []
+        if 1 not in self.alive and self.phase not in ('sabotage','inherit'): return []
         if self.phase=='night':
             return self.night_targets(1)
         if self.phase=='inherit': return [0,1]
@@ -328,9 +328,9 @@ class Game:
             self.phase='day'
         elif self.phase=='inherit':
             if target==1:
-                self.roles[1]='Дон'
+                self.roles[getattr(self,'special_actor',1)]='Дон'
                 result.append('Перевірка: Ти успадкувала роль Дона.')
-            else: self.widow_declined.add(1)
+            else: self.widow_declined.add(getattr(self,'special_actor',1))
             self.phase=self.inherit_resume
         elif self.phase=='sabotage':
             victim=target if target is not None else (rng.choice(sorted(self.alive)) if self.alive else None)
@@ -405,7 +405,8 @@ class Game:
                 self.exiled.add(self.accused)
                 for actor,goals in self.puppet_goals.items():
                     if goals<=self.exiled: self.personal_winners.add(actor)
-                if self.roles[self.accused]=='Диверсант' and self.accused==1 and self.alive:
+                if self.roles[self.accused]=='Диверсант' and (self.accused==1 or getattr(self,'multiplayer',False)) and self.alive:
+                    self.special_actor=self.accused
                     self.phase='sabotage'
                     return 'Вигнано Диверсанта. Очікуємо вибір жертви.'
                 if self.roles[self.accused]=='Диверсант':
@@ -423,7 +424,8 @@ class Game:
             self.phase='night';self.round+=1
         if not any(self.roles[i]=='Дон' for i in self.alive):
             widow=next((i for i in sorted(self.alive) if self.roles[i]=='Чорна вдова' and i not in self.widow_declined),None)
-            if widow==1 and self.phase!='inherit':
+            if widow is not None and (widow==1 or getattr(self,'multiplayer',False)) and self.phase!='inherit':
+                self.special_actor=widow
                 self.inherit_resume=self.phase
                 self.phase='inherit'
                 return '\n'.join(result)
