@@ -231,7 +231,7 @@ def install(dp,owner):
             if room['game'] is None:
                 room['starting']=False
                 me=await bot.get_me()
-                room['join_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f"https://t.me/{me.username}?start=mafia_{room['token']}")]])
+                room['join_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f"https://t.me/{me.username}?start=mafia_{room['token']}")],[InlineKeyboardButton(text='📖 Документація',url='https://egor-byte231.github.io/NebulaVoice/')]])
                 room['deadline']=time.monotonic()+max(15,room.get('deadline_wall',time.time()+120)-time.time())
                 rooms[group]=room
                 await refresh_lobby(bot,group,room)
@@ -288,7 +288,7 @@ def install(dp,owner):
         token=secrets.token_hex(5)
         me=await m.bot.get_me()
         if m.chat.id in rooms: return
-        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')]])
+        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')],[InlineKeyboardButton(text='📖 Документація',url='https://egor-byte231.github.io/NebulaVoice/')]])
         cfg=group_settings(m.chat.id)
         room={'settings':cfg,'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
         rooms[m.chat.id]=room
