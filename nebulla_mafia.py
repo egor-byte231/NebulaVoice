@@ -89,7 +89,7 @@ def install(dp,owner):
         db=sqlite3.connect(db_path)
         db.execute('CREATE TABLE IF NOT EXISTS mafia_rooms (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
         return db
-    defaults={'registration':120,'night':30,'day':15,'vote':20,'trial':15,'lastword':True,'afk':3,'rating':True,'reveal':True}
+    defaults={'registration':120,'night':60,'day':30,'vote':20,'trial':20,'lastword':True,'afk':3,'rating':True,'reveal':True}
     setting_choices={'registration':[60,120,180,240,300],'night':[15,30,45,60,90],'day':[15,30,45,60,90],'vote':[15,20,30,45,60],'trial':[15,20,30,45,60],'lastword':[True,False],'afk':[0,2,3,4,5],'rating':[True,False],'reveal':[True,False]}
     setting_labels={'registration':'⏳ Реєстрація','night':'🌙 Ніч','day':'☀️ Обговорення','vote':'🗳 Голосування','trial':'⚖️ Суд Лінча','lastword':'🕯 Останнє слово','afk':'🚪 Виключення за AFK','rating':'🏆 Рейтинг','reveal':'🎭 Розкриття ролі після смерті'}
     def group_settings(group):
