@@ -462,7 +462,7 @@ def install(dp,owner):
                     return
                 await c.answer(('✓ Твій голос: '+('Так' if value==1 else 'Ні')) if room['game'].phase=='trial' and value in (0,1) else 'Хід прийнято.')
                 if room['game'].phase=='vote' and previous!=value:
-                    await announce_nomination(c.bot,group,room,i,value)
+                    await announce_nomination(c.bot,group,room,i,value,previous)
                 await refresh_votes(c.bot,group,room)
     @multi.message(Command('lastword'), F.chat.type=='private')
     async def multi_lastword(m):
@@ -500,10 +500,14 @@ def install(dp,owner):
         while room['lastword_pending'] and asyncio.get_running_loop().time()<deadline:
             await asyncio.sleep(.25)
         room.pop('lastword_pending',None)
-    async def announce_nomination(bot,group,room,i,value):
+    async def announce_nomination(bot,group,room,i,value,previous=None):
         game=room['game']
         voter=player_link(game.names[i],room['ids'][i])
-        body=voter+' пропустив голосування' if value==0 else voter+' проголосував за '+player_link(game.names[value],room['ids'][value])
+        if previous is not None and previous==value: return
+        if previous is not None:
+            body=voter+' змінив голос: пропускає голосування' if value==0 else voter+' змінив голос на '+player_link(game.names[value],room['ids'][value])
+        else:
+            body=voter+' пропустив голосування' if value==0 else voter+' проголосував за '+player_link(game.names[value],room['ids'][value])
         await bot.send_message(group,'🗳 '+body,parse_mode='HTML')
     staged_roles={'Слідчий','Чаклун','Смерть','Найманець','Адвокат','Репортерка','Ляльковод'}
     def action_groups(room,i):
