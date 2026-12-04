@@ -421,6 +421,27 @@ def install(dp,owner):
     # Separate multiplayer beta, preserving the existing owner sandbox.
     multi=Router(name='mafia_multiplayer')
     rooms={}
+    def multi_db():
+        db=sqlite3.connect(db_path)
+        db.execute('CREATE TABLE IF NOT EXISTS mafia_rooms (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+        return db
+    def save_room(group,room):
+        data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices')}
+        data['game']=vars(room['game'])
+        with multi_db() as db:
+            db.execute('INSERT OR REPLACE INTO mafia_rooms VALUES (?,?)',(group,json.dumps(pack(data))))
+    def delete_room(group):
+        with multi_db() as db: db.execute('DELETE FROM mafia_rooms WHERE chat=?',(group,))
+    async def restore_multi(bot, **kwargs):
+        with multi_db() as db: rows=db.execute('SELECT chat,payload FROM mafia_rooms').fetchall()
+        for group,payload in rows:
+            room=unpack(json.loads(payload))
+            game=Game.__new__(Game)
+            vars(game).update(room['game'])
+            room['game']=game
+            rooms[group]=room
+            room['task']=asyncio.create_task(multi_run(bot,group,room,restored=True))
+    multi.startup.register(restore_multi)
     def mk(rows):
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=k)] for t,k in rows])
     @multi.message(Command('mafiagame'), F.chat.type.in_({'group','supergroup'}))
@@ -489,10 +510,13 @@ def install(dp,owner):
         if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
         if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
         return mk(rows)
-    async def multi_run(bot,group,room):
-        game=room['game']; ids=room['ids']; missed=Counter()
+    async def multi_run(bot,group,room,restored=False):
+        game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
+        completed=False
         try:
-            for i,uid in ids.items():
+            save_room(group,room)
+            if restored: await bot.send_message(group,'🔄 Партію відновлено з початку останньої фази.')
+            for i,uid in (ids.items() if not restored else []):
                 await bot.send_message(uid,role_card(game.roles[i]))
                 if game.roles[i] in ('Дон','Мафія','Адвокат','Чорна вдова'):
                     allies=[game.names[j]+' — '+game.roles[j] for j in game.alive-{i} if game.dark(j) and game.roles[j]!='Провокатор']
@@ -502,6 +526,7 @@ def install(dp,owner):
                 if i in game.puppet_goals:
                     await bot.send_message(uid,'Цілі: '+', '.join(game.names[j] for j in game.puppet_goals[i]))
             while not game.winner:
+                save_room(group,room)
                 phase=game.phase
                 if phase in ('inherit','sabotage'):
                     # Legacy special phases still use slot 1; resolve automatically for now.
@@ -547,10 +572,13 @@ def install(dp,owner):
                 for i in ids:
                     if old_roles[i]!=game.roles[i]:
                         await bot.send_message(ids[i],role_card(game.roles[i]))
+            save_room(group,room)
             await bot.send_message(group,'🏆 '+str(game.winner)+'\n'+'\n'.join(game.names[i]+' — '+game.roles[i] for i in ids))
+            completed=True
         except Exception:
             await bot.send_message(group,'⚠️ Помилка партії. Мультиплеєр перебуває у тестуванні.')
             raise
         finally:
+            if completed: delete_room(group)
             rooms.pop(group,None)
     dp.include_router(multi)
