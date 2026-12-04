@@ -156,7 +156,7 @@ class Game:
         self.private_results={}
         def notify(i,message):
             self.private_results.setdefault(i,[]).append(message)
-            if i==1: result.append(message)
+            if i==1 and not getattr(self,'multiplayer',False): result.append(message)
         alive_before=set(self.alive)
         if self.phase=='night':
             actions={i:j for i,j in (night_actions or {}).items() if i in self.alive and j in self.night_targets(i)}
