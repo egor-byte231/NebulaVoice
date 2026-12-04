@@ -22,11 +22,11 @@ ROLES = {
 ROLE_DESCRIPTIONS = {
     "Дон": "🎩 Ти очолюєш Мафію. Щоночі обирай жертву разом із мафіозі. Спокусниця не блокує твій напад, якщо ти обрав її.",
     "Мафія": "🔫 Ти учасник темного клану. Голосуй за нічну жертву разом із Доном. Після його смерті можеш успадкувати його роль.",
-    "Адвокат": "💼 Обирай союзника та світлу роль для маскування від перевірки Слідчого. Не обирай того самого союзника дві ночі поспіль.",
+    "Адвокат": "💼 Обирай союзника та світлу роль для маскування від перевірки Слідчого. Не обирай того самого союзника дві ночі поспіль. Маскування враховується після завершення ночі; дочекайся початку дня.",
     "Провокатор": "🗣 Обирай мешканця вночі: наступного дня проти нього буде додано таємний голос. Ти не знаєш союзників.",
     "Чорна вдова": "🌹 Блокуй нічну здібність обраного мешканця. Після смерті Дона можеш успадкувати його роль або залишитися Вдовою.",
     "Мирний житель": "👤 Ти не маєш нічної здібності. Обговорюй підозри вдень, голосуй та допомагай викрити темний клан.",
-    "Слідчий": "🕵️ Щоночі обирай: перевірити точну роль мешканця або усунути його. Пам’ятай, що Адвокат може підробити результат перевірки.",
+    "Слідчий": "🕵️ Щоночі обирай: перевірити точну роль мешканця або усунути його. Результат надійде на початку дня. Пам’ятай, що Адвокат може підробити результат перевірки.",
     "Детектив": "🔎 Перевіряй, чи відвідували обраного мешканця вночі. Отримуй результати розслідувань Слідчого та успадкуй його роль після вибуття.",
     "Лікар": "💉 Щоночі обирай, кого лікувати. Не лікуй того самого мешканця дві ночі поспіль. Самолікування доступне з інтервалом у три ночі.",
     "Фельдшер": "🩺 Отримуй інформацію про вибір Лікаря. Після його вибуття успадкуєш його здібність.",
@@ -38,7 +38,7 @@ ROLE_DESCRIPTIONS = {
     "Фартовий": "🍀 Маєш шанс пережити напад завдяки удачі. Вдень допомагай світлому клану голосуванням.",
     "Репортерка": "🎙 Обери двох різних мешканців і дізнайся, чи належать вони до одного клану.",
     "Маніяк": "🔪 Самостійно обирай нічну жертву. Можеш пропустити ніч, щоб наступний напад не блокувався. Мета — перемогти інші клани.",
-    "Чаклун": "🔮 Нічні напади не усувають тебе. Обирай режим прощення або відбиття нападу. Після активації полювання можеш обирати жертву, крім звичайної Мафії.",
+    "Чаклун": "🔮 Нічні напади не усувають тебе. Обирай режим прощення або відбиття нападу. Після активації полювання можеш обирати жертву, крім звичайної Мафії. Для особистої перемоги відбий напад, самостійно усунь гравця та виживи до кінця партії.",
     "Самовбивця": "🃏 Твоя особиста мета — домогтися власного вигнання денним голосуванням, а не загинути вночі.",
     "Фантом": "👻 Шукай Спокусницю та намагайся усунути її. Взаємодії з іншими ролями можуть змінити твої можливості. Мета — виконати особисте завдання.",
     "Ляльковод": "🎭 Вночі обирай, чий голос перенаправити та проти кого. Твоя особиста мета — домогтися вигнання двох таємних цілей.",
@@ -169,7 +169,8 @@ def install(dp,owner):
         db.execute('CREATE TABLE IF NOT EXISTS mafia_finished (token TEXT PRIMARY KEY)')
         return db
     def record_match(room):
-        if room.get('test') or not room.get('settings',defaults)['rating']: return
+        if room.get('test'): return
+        rated=room.get('settings',defaults)['rating']
         game=room['game']
         with stats_db() as db:
             if not db.execute('INSERT OR IGNORE INTO mafia_finished VALUES (?)',(room['token'],)).rowcount: return
@@ -178,7 +179,7 @@ def install(dp,owner):
                 draw=game.winner=='Нічия' and not win
                 loss=not win and not draw
                 db.execute('INSERT OR IGNORE INTO mafia_stats(uid,name) VALUES (?,?)',(uid,game.names[i]))
-                db.execute('UPDATE mafia_stats SET name=?,wins=wins+?,losses=losses+?,draws=draws+?,rating=MAX(0,rating+?),streak=CASE WHEN ? THEN streak+1 WHEN ? THEN 0 ELSE streak END,best=MAX(best,CASE WHEN ? THEN streak+1 ELSE streak END) WHERE uid=?',(game.names[i],int(win),int(loss),int(draw),25 if win else -15 if loss else 0,int(win),int(loss),int(win),uid))
+                db.execute('UPDATE mafia_stats SET name=?,wins=wins+?,losses=losses+?,draws=draws+?,rating=MAX(0,rating+?),streak=CASE WHEN ? THEN streak+1 WHEN ? THEN 0 ELSE streak END,best=MAX(best,CASE WHEN ? THEN streak+1 ELSE streak END) WHERE uid=?',(game.names[i],int(win),int(loss),int(draw),(25 if win else -15 if loss else 0) if rated else 0,int(win),int(loss),int(win),uid))
                 db.execute('INSERT INTO mafia_role_stats VALUES (?,?,1) ON CONFLICT(uid,role) DO UPDATE SET games=games+1',(uid,game.roles[i]))
     @multi.message(Command('mafiaprofile'))
     async def multi_profile(m):
@@ -454,7 +455,9 @@ def install(dp,owner):
                     try: await c.message.delete()
                     except Exception: pass
                     if investigator and value<100:
-                        await safe_private(c.bot,uid,'🔎 Попередня перевірка\n'+room['game'].names[value]+' — '+room['game'].roles[value]+'\nОстаточний звіт після нічних дій.')
+                        await safe_private(c.bot,uid,'🔎 Перевірку прийнято: '+room['game'].names[value]+'\n⏳ Результат надійде на початку дня, після всіх нічних дій.')
+                    elif room['game'].roles[i]=='Адвокат':
+                        await safe_private(c.bot,uid,'✓ Маскування обрано: '+room['game'].action_label(i,value)+'\n⏳ Дочекайся початку дня: маскування буде враховано після всіх нічних дій.')
                     else: await safe_private(c.bot,uid,'✓ Хід прийнято: '+room['game'].action_label(i,value))
                     return
                 await c.answer(('✓ Твій голос: '+('Так' if value==1 else 'Ні')) if room['game'].phase=='trial' and value in (0,1) else 'Хід прийнято.')
@@ -483,7 +486,7 @@ def install(dp,owner):
             'poison':'☠️ Отрута зробила свою справу. Цієї ночі твоє життя обірвалося.',
             'trial':'⚖️ Місто винесло вирок. Більшість проголосувала за твоє вигнання.',
             'sabotage':'💥 Останній удар забрав тебе з собою. Ти став жертвою вибуху.',
-            'afk':'🕰 Місто не дочекалося твоїх дій. Ти пропустив три ходи поспіль.',
+            'afk':f'🕰 Місто не дочекалося твоїх дій. Ти пропустив {room.get("settings",defaults)["afk"]} ходів поспіль.',
         }
         try: await bot.send_message(uid,messages[reason]+'\n\n🕯 Ти вибув із гри.',parse_mode=None)
         except Exception: pass
