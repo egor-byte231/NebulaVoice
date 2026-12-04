@@ -425,6 +425,37 @@ def install(dp,owner):
         db=sqlite3.connect(db_path)
         db.execute('CREATE TABLE IF NOT EXISTS mafia_rooms (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
         return db
+    def stats_db():
+        db=sqlite3.connect(db_path)
+        db.execute('CREATE TABLE IF NOT EXISTS mafia_stats (uid INTEGER PRIMARY KEY, name TEXT, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, draws INTEGER DEFAULT 0, rating INTEGER DEFAULT 1000, streak INTEGER DEFAULT 0, best INTEGER DEFAULT 0)')
+        db.execute('CREATE TABLE IF NOT EXISTS mafia_role_stats (uid INTEGER, role TEXT, games INTEGER DEFAULT 0, PRIMARY KEY(uid,role))')
+        db.execute('CREATE TABLE IF NOT EXISTS mafia_finished (token TEXT PRIMARY KEY)')
+        return db
+    def record_match(room):
+        game=room['game']
+        with stats_db() as db:
+            if not db.execute('INSERT OR IGNORE INTO mafia_finished VALUES (?)',(room['token'],)).rowcount: return
+            for i,uid in room['ids'].items():
+                win=i in game.personal_winners or (game.winner=='Мафія' and game.faction(i)=='dark') or (game.winner=='Мирні' and game.faction(i)=='light')
+                draw=game.winner=='Нічия' and not win
+                loss=not win and not draw
+                db.execute('INSERT OR IGNORE INTO mafia_stats(uid,name) VALUES (?,?)',(uid,game.names[i]))
+                db.execute('UPDATE mafia_stats SET name=?,wins=wins+?,losses=losses+?,draws=draws+?,rating=MAX(0,rating+?),streak=CASE WHEN ? THEN streak+1 WHEN ? THEN 0 ELSE streak END,best=MAX(best,CASE WHEN ? THEN streak+1 ELSE streak END) WHERE uid=?',(game.names[i],int(win),int(loss),int(draw),25 if win else -15 if loss else 0,int(win),int(loss),int(win),uid))
+                db.execute('INSERT INTO mafia_role_stats VALUES (?,?,1) ON CONFLICT(uid,role) DO UPDATE SET games=games+1',(uid,game.roles[i]))
+    @multi.message(Command('mafiaprofile'))
+    async def multi_profile(m):
+        uid=m.from_user.id
+        with stats_db() as db:
+            row=db.execute('SELECT wins,losses,draws,rating,streak,best FROM mafia_stats WHERE uid=?',(uid,)).fetchone()
+            role=db.execute('SELECT role FROM mafia_role_stats WHERE uid=? ORDER BY games DESC,role LIMIT 1',(uid,)).fetchone()
+        w,l,d,r,st,b=row or (0,0,0,1000,0,0)
+        achievements=[label for condition,label in [(w>=1,'Перша перемога'),(w>=10,'Ветеран'),(b>=3,'Серія з трьох перемог'),(r>=1200,'Майстер мафії')] if condition]
+        await m.answer(f'🎭 Профіль Mafia\nРейтинг: {r}\nПеремоги: {w}\nПоразки: {l}\nНічиї: {d}\nСерія: {st} (рекорд {b})\nНайчастіша роль: '+(role[0] if role else '—')+'\n🏅 Досягнення: '+(', '.join(achievements) or 'поки немає'))
+    @multi.message(Command('mafiatop'))
+    async def multi_top(m):
+        with stats_db() as db:
+            rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
+        await m.answer('🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
     def save_room(group,room):
         data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices')}
         data['game']=vars(room['game'])
@@ -573,6 +604,7 @@ def install(dp,owner):
                     if old_roles[i]!=game.roles[i]:
                         await bot.send_message(ids[i],role_card(game.roles[i]))
             save_room(group,room)
+            record_match(room)
             await bot.send_message(group,'🏆 '+str(game.winner)+'\n'+'\n'.join(game.names[i]+' — '+game.roles[i] for i in ids))
             completed=True
         except Exception:
