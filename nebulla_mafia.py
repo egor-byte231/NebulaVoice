@@ -447,9 +447,23 @@ def install(dp,owner):
                 if phase in ('inherit','sabotage'):
                     options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
                 room['options']=options
-                label={'night':'🌙 Ніч. Місто засинає…','day':'☀️ День. Світанок розкриває таємниці ночі. Час обговорення.','vote':'🗳 Голосування. Місто обирає підозрюваного.','trial':'⚖️ Суд Лінча: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
+                heading,story={
+                    'night':(f'🌙 Ніч {game.round}','Місто засинає… За зачиненими дверима вирішуються долі мешканців.'),
+                    'day':(f'☀️ День {game.round}','Світанок розкриває таємниці ночі. Мешканці збираються, щоб обговорити підозри.'),
+                    'vote':('🗳 Голосування','Місто має зробити вибір. Хто постане перед судом Лінча?'),
+                    'trial':('⚖️ Суд Лінча','Доля підозрюваного вирішується голосами мешканців.'),
+                    'inherit':('🖤 Спадщина Дона','Темний клан очікує рішення щодо свого майбутнього.'),
+                    'sabotage':('💥 Останній удар','Диверсант готує свій останній хід.')
+                }[phase]
+                label=heading+'\n\n'+story
+                if phase=='trial':
+                    label+='\nПідозрюваний: '+game.names.get(game.accused,'')
                 if not resuming and not (restored and 'announced_phase' not in room):
-                    await bot.send_message(group,f'{escape(label)} {game.round} — {duration} с\nЖиві гравці — {len(game.alive)}:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True),parse_mode='HTML')
+                    body='<b>'+escape(heading)+'</b>\n\n'+escape(story)
+                    if phase=='trial':
+                        body+='\nПідозрюваний: '+player_link(game.names.get(game.accused,''),ids.get(game.accused))
+                    body+=f'\n\nЖиві гравці — {len(game.alive)}:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True)+f'\n\n⏳ Час: {duration} с'
+                    await bot.send_message(group,body,parse_mode='HTML')
                 room['announced_phase']=phase_key
                 save_room(group,room)
                 restored=False
@@ -458,7 +472,7 @@ def install(dp,owner):
                 for i in options:
                     if ids[i]<0: continue
                     try:
-                        prompt='🌙 Голосування темної сторони: вибір спільної нічної жертви' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?' if phase=='trial' else label
+                        prompt='🌙 Голосування темної сторони\n\nПід покровом ночі оберіть спільну жертву.' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування\n\nКого місто має викликати на суд?' if phase=='vote' else '⚖️ Суд Лінча\n\nЧи має підозрюваний покинути місто?' if phase=='trial' else label+'\n\nЗроби свій хід.'
                         msg=await bot.send_message(ids[i],prompt,reply_markup=multi_keys(room,i))
                         room['vote_messages'][i]=msg.message_id
                     except Exception: pass
@@ -485,7 +499,7 @@ def install(dp,owner):
                     if missed[i]>=3 and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
                         await elimination_notice(bot,room,i,'afk')
-                        await bot.send_message(group,game.names[i]+' вибув через AFK.')
+                        await bot.send_message(group,'🕯 Місто так і не дочекалося дій мешканця. '+game.names[i]+' залишає гру.')
                     elif missed[i]:
                         try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/3')
                         except Exception: pass
