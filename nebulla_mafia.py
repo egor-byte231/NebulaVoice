@@ -66,6 +66,28 @@ def player_quote(lines, *, html=False):
     body='\n'.join(lines) or 'Поки немає'
     return '<blockquote expandable>'+(body if html else escape(body))+'</blockquote>'
 
+def mafia_message_db():
+    db=sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3'))
+    db.execute('CREATE TABLE IF NOT EXISTS mafia_messages (chat INTEGER, message_id INTEGER, PRIMARY KEY(chat,message_id))')
+    return db
+
+def is_mafia_message(chat,message_id):
+    from contextlib import closing
+    with closing(mafia_message_db()) as db:
+        return db.execute('SELECT 1 FROM mafia_messages WHERE chat=? AND message_id=?',(chat,message_id)).fetchone() is not None
+
+def mark_mafia_message(message):
+    from contextlib import closing
+    with closing(mafia_message_db()) as db, db:
+        db.execute('INSERT OR IGNORE INTO mafia_messages VALUES (?,?)',(message.chat.id,message.message_id))
+    return message
+
+async def mafia_send(bot,*args,**kwargs):
+    return mark_mafia_message(await bot.send_message(*args,**kwargs))
+
+async def mafia_answer(message,*args,**kwargs):
+    return mark_mafia_message(await message.answer(*args,**kwargs))
+
 def install(dp,owner):
     db_path=os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')
     def pack(v):
@@ -125,27 +147,27 @@ def install(dp,owner):
         if not m.from_user: return
         parts=(m.text or '').split(maxsplit=1)
         if len(parts)<2 or not parts[1].strip():
-            await m.answer('Опиши помилку: /mafiabug текст помилки',parse_mode=None); return
+            await mafia_answer(m,'Опиши помилку: /mafiabug текст помилки',parse_mode=None); return
         uid=m.from_user.id
         now=time.monotonic()
         if now-report_times.get(uid,-1000)<60:
-            await m.answer('Наступний звіт можна надіслати через хвилину.'); return
+            await mafia_answer(m,'Наступний звіт можна надіслати через хвилину.'); return
         report_times[uid]=now
         room=rooms.get(m.chat.id)
         game=room.get('game') if room else None
         context=f'Раунд: {game.round}; фаза: {game.phase}' if game else 'Активна партія не визначена'
         body=f'🐛 Звіт про помилку Nebulla Mafia\nАвтор: {m.from_user.full_name} (@{m.from_user.username or "—"})\nID: {uid}\nЧат: {m.chat.title or "ЛС"} ({m.chat.id})\n{context}\n\n{parts[1].strip()[:3000]}'
         try:
-            await m.bot.send_message(owner,body,parse_mode=None)
+            await mafia_send(m.bot,owner,body,parse_mode=None)
         except Exception:
             report_times.pop(uid,None)
-            await m.answer('Не вдалося доставити звіт. Спробуй пізніше.'); return
-        await m.answer('✅ Звіт надіслано власнику. Дякуємо за допомогу!')
+            await mafia_answer(m,'Не вдалося доставити звіт. Спробуй пізніше.'); return
+        await mafia_answer(m,'✅ Звіт надіслано власнику. Дякуємо за допомогу!')
     @multi.message(Command('mafiasettings'), F.chat.type.in_({'group','supergroup'}))
     async def mafia_settings(m):
         if not await settings_admin(m.bot,m.chat.id,m.from_user.id):
-            await m.answer('Налаштування доступні адміністраторам.'); return
-        await m.answer('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(m.chat.id))
+            await mafia_answer(m,'Налаштування доступні адміністраторам.'); return
+        await mafia_answer(m,'⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(m.chat.id))
     @multi.callback_query(F.data.startswith('mafcfg:'))
     async def mafia_settings_callback(c):
         group=c.message.chat.id
@@ -190,11 +212,11 @@ def install(dp,owner):
             role=db.execute('SELECT role FROM mafia_role_stats WHERE uid=? ORDER BY games DESC,role LIMIT 1',(uid,)).fetchone()
         w,l,d,r,st,b=row or (0,0,0,1000,0,0)
         achievements=[label for condition,label in [(w>=1,'Перша перемога'),(w>=10,'Ветеран'),(b>=3,'Серія з трьох перемог'),(r>=1200,'Майстер мафії')] if condition]
-        await m.answer(f'🎭 Профіль Mafia\nРейтинг: {r}\nПеремоги: {w}\nПоразки: {l}\nНічиї: {d}\nСерія: {st} (рекорд {b})\nНайчастіша роль: '+(role[0] if role else '—')+'\n🏅 Досягнення: '+(', '.join(achievements) or 'поки немає'))
+        await mafia_answer(m,f'🎭 Профіль Mafia\nРейтинг: {r}\nПеремоги: {w}\nПоразки: {l}\nНічиї: {d}\nСерія: {st} (рекорд {b})\nНайчастіша роль: '+(role[0] if role else '—')+'\n🏅 Досягнення: '+(', '.join(achievements) or 'поки немає'))
     async def multi_top(m):
         with stats_db() as db:
             rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
-        await m.answer('🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
+        await mafia_answer(m,'🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
     def save_room(group,room):
         data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','join_markup','vote_messages')}
         data['game']=vars(room['game']) if room['game'] is not None else None
@@ -256,13 +278,13 @@ def install(dp,owner):
             if now>=next_notice:
                 next_notice+=30
                 remaining=max(1,int(room['deadline']-now+.999))
-                try: await bot.send_message(group,f'⏳ До кінця реєстрації залишилось {remaining} с.')
+                try: await mafia_send(bot,group,f'⏳ До кінця реєстрації залишилось {remaining} с.')
                 except Exception: pass
             await asyncio.sleep(.25)
     @multi.message(Command('mafiagame','game'), F.chat.type.in_({'group','supergroup'}))
     async def multi_open(m):
         if m.chat.id in rooms:
-            await m.answer('Партія або набір уже відкриті.'); return
+            await mafia_answer(m,'Партія або набір уже відкриті.'); return
         token=secrets.token_hex(5)
         me=await m.bot.get_me()
         if m.chat.id in rooms: return
@@ -271,7 +293,7 @@ def install(dp,owner):
         room={'settings':cfg,'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
         rooms[m.chat.id]=room
         try:
-            msg=await m.answer(lobby_text(room),reply_markup=markup,parse_mode='HTML')
+            msg=await mafia_answer(m,lobby_text(room),reply_markup=markup,parse_mode='HTML')
             room['message_id']=msg.message_id
             save_room(m.chat.id,room)
         except Exception:
@@ -283,7 +305,7 @@ def install(dp,owner):
         return mk([('🎭 Роль: '+(cfg['role'] or 'Випадкова'),'maft:role'),('👥 Гравців: '+str(cfg['count']),'maft:count'),('🎮 Почати гру','maft:play'),('🤖 Тільки боти','maft:bots'),('⬅️ Назад','maft:back')])
     @multi.message(Command('mafiatest','mafia'), F.from_user.id==owner)
     async def owner_test(m):
-        await m.answer('Меню Мафії — налаштування тесту',reply_markup=test_menu(m.chat.id))
+        await mafia_answer(m,'Меню Мафії — налаштування тесту',reply_markup=test_menu(m.chat.id))
     @multi.callback_query(F.data.startswith('maft:'), F.from_user.id==owner)
     async def owner_test_callback(c):
         group=c.message.chat.id
@@ -354,13 +376,13 @@ def install(dp,owner):
         token=m.text.split()[-1][6:]
         entry=next(((g,r) for g,r in rooms.items() if r['token']==token),None)
         if not entry:
-            await m.answer('Реєстрацію завершено.'); return
+            await mafia_answer(m,'Реєстрацію завершено.'); return
         group,room=entry
         uid=m.from_user.id
         if len(room['users'])>=35 and uid not in room['users']:
-            await m.answer('Максимальна кількість гравців (35) уже набрана.'); return
+            await mafia_answer(m,'Максимальна кількість гравців (35) уже набрана.'); return
         if room.get('starting') or time.monotonic()>=room['deadline']:
-            await m.answer('Реєстрацію завершено.'); return
+            await mafia_answer(m,'Реєстрацію завершено.'); return
         room['users'][uid]=m.from_user.full_name[:60]
         save_room(group,room)
         full=len(room['users'])>=35
@@ -368,7 +390,7 @@ def install(dp,owner):
             await start_lobby(m.bot,group,room)
         else:
             await refresh_lobby(m.bot,group,room)
-        await m.answer('Вас зареєстровано на гру в чаті '+room['title']+'.',parse_mode=None)
+        await mafia_answer(m,'Вас зареєстровано на гру в чаті '+room['title']+'.',parse_mode=None)
     async def lobby_admin(m,room):
         if room.get('test') and m.from_user.id==owner: return True
         if m.from_user.id==room['host'] and room['game'] is None: return True
@@ -383,7 +405,7 @@ def install(dp,owner):
         room['deadline_wall']=time.time()+max(0,room['deadline']-time.monotonic())
         save_room(m.chat.id,room)
         await refresh_lobby(m.bot,m.chat.id,room)
-        await m.answer('⏳ Реєстрацію продовжено на 30 секунд.')
+        await mafia_answer(m,'⏳ Реєстрацію продовжено на 30 секунд.')
     @multi.message(Command('stop'))
     async def lobby_stop(m):
         room=rooms.get(m.chat.id)
@@ -398,7 +420,7 @@ def install(dp,owner):
             room['task'].cancel()
             delete_room(m.chat.id)
             rooms.pop(m.chat.id,None)
-            await m.answer('Гру зупинено адміністратором.')
+            await mafia_answer(m,'Гру зупинено адміністратором.')
     @multi.callback_query(F.data.startswith('mafm:'))
     async def multi_callback(c):
         parts=c.data.split(':')
@@ -470,15 +492,15 @@ def install(dp,owner):
         uid=m.from_user.id
         eligible=[(group,room) for group,room in rooms.items() if uid in room.get('lastword_pending',{})]
         if len(eligible)!=1:
-            await m.answer('Немає однозначно доступного останнього слова.'); return
+            await mafia_answer(m,'Немає однозначно доступного останнього слова.'); return
         group,room=eligible[0]
         body=(m.text or '').partition(' ')[2].strip()
         if not body or len(body)>500:
-            await m.answer('Використай /lastword текст (до 500 символів).'); return
+            await mafia_answer(m,'Використай /lastword текст (до 500 символів).'); return
         if uid not in room['lastword_pending']: return
         name=room['lastword_pending'].pop(uid)
-        await m.bot.send_message(group,'🕯 Останнє слово — '+name+':\n'+body,parse_mode=None)
-        await m.answer('Останнє слово надіслано.')
+        await mafia_send(m.bot,group,'🕯 Останнє слово — '+name+':\n'+body,parse_mode=None)
+        await mafia_answer(m,'Останнє слово надіслано.')
     async def elimination_notice(bot,room,i,reason):
         uid=room['ids'][i]
         if uid<=0: return
@@ -489,13 +511,13 @@ def install(dp,owner):
             'sabotage':'💥 Останній удар забрав тебе з собою. Ти став жертвою вибуху.',
             'afk':f'🕰 Місто не дочекалося твоїх дій. Ти пропустив {room.get("settings",defaults)["afk"]} ходів поспіль.',
         }
-        try: await bot.send_message(uid,messages[reason]+'\n\n🕯 Ти вибув із гри.',parse_mode=None)
+        try: await mafia_send(bot,uid,messages[reason]+'\n\n🕯 Ти вибув із гри.',parse_mode=None)
         except Exception: pass
     async def lastwords(bot,group,room,dead):
         game=room['game']
         room['lastword_pending']={room['ids'][i]:game.names[i] for i in dead if room['ids'][i]>0}
         for uid in list(room['lastword_pending']):
-            try: await bot.send_message(uid,'🕯 Маєш 30 секунд на останнє слово. Напиши /lastword твій текст')
+            try: await mafia_send(bot,uid,'🕯 Маєш 30 секунд на останнє слово. Напиши /lastword твій текст')
             except Exception: room['lastword_pending'].pop(uid,None)
         deadline=asyncio.get_running_loop().time()+30
         while room['lastword_pending'] and asyncio.get_running_loop().time()<deadline:
@@ -574,11 +596,11 @@ def install(dp,owner):
                 await bot.edit_message_reply_markup(chat_id=room['ids'][i],message_id=msg,reply_markup=multi_keys(room,i,room.get('vote_pages',{}).get(i,0)))
             except Exception: pass
     async def safe_private(bot,uid,body,**kwargs):
-        try: return await bot.send_message(uid,body,**kwargs)
+        try: return await mafia_send(bot,uid,body,**kwargs)
         except Exception: return None
     async def send_phase_message(bot,group,body,**kwargs):
         while True:
-            try: return await bot.send_message(group,body,**kwargs)
+            try: return await mafia_send(bot,group,body,**kwargs)
             except TelegramRetryAfter as exc:
                 await asyncio.sleep(exc.retry_after+0.5)
     async def multi_run(bot,group,room,restored=False):
@@ -713,7 +735,7 @@ def install(dp,owner):
                     if ids[i]<0 or (phase=='night' and game.roles[i] in staged_roles and i in room['choices']): continue
                     try:
                         prompt='🌙 Голосування темної сторони\n\nПід покровом ночі оберіть спільну жертву.' if phase=='night' and game.roles[i] in ('Дон','Мафія') else '🗳 Денне голосування\n\nКого місто має викликати на суд?' if phase=='vote' else '⚖️ Суд Лінча\n\nЧи має підозрюваний покинути місто?' if phase=='trial' else label+'\n\nЗроби свій хід.'
-                        msg=await bot.send_message(ids[i],prompt,reply_markup=multi_keys(room,i))
+                        msg=await mafia_send(bot,ids[i],prompt,reply_markup=multi_keys(room,i))
                         room['vote_messages'][i]=msg.message_id
                     except Exception: pass
                 if not resuming:
@@ -751,7 +773,7 @@ def install(dp,owner):
                         await elimination_notice(bot,room,i,'afk')
                         await send_phase_message(bot,group,'🕯 Місто так і не дочекалося дій мешканця. '+game.names[i]+' залишає гру.')
                     elif missed[i] and cfg['afk']:
-                        try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/{cfg["afk"]}')
+                        try: await mafia_send(bot,ids[i],f'⚠️ Пропущено ходів: {missed[i]}/{cfg["afk"]}')
                         except Exception: pass
                 if phase=='trial' and game.accused not in game.alive:
                     game.accused=None
@@ -775,7 +797,7 @@ def install(dp,owner):
                 save_room(group,room)
                 for actor,messages in game.private_results.items():
                     if actor in ids and ids[actor]>0:
-                        try: await bot.send_message(ids[actor],'\n'.join(messages))
+                        try: await mafia_send(bot,ids[actor],'\n'.join(messages))
                         except Exception: pass
                 dead=alive_before-game.alive
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
