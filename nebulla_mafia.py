@@ -599,6 +599,7 @@ def install(dp,owner):
                     if actor in ids and ids[actor]>0:
                         try: await bot.send_message(ids[actor],'\n'.join(messages))
                         except Exception: pass
+                dead=alive_before-game.alive
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
                 victims=[line for line in public if line.startswith('🕯 Жертва ночі: ')]
                 if victims:
@@ -612,7 +613,6 @@ def install(dp,owner):
                     else:
                         public=victims+public
                 if public: await bot.send_message(group,'\n\n'.join(public))
-                dead=alive_before-game.alive
                 for i in sorted(dead):
                     reason=('poison' if i in poison_due else 'night') if phase=='night' else ('trial' if i==accused_before else 'sabotage')
                     await elimination_notice(bot,room,i,reason)
