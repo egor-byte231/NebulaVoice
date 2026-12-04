@@ -89,6 +89,57 @@ def install(dp,owner):
         db=sqlite3.connect(db_path)
         db.execute('CREATE TABLE IF NOT EXISTS mafia_rooms (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
         return db
+    defaults={'registration':120,'night':30,'day':15,'vote':20,'trial':15,'lastword':True,'afk':3,'rating':True,'reveal':True}
+    setting_choices={'registration':[60,120,180,240,300],'night':[15,30,45,60,90],'day':[15,30,45,60,90],'vote':[15,20,30,45,60],'trial':[15,20,30,45,60],'lastword':[True,False],'afk':[0,2,3,4,5],'rating':[True,False],'reveal':[True,False]}
+    setting_labels={'registration':'⏳ Реєстрація','night':'🌙 Ніч','day':'☀️ Обговорення','vote':'🗳 Голосування','trial':'⚖️ Суд Лінча','lastword':'🕯 Останнє слово','afk':'🚪 Виключення за AFK','rating':'🏆 Рейтинг','reveal':'🎭 Розкриття ролі після смерті'}
+    def group_settings(group):
+        with multi_db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_settings (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+            row=db.execute('SELECT payload FROM mafia_settings WHERE chat=?',(group,)).fetchone()
+        saved=json.loads(row[0]) if row else {}
+        return {k:saved[k] if k in saved and saved[k] in setting_choices[k] else v for k,v in defaults.items()}
+    def write_settings(group,cfg):
+        with multi_db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_settings (chat INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('INSERT OR REPLACE INTO mafia_settings VALUES (?,?)',(group,json.dumps(cfg)))
+    def setting_value(k,v):
+        if k in ('lastword','rating','reveal'): return 'Увімкнено' if v else 'Вимкнено'
+        if k=='afk': return str(v)+' проп.' if v else 'Вимкнено'
+        return str(v)+' с'
+    def settings_keys(group,key=None):
+        cfg=group_settings(group)
+        if key:
+            rows=[[InlineKeyboardButton(text=('✓ ' if cfg[key]==v else '')+setting_value(key,v),callback_data=f'mafcfg:set:{key}:{n}')] for n,v in enumerate(setting_choices[key])]
+            rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='mafcfg:back')])
+        else:
+            rows=[[InlineKeyboardButton(text=setting_labels[k]+' — '+setting_value(k,v),callback_data='mafcfg:open:'+k)] for k,v in cfg.items()]
+            rows.append([InlineKeyboardButton(text='↩️ Скинути налаштування',callback_data='mafcfg:reset')])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+    async def settings_admin(bot,group,uid):
+        try: return (await bot.get_chat_member(group,uid)).status in ('administrator','creator')
+        except Exception: return False
+    @multi.message(Command('mafiasettings'), F.chat.type.in_({'group','supergroup'}))
+    async def mafia_settings(m):
+        if not await settings_admin(m.bot,m.chat.id,m.from_user.id):
+            await m.answer('Налаштування доступні адміністраторам.'); return
+        await m.answer('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(m.chat.id))
+    @multi.callback_query(F.data.startswith('mafcfg:'))
+    async def mafia_settings_callback(c):
+        group=c.message.chat.id
+        if not await settings_admin(c.bot,group,c.from_user.id):
+            await c.answer('Лише для адміністраторів.',show_alert=True); return
+        parts=c.data.split(':'); action=parts[1]
+        key=parts[2] if len(parts)>2 else None
+        if action=='open' and key in defaults:
+            await c.message.edit_text(setting_labels[key],reply_markup=settings_keys(group,key))
+        elif action=='set' and key in defaults and len(parts)==4 and parts[3].isdigit() and int(parts[3])<len(setting_choices[key]):
+            cfg=group_settings(group); cfg[key]=setting_choices[key][int(parts[3])]
+            write_settings(group,cfg)
+            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(group))
+        elif action in ('reset','back'):
+            if action=='reset': write_settings(group,defaults.copy())
+            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(group))
+        await c.answer()
     def stats_db():
         db=sqlite3.connect(db_path)
         db.execute('CREATE TABLE IF NOT EXISTS mafia_stats (uid INTEGER PRIMARY KEY, name TEXT, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, draws INTEGER DEFAULT 0, rating INTEGER DEFAULT 1000, streak INTEGER DEFAULT 0, best INTEGER DEFAULT 0)')
@@ -96,7 +147,7 @@ def install(dp,owner):
         db.execute('CREATE TABLE IF NOT EXISTS mafia_finished (token TEXT PRIMARY KEY)')
         return db
     def record_match(room):
-        if room.get('test'): return
+        if room.get('test') or not room.get('settings',defaults)['rating']: return
         game=room['game']
         with stats_db() as db:
             if not db.execute('INSERT OR IGNORE INTO mafia_finished VALUES (?)',(room['token'],)).rowcount: return
@@ -164,6 +215,7 @@ def install(dp,owner):
             await refresh_lobby(bot,group,room,'Недостатньо гравців (мінімум 4).')
             return
         game=Game(len(room['users']),ratio=3)
+        cfg=room.setdefault('settings',group_settings(group))
         game.multiplayer=True
         room['game']=game
         room['ids']=dict(enumerate(room['users'],1))
@@ -192,7 +244,8 @@ def install(dp,owner):
         me=await m.bot.get_me()
         if m.chat.id in rooms: return
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')]])
-        room={'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+120,'deadline_wall':time.time()+120,'join_markup':markup}
+        cfg=group_settings(m.chat.id)
+        room={'settings':cfg,'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
         rooms[m.chat.id]=room
         try:
             msg=await m.answer(lobby_text(room),reply_markup=markup,parse_mode='HTML')
@@ -269,7 +322,7 @@ def install(dp,owner):
         else:
             ids[1]=owner
             game.names[1]=user.full_name
-        room={'token':secrets.token_hex(5),'host':owner,'users':{uid:game.names[i] for i,uid in ids.items()},'game':game,'ids':ids,'test':True,'starting':True}
+        room={'settings':group_settings(group),'token':secrets.token_hex(5),'host':owner,'users':{uid:game.names[i] for i,uid in ids.items()},'game':game,'ids':ids,'test':True,'starting':True}
         rooms[group]=room
         save_room(group,room)
         room['task']=asyncio.create_task(multi_run(bot,group,room))
@@ -449,7 +502,7 @@ def install(dp,owner):
             while not game.winner:
                 save_room(group,room)
                 phase=game.phase
-                duration={'night':30,'day':15,'vote':20,'trial':15,'inherit':20,'sabotage':20}[phase]
+                duration=cfg.get(phase,20)
                 room['phase_token']=secrets.token_hex(4)
                 phase_key=(game.round,phase)
                 resuming=restored and room.get('announced_phase')==phase_key
@@ -593,12 +646,12 @@ def install(dp,owner):
                 for i in options:
                     if ids[i]<0: continue
                     missed[i]=0 if i in choices else missed[i]+1
-                    if missed[i]>=3 and phase not in ('inherit','sabotage'):
+                    if cfg['afk'] and missed[i]>=cfg['afk'] and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
                         await elimination_notice(bot,room,i,'afk')
                         await bot.send_message(group,'🕯 Місто так і не дочекалося дій мешканця. '+game.names[i]+' залишає гру.')
-                    elif missed[i]:
-                        try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/3')
+                    elif missed[i] and cfg['afk']:
+                        try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/{cfg["afk"]}')
                         except Exception: pass
                 if phase=='trial' and game.accused not in game.alive:
                     game.accused=None
@@ -633,15 +686,18 @@ def install(dp,owner):
                     if len(fallen)==len(victims):
                         title='🕯 Жертва ночі' if len(fallen)==1 else f'🕯 Жертви ночі — {len(fallen)}'
                         story=random.choice(['Світанок приніс місту трагічні звістки.','Ніч залишила по собі мовчання та втрати.','Місто зустріло ранок із важкими новинами.'])
-                        body='<b>'+title+'</b>\n\n'+story+'\n\n'+player_quote([player_link(game.names[i],ids[i])+' — '+escape(game.roles[i]) for i in fallen],html=True)
+                        body='<b>'+title+'</b>\n\n'+story+'\n\n'+player_quote([player_link(game.names[i],ids[i])+(' — '+escape(game.roles[i]) if cfg['reveal'] else '') for i in fallen],html=True)
                         await bot.send_message(group,body,parse_mode='HTML')
                     else:
                         public=victims+public
+                if not cfg['reveal']:
+                    for i in dead:
+                        public=[line.replace(game.names[i]+' — '+game.roles[i],game.names[i]) for line in public]
                 if public: await bot.send_message(group,'\n\n'.join(public))
                 for i in sorted(dead):
                     reason=('poison' if i in poison_due else 'night') if phase=='night' else ('trial' if i==accused_before else 'sabotage')
                     await elimination_notice(bot,room,i,reason)
-                if dead: await lastwords(bot,group,room,dead)
+                if dead and cfg['lastword']: await lastwords(bot,group,room,dead)
                 for i in ids:
                     if ids[i]>0 and old_roles[i]!=game.roles[i]:
                         await safe_private(bot,ids[i],role_card(game.roles[i]))
