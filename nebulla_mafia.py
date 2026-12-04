@@ -427,6 +427,9 @@ def install(dp,owner):
             try:
                 await bot.edit_message_reply_markup(chat_id=room['ids'][i],message_id=msg,reply_markup=multi_keys(room,i,room.get('vote_pages',{}).get(i,0)))
             except Exception: pass
+    async def safe_private(bot,uid,body,**kwargs):
+        try: return await bot.send_message(uid,body,**kwargs)
+        except Exception: return None
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
         game.multiplayer=True
@@ -435,14 +438,14 @@ def install(dp,owner):
             save_room(group,room)
             for i,uid in (ids.items() if not restored else []):
                 if uid<0: continue
-                await bot.send_message(uid,role_card(game.roles[i]))
+                await safe_private(bot,uid,role_card(game.roles[i]))
                 if game.roles[i] in ('Дон','Мафія','Адвокат','Чорна вдова'):
                     allies=[player_link(game.names[j],ids[j])+' — '+escape(game.roles[j]) for j in game.alive-{i} if game.dark(j) and game.roles[j]!='Провокатор']
-                    await bot.send_message(uid,'Союзники:\n'+player_quote(allies,html=True),parse_mode='HTML')
+                    await safe_private(bot,uid,'Союзники:\n'+player_quote(allies,html=True),parse_mode='HTML')
                 if i in game.contracts:
-                    await bot.send_message(uid,'Контракт: '+game.names[game.contracts[i]])
+                    await safe_private(bot,uid,'Контракт: '+game.names[game.contracts[i]])
                 if i in game.puppet_goals:
-                    await bot.send_message(uid,'Цілі:\n'+player_quote([player_link(game.names[j],ids[j]) for j in game.puppet_goals[i]],html=True),parse_mode='HTML')
+                    await safe_private(bot,uid,'Цілі:\n'+player_quote([player_link(game.names[j],ids[j]) for j in game.puppet_goals[i]],html=True),parse_mode='HTML')
             while not game.winner:
                 save_room(group,room)
                 phase=game.phase
@@ -530,7 +533,7 @@ def install(dp,owner):
                 label=heading+'\n\n'+story
                 if phase=='trial':
                     label+='\nПідозрюваний: '+game.names.get(game.accused,'')
-                if not resuming and not (restored and 'announced_phase' not in room):
+                if not resuming and phase!='trial':
                     body='<b>'+escape(heading)+'</b>\n\n'+escape(story)
                     if phase=='trial':
                         body+='\nПідозрюваний: '+player_link(game.names.get(game.accused,''),ids.get(game.accused))
@@ -541,10 +544,17 @@ def install(dp,owner):
                 restored=False
                 room['vote_messages']={}
                 room['vote_pages']={}
-                room.pop('trial_message_id',None)
+                old_trial=room.pop('trial_message_id',None)
                 if phase=='trial':
-                    msg=await bot.send_message(group,'⚖️ <b>Суд Лінча</b>\n\nПідозрюваний: '+player_link(game.names[game.accused],ids[game.accused])+'\n\nЧи має підозрюваний покинути місто?',parse_mode='HTML',reply_markup=trial_keys(room))
-                    room['trial_message_id']=msg.message_id
+                    if resuming and old_trial:
+                        try:
+                            await bot.edit_message_reply_markup(chat_id=group,message_id=old_trial,reply_markup=trial_keys(room))
+                            room['trial_message_id']=old_trial
+                        except Exception: pass
+                    if not room.get('trial_message_id'):
+                        msg=await bot.send_message(group,'⚖️ <b>Суд Лінча</b>\n\nПідозрюваний: '+player_link(game.names[game.accused],ids[game.accused])+'\n\nЧи має підозрюваний покинути місто?',parse_mode='HTML',reply_markup=trial_keys(room))
+                        room['trial_message_id']=msg.message_id
+                    save_room(group,room)
                 for i in options:
                     if phase=='trial' and not any(v in (2,3) for v in options[i]): continue
                     if ids[i]<0: continue
@@ -553,6 +563,9 @@ def install(dp,owner):
                         msg=await bot.send_message(ids[i],prompt,reply_markup=multi_keys(room,i))
                         room['vote_messages'][i]=msg.message_id
                     except Exception: pass
+                if not resuming:
+                    room['phase_deadline']=time.time()+duration
+                save_room(group,room)
                 loop=asyncio.get_running_loop()
                 deadline=loop.time()+max(0,room.get('phase_deadline',time.time()+duration)-time.time())
                 schedule=sorted((loop.time()+random.uniform(1, max(2,duration-3)),i) for i in options if ids[i]<0 and i not in room['choices'])
@@ -571,6 +584,9 @@ def install(dp,owner):
                     if phase!='day' and options.keys()<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
                 choices=dict(room['choices']); room['phase_token']=None
+                for actor,message_id in room.get('vote_messages',{}).items():
+                    try: await bot.edit_message_reply_markup(chat_id=ids[actor],message_id=message_id,reply_markup=None)
+                    except Exception: pass
                 if phase=='trial' and room.get('trial_message_id'):
                     try: await bot.edit_message_reply_markup(chat_id=group,message_id=room.pop('trial_message_id'),reply_markup=None)
                     except Exception: pass
@@ -584,6 +600,15 @@ def install(dp,owner):
                     elif missed[i]:
                         try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/3')
                         except Exception: pass
+                if phase=='trial' and game.accused not in game.alive:
+                    game.accused=None
+                    game.phase='night'
+                    game.round+=1
+                    room.pop('announced_phase',None)
+                    room['choices']={}
+                    game.check()
+                    save_room(group,room)
+                    continue
                 if phase not in ('inherit','sabotage'): game.check()
                 if game.winner: break
                 old_roles=dict(game.roles)
@@ -619,7 +644,7 @@ def install(dp,owner):
                 if dead: await lastwords(bot,group,room,dead)
                 for i in ids:
                     if ids[i]>0 and old_roles[i]!=game.roles[i]:
-                        await bot.send_message(ids[i],role_card(game.roles[i]))
+                        await safe_private(bot,ids[i],role_card(game.roles[i]))
             save_room(group,room)
             record_match(room)
             finale_stories={"Мафія":["Місто впало. Темний клан захопив владу.","Останній опір згас. Мафія диктує правила.","Тіні перемогли. Вулиці належать мафії.","Місто опинилося в руках темного клану.","Завіса опустилася. Дон святкує перемогу."],"Мирні":["Місто нарешті може видихнути. Загрозу усунуто.","Правда перемогла. Вулиці знову безпечні.","Мешканці вистояли проти темряви.","Світанок приніс свободу місту.","Спільними зусиллями місто здолало ворогів."],"Маніяк":["Остання таємниця міста належить Маніяку.","Самотній мисливець переграв усіх.","Місто не змогло зупинити Маніяка.","У цій історії переміг той, хто діяв сам.","Останнє слово залишилося за Маніяком."],"Нічия":["Жодна сторона не здобула переваги.","Місто завмерло між світлом і темрявою.","Протистояння завершилося без переможця.","Жоден клан не зміг поставити крапку.","Ця історія залишилася без переможного фіналу."]}
@@ -642,7 +667,7 @@ def install(dp,owner):
             raise
         finally:
             if completed: delete_room(group)
-            rooms.pop(group,None)
+            if rooms.get(group) is room: rooms.pop(group,None)
     async def mafia_start_middleware(handler,event,data):
         if getattr(getattr(event,'chat',None),'type',None)=='private':
             parts=(getattr(event,'text',None) or '').split()
