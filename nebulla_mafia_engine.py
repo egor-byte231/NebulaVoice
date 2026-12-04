@@ -15,17 +15,17 @@ class Game:
             if count>=minimum:
                 role=selected_role if selected_role in pair else rng.choice(pair)
                 if minimum==17:
-                    roles.append(role)
+                    roles[roles.index('Мафія')]=role
                 else: thresholds.append((role,minimum))
         if count>=18:
-            roles.append('Чорна вдова')
+            roles[roles.index('Мафія')]='Чорна вдова'
         for role,minimum in sorted(thresholds,key=lambda x:x[1]):
             if count>=minimum and len(roles)<count-1:
                 roles.append(role)
         roles=[r if r in ('Дон','Мафія','Лікар','Слідчий','Фартовий','Спокусниця','Провокатор','Адвокат','Чорна вдова','Самовбивця','Мандрівник','Репортерка','Детектив','Фельдшер','Маніяк','Диверсант','Чаклун','Отруювач','Ангел','Найманець','Фантом','Смерть','Ляльковод','Дипломат') else 'Мирний житель' for r in roles]
         roles+=['Мирний житель']*(count-len(roles))
-        if selected_role=='Мафія' and 'Мафія' not in roles and count>=4:
-            if 'Мирний житель' in roles: roles[roles.index('Мирний житель')]='Мафія'
+        if selected_role=='Мафія' and 'Мафія' not in roles:
+            raise ValueError('Роль недоступна за балансом 1:3')
         if selected_role is not None:
             if selected_role not in roles: raise ValueError('Роль недоступна')
             roles.remove(selected_role)
@@ -190,8 +190,8 @@ class Game:
             actions={i:(j-100 if i in investigator_attacks else j) for i,j in actions.items()}
             blocked={j for i,j in actions.items() if self.roles[i] in ('Спокусниця','Чорна вдова') and not (self.roles[i]=='Спокусниця' and self.roles[j]=='Дон' and actions.get(j)==i)}
             for i,j in actions.items():
-                self.last_target[i]=j
-                if self.roles[i]=='Спокусниця':
+                if i not in blocked: self.last_target[i]=j
+                if i not in blocked and self.roles[i]=='Спокусниця':
                     notify(i,'Перевірка: '+self.names[j]+(' має активну здібність' if self.roles[j] in ('Дон','Мафія','Лікар','Слідчий','Адвокат','Провокатор','Чорна вдова','Спокусниця') else ' не має активної нічної здібності'))
             for i in self.alive:
                 if self.roles[i]=='Маніяк' and i not in actions:
@@ -274,10 +274,10 @@ class Game:
                     result.append('Слідчий викрив Фантома: '+self.names[i])
             for victim,due in list(self.poisoned.items()):
                 if due<=self.round:
-                    if victim in self.alive and victim!=saved: attacks.append(victim)
+                    if victim in self.alive and victim!=saved and victim not in phantom_saved: attacks.append(victim)
                     del self.poisoned[victim]
             for i,j in actions.items():
-                if self.roles[i]=='Отруювач' and j not in self.poisoned and j!=saved:
+                if self.roles[i]=='Отруювач' and j not in self.poisoned and j!=saved and j not in phantom_saved:
                     self.poisoned[j]=self.round+1
                     result.append('☠️ Отруювач залишив небезпечний слід.')
             for i in actions:
@@ -301,6 +301,7 @@ class Game:
             attacks.extend(reflected)
             if reflected: result.append('🔮 Чаклун відбив напад.')
             for victim in sorted(set(attacks)):
+                if victim not in self.alive: continue
                 if self.protected_until.get(victim,0)>=self.round or self.roles[victim]=='Чаклун':
                     result.append('🪽 Ангельський захист відвернув напад.' if self.protected_until.get(victim,0)>=self.round else '🔮 Чаклун пережив напад.')
                     continue
