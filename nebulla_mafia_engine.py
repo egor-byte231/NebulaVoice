@@ -7,7 +7,7 @@ class Game:
     def __init__(self, count=8, selected_role=None, ratio=3):
         if not 4 <= count <= 35:
             raise ValueError('Кількість гравців: 4–35')
-        if ratio not in (3,4): raise ValueError('Недоступний баланс')
+        if ratio != 3: raise ValueError('Недоступний баланс')
         dark=max(1,count//(ratio+1))
         roles=['Дон']+['Мафія']*(dark-1)+['Лікар']
         thresholds=[('Фартовий',5),('Слідчий',6),('Спокусниця',8),('Самовбивця',9),('Мандрівник',10),('Диверсант',12),('Репортерка',13),('Фантом',14),('Детектив',15),('Фельдшер',18),('Ангел',20),('Смерть',20),('Отруювач',22),('Найманець',24),('Ляльковод',25),('Дипломат',21)]
@@ -286,7 +286,7 @@ class Game:
                     self.sorcerer_active.add(victim)
             reflected=set()
             for victim in set(attacks)&self.sorcerer_reflect:
-                reflected.update(i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Маніяк','Найманець','Чаклун') or i in investigator_attacks))
+                reflected.update(i for i,j in actions.items() if j==victim and (self.roles[i] in ('Дон','Мафія','Маніяк','Найманець','Чаклун') or i in investigator_attacks))
             attacks.extend(reflected)
             if reflected: result.append('🔮 Чаклун відбив напад.')
             for victim in sorted(set(attacks)):
@@ -373,6 +373,9 @@ class Game:
                 self.phase='night'; self.round+=1
                 return 'Дипломат скасував вирок.'
             if yes>len(eligible)/2:
+                if self.protected_until.get(self.accused,0)>=self.round:
+                    self.phase='night'; self.round+=1
+                    return '🪽 Ангельський захист відвернув вигнання.'
                 diplomat=next((i for i in sorted(self.alive-{1}) if self.roles[i]=='Дипломат' and i not in self.diplomat_used),None)
                 if diplomat is not None and self.faction(self.accused)=='light':
                     self.diplomat_used.add(diplomat)
