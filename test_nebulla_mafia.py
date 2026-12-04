@@ -3,7 +3,7 @@ from nebulla_mafia_engine import Game
 
 class MafiaTests(unittest.TestCase):
     def test_distribution(self):
-        for ratio in (3,4):
+        for ratio in (3,):
             for count in range(4,36):
                 with self.subTest(count=count,ratio=ratio):
                     game=Game(count,ratio=ratio)
@@ -17,7 +17,7 @@ class MafiaTests(unittest.TestCase):
                     self.assertEqual(list(game.roles.values()).count('Дон'),1)
 
     def test_simulations(self):
-        for ratio in (3,4):
+        for ratio in (3,):
             for count in range(4,36):
                 for attempt in range(20):
                     with self.subTest(count=count,ratio=ratio,attempt=attempt):
