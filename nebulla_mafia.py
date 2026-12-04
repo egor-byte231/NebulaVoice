@@ -533,6 +533,30 @@ def install(dp,owner):
             elif value in options:
                 room['choices'][i]=value
                 await c.answer('Хід прийнято.')
+    @multi.message(Command('lastword'), F.chat.type=='private')
+    async def multi_lastword(m):
+        uid=m.from_user.id
+        eligible=[(group,room) for group,room in rooms.items() if uid in room.get('lastword_pending',{})]
+        if len(eligible)!=1:
+            await m.answer('Немає однозначно доступного останнього слова.'); return
+        group,room=eligible[0]
+        body=(m.text or '').partition(' ')[2].strip()
+        if not body or len(body)>500:
+            await m.answer('Використай /lastword текст (до 500 символів).'); return
+        if uid not in room['lastword_pending']: return
+        name=room['lastword_pending'].pop(uid)
+        await m.bot.send_message(group,'🕯 Останнє слово — '+name+':\n'+body,parse_mode=None)
+        await m.answer('Останнє слово надіслано.')
+    async def lastwords(bot,group,room,dead):
+        game=room['game']
+        room['lastword_pending']={room['ids'][i]:game.names[i] for i in dead}
+        for uid in list(room['lastword_pending']):
+            try: await bot.send_message(uid,'🕯 Маєш 30 секунд на останнє слово. Напиши /lastword твій текст')
+            except Exception: room['lastword_pending'].pop(uid,None)
+        deadline=asyncio.get_running_loop().time()+30
+        while room['lastword_pending'] and asyncio.get_running_loop().time()<deadline:
+            await asyncio.sleep(.25)
+        room.pop('lastword_pending',None)
     def multi_keys(room,i,offset=0):
         game=room['game']; opts=room['options'][i]; phase=game.phase
         prefix=room['token']+':'+room['phase_token']+':'
@@ -593,6 +617,7 @@ def install(dp,owner):
                 game.check()
                 if game.winner: break
                 old_roles=dict(game.roles)
+                alive_before=set(game.alive)
                 result=game.advance(None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
                 for actor,messages in game.private_results.items():
                     if actor in ids:
@@ -600,6 +625,8 @@ def install(dp,owner):
                         except Exception: pass
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
                 if public: await bot.send_message(group,'\n'.join(public))
+                dead=alive_before-game.alive
+                if dead: await lastwords(bot,group,room,dead)
                 for i in ids:
                     if old_roles[i]!=game.roles[i]:
                         await bot.send_message(ids[i],role_card(game.roles[i]))
