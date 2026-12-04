@@ -89,6 +89,7 @@ def install(dp,owner):
         if bots_only: game.names[1]='Михайло'
         result='🎩 Гра розпочалася!'
         started=time.monotonic()
+        missed=0
         try:
             if not bots_only:
                 await bot.send_message(private,role_card(game.roles[1]))
@@ -166,7 +167,7 @@ def install(dp,owner):
                             await announce_night(bot,group,game,i)
                     while targets and state.get('choice') is None and loop.time()<start+duration and state.get('token')==token:
                         await asyncio.sleep(min(0.2,max(0,start+duration-loop.time())))
-                    if any(game.roles[i] in ('Дон','Мафія') for i in night_actions) or (game.roles[1] in ('Дон','Мафія') and state.get('choice') is not None):
+                    if any(game.roles[i] in ('Дон','Мафія') for i in night_actions):
                         await bot.send_message(group,'🎩 Темний клан завершив вибір жертви.')
                 else:
                     deadline=asyncio.get_running_loop().time()+duration
@@ -178,6 +179,23 @@ def install(dp,owner):
                 if bots_only and phase!='night':
                     options=game.targets()
                     choice=random.choice(options) if options else None
+                if not bots_only and targets and phase in ('night','vote','trial') and 1 in game.alive:
+                    missed = missed+1 if choice is None else 0
+                    if missed>=3:
+                        game.alive.discard(1)
+                        game.check()
+                        await bot.send_message(group,'🚪 Гравець вибув через три пропущені ходи.')
+                        state['phase_key']=None
+                        for item in (sent,secret):
+                            if item:
+                                try: await item.edit_reply_markup(reply_markup=None)
+                                except Exception: pass
+                        result='Гравець вибув через неактивність.'
+                        if not game.winner:
+                            game.advance(None,night_actions if phase=='night' else None)
+                        continue
+                    elif missed:
+                        await bot.send_message(private,f'⚠️ Пропущено ходів поспіль: {missed}/3.')
                 state['phase_key']=None
                 for item in (sent,secret):
                     if item:
@@ -322,7 +340,7 @@ def install(dp,owner):
                 state['choice']=int(target)
                 if game.phase=='night':
                     state['night_announced']=True
-                    await announce_night(c.bot,state['group'],game,1)
+                    # Do not correlate public role announcements with a real player's click.
             except ValueError: return
             if game.phase=='trial':
                 await c.message.answer('⚖️ Голос прийнято.')
