@@ -494,6 +494,13 @@ def install(dp,owner):
         try:
             for i,uid in ids.items():
                 await bot.send_message(uid,role_card(game.roles[i]))
+                if game.roles[i] in ('Дон','Мафія','Адвокат','Чорна вдова'):
+                    allies=[game.names[j]+' — '+game.roles[j] for j in game.alive-{i} if game.dark(j) and game.roles[j]!='Провокатор']
+                    await bot.send_message(uid,'Союзники: '+(', '.join(allies) or 'немає'))
+                if i in game.contracts:
+                    await bot.send_message(uid,'Контракт: '+game.names[game.contracts[i]])
+                if i in game.puppet_goals:
+                    await bot.send_message(uid,'Цілі: '+', '.join(game.names[j] for j in game.puppet_goals[i]))
             while not game.winner:
                 phase=game.phase
                 if phase in ('inherit','sabotage'):
@@ -531,6 +538,10 @@ def install(dp,owner):
                 if game.winner: break
                 old_roles=dict(game.roles)
                 result=game.advance(None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
+                for actor,messages in game.private_results.items():
+                    if actor in ids:
+                        try: await bot.send_message(ids[actor],'\n'.join(messages))
+                        except Exception: pass
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
                 if public: await bot.send_message(group,'\n'.join(public))
                 for i in ids:
