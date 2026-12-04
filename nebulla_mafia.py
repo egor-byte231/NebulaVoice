@@ -189,7 +189,6 @@ def install(dp,owner):
         w,l,d,r,st,b=row or (0,0,0,1000,0,0)
         achievements=[label for condition,label in [(w>=1,'Перша перемога'),(w>=10,'Ветеран'),(b>=3,'Серія з трьох перемог'),(r>=1200,'Майстер мафії')] if condition]
         await m.answer(f'🎭 Профіль Mafia\nРейтинг: {r}\nПеремоги: {w}\nПоразки: {l}\nНічиї: {d}\nСерія: {st} (рекорд {b})\nНайчастіша роль: '+(role[0] if role else '—')+'\n🏅 Досягнення: '+(', '.join(achievements) or 'поки немає'))
-    @multi.message(Command('mafiatop'))
     async def multi_top(m):
         with stats_db() as db:
             rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
