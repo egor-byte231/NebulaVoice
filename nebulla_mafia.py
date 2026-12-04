@@ -202,8 +202,11 @@ def install(dp,owner):
                 if phase=='night' and any(game.roles[i]=='Мирний житель' for i in game.alive):
                     await announce_role(bot,group,game,'Мирний житель')
                 secret=None
+                mafia_vote=phase=='night' and not bots_only and 1 in game.alive and game.roles[1] in ('Дон','Мафія')
+                mafia_prompt='🌙 Голосування темної сторони: вибір спільної нічної жертви'
                 if not bots_only and phase in ('night','vote','sabotage','inherit') and (1 in game.alive or phase=='sabotage'):
                     prompt='Успадкувати роль Дона?' if phase=='inherit' else 'Кого обираєш?' if targets else 'Ти спиш. Очікуй ранку.'
+                    if mafia_vote: prompt=mafia_prompt+'\nГолоси: поки немає'
                     secret=await bot.send_message(private,prompt+f'\n⏳ {duration} с',reply_markup=keyboard(rows) if rows else None)
                 night_actions={}
                 if phase=='night':
@@ -211,15 +214,33 @@ def install(dp,owner):
                     start=loop.time()
                     actors=[i for i in game.alive if (bots_only or i!=1) and game.night_targets(i)]
                     schedule=sorted((random.uniform(2,duration-3),i) for i in actors)
+                    last_tally=None
+                    async def update_test_tally():
+                        nonlocal last_tally
+                        if not mafia_vote or not secret: return
+                        votes=Counter(j for i,j in night_actions.items() if game.roles[i] in ('Дон','Мафія'))
+                        selected=state.get('choice')
+                        if selected is not None: votes[selected]+=1
+                        body=mafia_prompt+'\nГолоси:\n'+('\n'.join(game.names[j]+' — '+str(n) for j,n in votes.most_common()) or 'Поки немає')
+                        if body==last_tally: return
+                        last_tally=body
+                        try: await secret.edit_text(body,reply_markup=keyboard(rows) if selected is None and rows else None,parse_mode=None)
+                        except Exception: pass
                     for delay,i in schedule:
-                        await asyncio.sleep(max(0,start+delay-loop.time()))
+                        while loop.time()<start+delay:
+                            if state.get('token')!=token: return
+                            await update_test_tally()
+                            await asyncio.sleep(min(.25,max(0,start+delay-loop.time())))
                         if state.get('token')!=token: return
                         target=game.night_choice(i)
                         if target is not None:
                             night_actions[i]=target
                             await announce_night(bot,group,game,i)
+                            await update_test_tally()
                     while targets and state.get('choice') is None and loop.time()<start+duration and state.get('token')==token:
+                        await update_test_tally()
                         await asyncio.sleep(min(0.2,max(0,start+duration-loop.time())))
+                    await update_test_tally()
                     if any(game.roles[i] in ('Дон','Мафія') for i in night_actions):
                         await bot.send_message(group,'🎩 Темний клан завершив вибір жертви.')
                 else:
