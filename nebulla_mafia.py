@@ -514,6 +514,7 @@ def install(dp,owner):
                 await c.answer('Потрібно щонайменше 4 гравці.',show_alert=True); return
             room['starting']=True
             game=Game(len(room['users']),ratio=3)
+            game.multiplayer=True
             room['game']=game
             room['ids']=dict(enumerate(room['users'],1))
             game.names={i:room['users'][u] for i,u in room['ids'].items()}
@@ -561,12 +562,13 @@ def install(dp,owner):
         game=room['game']; opts=room['options'][i]; phase=game.phase
         prefix=room['token']+':'+room['phase_token']+':'
         labels={0:'Ні',1:'Так',2:'Скасувати вирок',3:'Повторне голосування'}
-        rows=[((game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else game.names[j])[:80],'mafm:v:'+prefix+str(j)) for j in opts[offset:offset+20]]
+        rows=[((game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else game.names[j])[:80],'mafm:v:'+prefix+str(j)) for j in opts[offset:offset+20]]
         if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
         if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
         return mk(rows)
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
+        game.multiplayer=True
         completed=False
         try:
             save_room(group,room)
@@ -583,20 +585,17 @@ def install(dp,owner):
             while not game.winner:
                 save_room(group,room)
                 phase=game.phase
-                if phase in ('inherit','sabotage'):
-                    # Legacy special phases still use slot 1; resolve automatically for now.
-                    result=game.advance(None)
-                    await bot.send_message(group,result or 'Фазу завершено.')
-                    continue
-                duration={'night':60,'day':45,'vote':40,'trial':30}[phase]
+                duration={'night':60,'day':45,'vote':40,'trial':30,'inherit':20,'sabotage':20}[phase]
                 room['phase_token']=secrets.token_hex(4)
                 room['choices']={}
                 options={}
                 for i in game.alive:
                     opts=game.night_targets(i) if phase=='night' else sorted(game.alive-{i}) if phase=='vote' else ([0,1]+([2,3] if game.roles[i]=='Дипломат' and i not in game.diplomat_used else [])) if phase=='trial' and i!=game.accused else []
                     if opts: options[i]=opts
+                if phase in ('inherit','sabotage'):
+                    options={game.special_actor: [0,1] if phase=='inherit' else sorted(game.alive)}
                 room['options']=options
-                label={'night':'🌙 Ніч','day':'☀️ День','vote':'🗳 Голосування','trial':'⚖️ Суд: '+game.names.get(game.accused,'')}[phase]
+                label={'night':'🌙 Ніч','day':'☀️ День','vote':'🗳 Голосування','trial':'⚖️ Суд: '+game.names.get(game.accused,''),'inherit':'Очікуємо рішення щодо спадкування','sabotage':'💥 Диверсант обирає жертву'}[phase]
                 await bot.send_message(group,f'{label} {game.round} — {duration} с\nЖиві: '+', '.join(game.names[i] for i in sorted(game.alive)))
                 for i in options:
                     try: await bot.send_message(ids[i],label,reply_markup=multi_keys(room,i))
@@ -608,17 +607,17 @@ def install(dp,owner):
                 choices=dict(room['choices']); room['phase_token']=None
                 for i in options:
                     missed[i]=0 if i in choices else missed[i]+1
-                    if missed[i]>=3:
+                    if missed[i]>=3 and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
                         await bot.send_message(group,game.names[i]+' вибув через AFK.')
                     elif missed[i]:
                         try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/3')
                         except Exception: pass
-                game.check()
+                if phase not in ('inherit','sabotage'): game.check()
                 if game.winner: break
                 old_roles=dict(game.roles)
                 alive_before=set(game.alive)
-                result=game.advance(None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
+                result=game.advance(choices.get(game.special_actor) if phase in ('inherit','sabotage') else None,night_actions=choices if phase=='night' else None,ballots_by_player=choices if phase=='vote' else None,trial_by_player=choices if phase=='trial' else None)
                 for actor,messages in game.private_results.items():
                     if actor in ids:
                         try: await bot.send_message(ids[actor],'\n'.join(messages))
