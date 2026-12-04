@@ -462,7 +462,7 @@ def install(dp,owner):
         await m.answer('🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
     def save_room(group,room):
         data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','choices','join_markup','vote_messages')}
-        data['game']=vars(room['game'])
+        data['game']=vars(room['game']) if room['game'] is not None else None
         with multi_db() as db:
             db.execute('INSERT OR REPLACE INTO mafia_rooms VALUES (?,?)',(group,json.dumps(pack(data))))
     def delete_room(group):
@@ -471,6 +471,15 @@ def install(dp,owner):
         with multi_db() as db: rows=db.execute('SELECT chat,payload FROM mafia_rooms').fetchall()
         for group,payload in rows:
             room=unpack(json.loads(payload))
+            if room['game'] is None:
+                room['starting']=False
+                me=await bot.get_me()
+                room['join_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f"https://t.me/{me.username}?start=mafia_{room['token']}")]])
+                room['deadline']=time.monotonic()+max(15,room.get('deadline_wall',time.time()+120)-time.time())
+                rooms[group]=room
+                await refresh_lobby(bot,group,room)
+                asyncio.create_task(lobby_timer(bot,group,room))
+                continue
             game=Game.__new__(Game)
             vars(game).update(room['game'])
             room['game']=game
@@ -490,6 +499,7 @@ def install(dp,owner):
         room['starting']=True
         if len(room['users'])<4:
             rooms.pop(group,None)
+            delete_room(group)
             await refresh_lobby(bot,group,room,'Недостатньо гравців (мінімум 4).')
             return
         game=Game(len(room['users']),ratio=3)
@@ -498,6 +508,7 @@ def install(dp,owner):
         room['ids']=dict(enumerate(room['users'],1))
         game.names={i:room['users'][u] for i,u in room['ids'].items()}
         room.pop('join_markup',None)
+        save_room(group,room)
         await refresh_lobby(bot,group,room,'Реєстрацію завершено. Починаємо гру!')
         room['task']=asyncio.create_task(multi_run(bot,group,room))
     async def lobby_timer(bot,group,room):
@@ -521,11 +532,12 @@ def install(dp,owner):
         me=await m.bot.get_me()
         if m.chat.id in rooms: return
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')]])
-        room={'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+120,'join_markup':markup}
+        room={'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+120,'deadline_wall':time.time()+120,'join_markup':markup}
         rooms[m.chat.id]=room
         try:
             msg=await m.answer(lobby_text(room),reply_markup=markup,parse_mode='HTML')
             room['message_id']=msg.message_id
+            save_room(m.chat.id,room)
         except Exception:
             rooms.pop(m.chat.id,None); raise
         asyncio.create_task(lobby_timer(m.bot,m.chat.id,room))
@@ -542,6 +554,7 @@ def install(dp,owner):
         if room.get('starting') or time.monotonic()>=room['deadline']:
             await m.answer('Реєстрацію завершено.'); return
         room['users'][uid]=m.from_user.full_name[:60]
+        save_room(group,room)
         full=len(room['users'])>=35
         if full:
             await start_lobby(m.bot,group,room)
@@ -558,6 +571,8 @@ def install(dp,owner):
         if not room or room.get('starting') or not await lobby_admin(m,room): return
         if rooms.get(m.chat.id) is not room or room.get('starting'): return
         room['deadline']+=30
+        room['deadline_wall']=time.time()+max(0,room['deadline']-time.monotonic())
+        save_room(m.chat.id,room)
         await refresh_lobby(m.bot,m.chat.id,room)
         await m.answer('⏳ Реєстрацію продовжено на 30 секунд.')
     @multi.message(Command('stop'), F.chat.type.in_({'group','supergroup'}))
@@ -568,6 +583,7 @@ def install(dp,owner):
         if room['game'] is None:
             room['starting']=True
             rooms.pop(m.chat.id,None)
+            delete_room(m.chat.id)
             await refresh_lobby(m.bot,m.chat.id,room,'Реєстрацію скасовано.')
         else:
             room['task'].cancel()
