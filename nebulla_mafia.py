@@ -343,6 +343,7 @@ def install(dp,owner):
             if action=='p':
                 if value<0 or value>=len(options): return
                 await c.answer()
+                room.setdefault('vote_pages',{})[i]=value
                 await c.message.edit_reply_markup(reply_markup=multi_keys(room,i,value))
             elif value in options:
                 room['choices'][i]=value
@@ -389,24 +390,27 @@ def install(dp,owner):
         game=room['game']; opts=room['options'][i]; phase=game.phase
         prefix=room['token']+':'+room['phase_token']+':'
         labels={0:'Ні',1:'Так',2:'Скасувати вирок',3:'Повторне голосування'}
-        rows=[((game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else game.names[j])[:80],'mafm:v:'+prefix+str(j)) for j in opts[offset:offset+20]]
+        choices=room.get('choices',{})
+        votes=None
+        if phase=='night' and game.roles[i] in ('Дон','Мафія'):
+            votes=Counter(v for actor,v in choices.items() if game.roles[actor] in ('Дон','Мафія'))
+        elif phase in ('vote','trial'):
+            votes=Counter(choices.values())
+        rows=[]
+        for j in opts[offset:offset+20]:
+            label=game.action_label(i,j) if phase=='night' else labels[j] if phase=='trial' else ('Стати Доном' if j else 'Залишитися Вдовою') if phase=='inherit' else game.names[j]
+            suffix=(' — '+str(votes[j])) if votes is not None else ''
+            mark='✓ ' if choices.get(i)==j else ''
+            rows.append((mark+label[:80-len(mark)-len(suffix)]+suffix,'mafm:v:'+prefix+str(j)))
         if offset: rows.append(('⬅️','mafm:p:'+prefix+str(max(0,offset-20))))
         if offset+20<len(opts): rows.append(('➡️','mafm:p:'+prefix+str(offset+20)))
         return mk(rows)
     async def refresh_votes(bot,group,room):
-        game=room['game']
-        phase=game.phase
-        for i,msg in room.get('vote_messages',{}).items():
-            if phase=='night' and game.roles[i] in ('Дон','Мафія'):
-                votes=Counter(v for actor,v in room['choices'].items() if game.roles[actor] in ('Дон','Мафія'))
-                label='🌙 Голосування темної сторони: вибір спільної нічної жертви'
-                lines=[player_link(game.names[j],room['ids'][j])+': '+str(n) for j,n in votes.most_common()]
-            elif phase in ('vote','trial'):
-                votes=Counter(room['choices'].values())
-                label='🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?'
-                lines=[(player_link(game.names[j],room['ids'][j]) if phase=='vote' else {0:'Ні',1:'Так',2:'Скасувати',3:'Повторити'}.get(j,str(j)))+': '+str(n) for j,n in votes.most_common()]
-            else: continue
-            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\nГолоси:\n'+('\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode='HTML')
+        token=room.get('phase_token')
+        for i,msg in list(room.get('vote_messages',{}).items()):
+            if not token or room.get('phase_token')!=token: return
+            try:
+                await bot.edit_message_reply_markup(chat_id=room['ids'][i],message_id=msg,reply_markup=multi_keys(room,i,room.get('vote_pages',{}).get(i,0)))
             except Exception: pass
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
@@ -450,6 +454,7 @@ def install(dp,owner):
                 save_room(group,room)
                 restored=False
                 room['vote_messages']={}
+                room['vote_pages']={}
                 for i in options:
                     if ids[i]<0: continue
                     try:
