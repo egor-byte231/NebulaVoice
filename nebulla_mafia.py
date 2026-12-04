@@ -600,7 +600,18 @@ def install(dp,owner):
                         try: await bot.send_message(ids[actor],'\n'.join(messages))
                         except Exception: pass
                 public=[line for line in result.splitlines() if not line.startswith('Перевірка:')]
-                if public: await bot.send_message(group,'\n'.join(public))
+                victims=[line for line in public if line.startswith('🕯 Жертва ночі: ')]
+                if victims:
+                    public=[line for line in public if not line.startswith('🕯 Жертва ночі: ')]
+                    fallen=[i for i in sorted(dead) if any(line.startswith('🕯 Жертва ночі: '+game.names[i]+' — '+game.roles[i]+'.') for line in victims)]
+                    if len(fallen)==len(victims):
+                        title='🕯 Жертва ночі' if len(fallen)==1 else f'🕯 Жертви ночі — {len(fallen)}'
+                        story=random.choice(['Світанок приніс місту трагічні звістки.','Ніч залишила по собі мовчання та втрати.','Місто зустріло ранок із важкими новинами.'])
+                        body='<b>'+title+'</b>\n\n'+story+'\n\n'+player_quote([player_link(game.names[i],ids[i])+' — '+escape(game.roles[i]) for i in fallen],html=True)
+                        await bot.send_message(group,body,parse_mode='HTML')
+                    else:
+                        public=victims+public
+                if public: await bot.send_message(group,'\n\n'.join(public))
                 dead=alive_before-game.alive
                 for i in sorted(dead):
                     reason=('poison' if i in poison_due else 'night') if phase=='night' else ('trial' if i==accused_before else 'sabotage')
