@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -508,7 +509,7 @@ def install(dp,owner):
             body=voter+' змінив голос: пропускає голосування' if value==0 else voter+' змінив голос на '+player_link(game.names[value],room['ids'][value])
         else:
             body=voter+' пропустив голосування' if value==0 else voter+' проголосував за '+player_link(game.names[value],room['ids'][value])
-        await bot.send_message(group,'🗳 '+body,parse_mode='HTML')
+        await send_phase_message(bot,group,'🗳 '+body,parse_mode='HTML')
     staged_roles={'Слідчий','Чаклун','Смерть','Найманець','Адвокат','Репортерка','Ляльковод'}
     def action_groups(room,i):
         game=room['game']; role=game.roles[i]; groups={}
@@ -575,6 +576,11 @@ def install(dp,owner):
     async def safe_private(bot,uid,body,**kwargs):
         try: return await bot.send_message(uid,body,**kwargs)
         except Exception: return None
+    async def send_phase_message(bot,group,body,**kwargs):
+        while True:
+            try: return await bot.send_message(group,body,**kwargs)
+            except TelegramRetryAfter as exc:
+                await asyncio.sleep(exc.retry_after+0.5)
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
         cfg=room.setdefault('settings',group_settings(group))
@@ -685,7 +691,7 @@ def install(dp,owner):
                     if phase=='trial':
                         body+='\nПідозрюваний: '+player_link(game.names.get(game.accused,''),ids.get(game.accused))
                     body+=f'\n\nЖиві гравці — {len(game.alive)}:\n'+player_quote([f'{i}. '+player_link(game.names[i],ids[i]) for i in sorted(game.alive)],html=True)+f'\n\n⏳ Час: {duration} с'
-                    await bot.send_message(group,body,parse_mode='HTML')
+                    await send_phase_message(bot,group,body,parse_mode='HTML')
                 room['announced_phase']=phase_key
                 save_room(group,room)
                 restored=False
@@ -699,7 +705,7 @@ def install(dp,owner):
                             room['trial_message_id']=old_trial
                         except Exception: pass
                     if not room.get('trial_message_id'):
-                        msg=await bot.send_message(group,'⚖️ <b>Суд Лінча</b>\n\nПідозрюваний: '+player_link(game.names[game.accused],ids[game.accused])+'\n\nЧи має підозрюваний покинути місто?',parse_mode='HTML',reply_markup=trial_keys(room))
+                        msg=await send_phase_message(bot,group,'⚖️ <b>Суд Лінча</b>\n\nПідозрюваний: '+player_link(game.names[game.accused],ids[game.accused])+'\n\nЧи має підозрюваний покинути місто?',parse_mode='HTML',reply_markup=trial_keys(room))
                         room['trial_message_id']=msg.message_id
                     save_room(group,room)
                 for i in options:
@@ -726,7 +732,7 @@ def install(dp,owner):
                             if phase=='vote': await announce_nomination(bot,group,room,i,choice)
                             if phase=='night' and game.roles[i] not in ('Дон','Мафія'):
                                 phrase=night_phrase(game.roles[i],getattr(game,'last_night_phrase',{}))
-                                if phrase: await bot.send_message(group,phrase)
+                                if phrase: await send_phase_message(bot,group,phrase)
                         await refresh_votes(bot,group,room)
                     if phase!='day' and options.keys()<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
@@ -743,7 +749,7 @@ def install(dp,owner):
                     if cfg['afk'] and missed[i]>=cfg['afk'] and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
                         await elimination_notice(bot,room,i,'afk')
-                        await bot.send_message(group,'🕯 Місто так і не дочекалося дій мешканця. '+game.names[i]+' залишає гру.')
+                        await send_phase_message(bot,group,'🕯 Місто так і не дочекалося дій мешканця. '+game.names[i]+' залишає гру.')
                     elif missed[i] and cfg['afk']:
                         try: await bot.send_message(ids[i],f'⚠️ Пропущено ходів: {missed[i]}/{cfg["afk"]}')
                         except Exception: pass
@@ -781,13 +787,13 @@ def install(dp,owner):
                         title='🕯 Жертва ночі' if len(fallen)==1 else f'🕯 Жертви ночі — {len(fallen)}'
                         story=random.choice(['Світанок приніс місту трагічні звістки.','Ніч залишила по собі мовчання та втрати.','Місто зустріло ранок із важкими новинами.'])
                         body='<b>'+title+'</b>\n\n'+story+'\n\n'+player_quote([player_link(game.names[i],ids[i])+(' — '+escape(game.roles[i]) if cfg['reveal'] else '') for i in fallen],html=True)
-                        await bot.send_message(group,body,parse_mode='HTML')
+                        await send_phase_message(bot,group,body,parse_mode='HTML')
                     else:
                         public=victims+public
                 if not cfg['reveal']:
                     for i in dead:
                         public=[line.replace(game.names[i]+' — '+game.roles[i],game.names[i]) for line in public]
-                if public: await bot.send_message(group,'\n\n'.join(public))
+                if public: await send_phase_message(bot,group,'\n\n'.join(public))
                 for i in sorted(dead):
                     reason=('poison' if i in poison_due else 'night') if phase=='night' else ('trial' if i==accused_before else 'sabotage')
                     await elimination_notice(bot,room,i,reason)
@@ -811,10 +817,10 @@ def install(dp,owner):
                 body+='\n\n<b>🏅 Переможці</b>\n'+player_quote([final_player(i) for i in winners],html=True)
             body+='\n\n<b>🎭 Ролі всіх учасників</b>\n'+player_quote([final_player(i)+(' — 🟢' if i in game.alive else ' — 🕯') for i in ids],html=True)
             body+='\n\n⚠️ Nebulla Mafia перебуває на стадії розробки. Якщо помітили помилку, повідомте власника: <code>/mafiabug текст помилки</code>.'
-            await bot.send_message(group,body,parse_mode='HTML')
+            await send_phase_message(bot,group,body,parse_mode='HTML')
             completed=True
         except Exception:
-            await bot.send_message(group,'⚠️ Помилка партії.')
+            await send_phase_message(bot,group,'⚠️ Помилка партії.')
             raise
         finally:
             if completed: delete_room(group)
