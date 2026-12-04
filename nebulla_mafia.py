@@ -57,8 +57,13 @@ MODES=['Без модифікації','Руїна','Обмін ролями','�
 THRESHOLDS={'Лікар':4,'Фартовий':5,'Слідчий':6,'Спокусниця':8,'Самовбивця':9,'Мандрівник':10,'Диверсант':12,'Репортерка':13,'Фантом':14,'Детектив':15,'Маніяк':16,'Чаклун':16,'Адвокат':17,'Провокатор':17,'Чорна вдова':18,'Фельдшер':18,'Смерть':20,'Ангел':20,'Отруювач':22,'Найманець':24,'Ляльковод':25,'Дипломат':21}
 def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,callback_data='mafb:'+key) for label,key in row] for row in rows])
-def player_quote(lines):
-    return '<blockquote expandable>'+escape('\n'.join(lines) or 'Поки немає')+'</blockquote>'
+def player_link(name, uid=None):
+    name=escape(str(name))
+    return f'<a href="tg://user?id={int(uid)}">{name}</a>' if uid else name
+
+def player_quote(lines, *, html=False):
+    body='\n'.join(lines) or 'Поки немає'
+    return '<blockquote expandable>'+(body if html else escape(body))+'</blockquote>'
 
 def install(dp,owner):
     router=Router(name='mafia_beta')
@@ -150,14 +155,14 @@ def install(dp,owner):
                     await bot.send_message(private,'Твоя ціль — знайти Спокусницю.')
             while state.get('token')==token:
                 checkpoint(game,group,private,bots_only,missed,result)
-                public=escape(result)+'\n\nЖиві гравці — '+str(len(game.alive))+':\n'+player_quote([f'{i}. {game.names[i]}' for i in sorted(game.alive)])
+                public=escape(result)+'\n\nЖиві гравці — '+str(len(game.alive))+':\n'+player_quote([f'{i}. '+player_link(game.names[i],None if bots_only or i!=1 else private) for i in sorted(game.alive)],html=True)
                 if game.winner:
                     elapsed=int(time.monotonic()-started)
                     summary=('🏆 Перемога: '+str(game.winner) if game.winner else 'Тест завершено: '+game.names[1]+' вибув.')
-                    summary+='\n\n🎭 Ролі учасників:\n'+player_quote([f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.roles)])
+                    summary+='\n\n🎭 Ролі учасників:\n'+player_quote([player_link(game.names[i],None if bots_only or i!=1 else private)+' — '+escape(game.roles[i]) for i in sorted(game.roles)],html=True)
                     summary+=f'\n\n⏱ Тривалість: {elapsed//60} хв {elapsed%60} с\n🌙 Раунд: {game.round}'
                     if game.personal_winners:
-                        summary+='\n\n🏆 Особисті перемоги:\n'+player_quote([f'{game.names[i]} — {game.roles[i]}' for i in sorted(game.personal_winners)])
+                        summary+='\n\n🏆 Особисті перемоги:\n'+player_quote([player_link(game.names[i],None if bots_only or i!=1 else private)+' — '+escape(game.roles[i]) for i in sorted(game.personal_winners)],html=True)
                     await bot.send_message(group,public+'\n\n'+summary+'\n\n/game@Nebulavcbot',parse_mode='HTML')
                     if styles.get(group,'full')=='full' and game.history:
                         chunk='📊 Історія нічних дій після гри:\n'
@@ -489,7 +494,7 @@ def install(dp,owner):
     def mk(rows):
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=k)] for t,k in rows])
     def lobby_text(room):
-        return '🎭 Починається реєстрація на гру в Мафію!\n\nГравці ('+str(len(room['users']))+'/35):\n'+player_quote([f'{i}. {name}' for i,name in enumerate(room['users'].values(),1)])
+        return '🎭 Починається реєстрація на гру в Мафію!\n\nГравці ('+str(len(room['users']))+'/35):\n'+player_quote([f'{i}. '+player_link(name,uid) for i,(uid,name) in enumerate(room['users'].items(),1)],html=True)
     async def refresh_lobby(bot,group,room,closed=None):
         try:
             await bot.edit_message_text(chat_id=group,message_id=room['message_id'],text=lobby_text(room)+(('\n'+escape(closed)) if closed else ''),parse_mode='HTML',reply_markup=None if closed else room['join_markup'])
@@ -654,13 +659,13 @@ def install(dp,owner):
             if phase=='night' and game.roles[i] in ('Дон','Мафія'):
                 votes=Counter(v for actor,v in room['choices'].items() if game.roles[actor] in ('Дон','Мафія'))
                 label='🌙 Голосування темної сторони: вибір спільної нічної жертви'
-                lines=[game.names[j]+': '+str(n) for j,n in votes.most_common()]
+                lines=[player_link(game.names[j],room['ids'][j])+': '+str(n) for j,n in votes.most_common()]
             elif phase in ('vote','trial'):
                 votes=Counter(room['choices'].values())
                 label='🗳 Денне голосування: вибір підозрюваного' if phase=='vote' else '⚖️ Суд: чи вигнати підозрюваного?'
-                lines=[(game.names[j] if phase=='vote' else {0:'Ні',1:'Так',2:'Скасувати',3:'Повторити'}.get(j,str(j)))+': '+str(n) for j,n in votes.most_common()]
+                lines=[(player_link(game.names[j],room['ids'][j]) if phase=='vote' else {0:'Ні',1:'Так',2:'Скасувати',3:'Повторити'}.get(j,str(j)))+': '+str(n) for j,n in votes.most_common()]
             else: continue
-            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\\nГолоси:\\n'+('\\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode=None)
+            try: await bot.edit_message_text(chat_id=room['ids'][i],message_id=msg,text=label+'\\nГолоси:\\n'+('\\n'.join(lines) or 'Поки немає'),reply_markup=multi_keys(room,i),parse_mode='HTML')
             except Exception: pass
     async def multi_run(bot,group,room,restored=False):
         game=room['game']; ids=room['ids']; missed=room.setdefault('missed',Counter())
@@ -672,12 +677,12 @@ def install(dp,owner):
             for i,uid in (ids.items() if not restored else []):
                 await bot.send_message(uid,role_card(game.roles[i]))
                 if game.roles[i] in ('Дон','Мафія','Адвокат','Чорна вдова'):
-                    allies=[game.names[j]+' — '+game.roles[j] for j in game.alive-{i} if game.dark(j) and game.roles[j]!='Провокатор']
-                    await bot.send_message(uid,'Союзники:\n'+player_quote(allies),parse_mode='HTML')
+                    allies=[player_link(game.names[j],ids[j])+' — '+escape(game.roles[j]) for j in game.alive-{i} if game.dark(j) and game.roles[j]!='Провокатор']
+                    await bot.send_message(uid,'Союзники:\n'+player_quote(allies,html=True),parse_mode='HTML')
                 if i in game.contracts:
                     await bot.send_message(uid,'Контракт: '+game.names[game.contracts[i]])
                 if i in game.puppet_goals:
-                    await bot.send_message(uid,'Цілі: '+', '.join(game.names[j] for j in game.puppet_goals[i]))
+                    await bot.send_message(uid,'Цілі:\n'+player_quote([player_link(game.names[j],ids[j]) for j in game.puppet_goals[i]],html=True),parse_mode='HTML')
             while not game.winner:
                 save_room(group,room)
                 phase=game.phase
@@ -731,7 +736,7 @@ def install(dp,owner):
                         await bot.send_message(ids[i],role_card(game.roles[i]))
             save_room(group,room)
             record_match(room)
-            await bot.send_message(group,'🏆 '+escape(str(game.winner))+'\n'+player_quote([game.names[i]+' — '+game.roles[i] for i in ids]),parse_mode='HTML')
+            await bot.send_message(group,'🏆 '+escape(str(game.winner))+'\n'+player_quote([player_link(game.names[i],ids[i])+' — '+escape(game.roles[i]) for i in ids],html=True),parse_mode='HTML')
             completed=True
         except Exception:
             await bot.send_message(group,'⚠️ Помилка партії. Мультиплеєр перебуває у тестуванні.')
