@@ -215,7 +215,22 @@ def install(dp,owner):
         action=c.data.split(':',1)[1]
         if action=='role':
             roles=[None]+list(ROLE_DESCRIPTIONS)
-            cfg['role']=roles[(roles.index(cfg['role'])+1)%len(roles)]
+            rows=[]
+            for first in range(0,len(roles),2):
+                rows.append([InlineKeyboardButton(text=('✓ ' if roles[n]==cfg['role'] else '')+(roles[n] or '🎲 Випадкова'),callback_data=f'maft:r{n}') for n in range(first,min(first+2,len(roles)))])
+            rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='maft:settings')])
+            await c.answer()
+            await c.message.edit_text('🎭 Обери свою роль\n\nПоточна роль: '+(cfg['role'] or 'Випадкова'),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            return
+        elif action.startswith('r') and action[1:].isdigit():
+            roles=[None]+list(ROLE_DESCRIPTIONS)
+            index=int(action[1:])
+            if not 0<=index<len(roles):
+                await c.answer('Недоступна роль.'); return
+            cfg['role']=roles[index]
+            await c.answer()
+            await c.message.edit_text('Меню Мафії — налаштування тесту',reply_markup=test_menu(group))
+            return
         elif action=='count':
             rows=[]
             for first in range(4,36,4):
