@@ -688,6 +688,8 @@ async def start(m:Message):
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and parts[1]=='social':
+        return await social_webapp_command(m)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'nm_(?:home|(?:add|edit|play)_[a-f0-9]{32})',parts[1]):
         return await music_private_open(m,'' if parts[1]=='nm_home' else parts[1][3:])
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'ml_[a-f0-9]{32}',parts[1]):
@@ -5695,6 +5697,38 @@ from nebulla_social import bind_rp_query
 bind_rp_query(miniapp.query)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
+
+def social_group_keyboard():
+    username=(miniapp.username or 'Nebulavcbot').lstrip('@')
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Nebulla Social',url='https://t.me/'+username+'?start=social')]])
+
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: t.strip().lower() in ('зп','баланс')))
+async def social_group_money(m:Message):
+    if not m.from_user or m.from_user.is_bot or m.sender_chat: return
+    uid=m.from_user.id
+    now=int(time.time())
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS social_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
+            ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
+        db.execute('CREATE TABLE IF NOT EXISTS social_salary (uid INTEGER PRIMARY KEY, last_at INTEGER NOT NULL)')
+        if m.text.strip().lower()=='зп':
+            last=db.execute('SELECT last_at FROM social_salary WHERE uid=?',(uid,)).fetchone()
+            remaining=max(0,last[0]+10800-now) if last else 0
+            if remaining:
+                h,rest=divmod(remaining,3600)
+                minute,sec=divmod(rest,60)
+                message=f'⏳ До наступної зарплати залишилося: {h} год {minute} хв {sec} сек.'
+            else:
+                amount=__import__('random').randint(1,15)
+                db.execute('INSERT INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,f'salary:{now}',amount))
+                db.execute('INSERT INTO social_salary VALUES (?,?) ON CONFLICT(uid) DO UPDATE SET last_at=excluded.last_at',(uid,now))
+                balance=db.execute('SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?',(uid,)).fetchone()[0]
+                message=f'💸 Твоя зарплата: +{amount} N-Coins!\n\n🪐 Баланс: {balance} N-Coins.\nНаступна зарплата через 3 години.'
+        else:
+            balance=db.execute('SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?',(uid,)).fetchone()[0]
+            message=f'💰 Твій баланс: {balance} N-Coins.'
+    await m.reply(message,reply_markup=social_group_keyboard())
 
 @dp.message(Command('social'))
 async def social_webapp_command(m: Message):
