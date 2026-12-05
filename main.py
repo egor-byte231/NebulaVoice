@@ -567,7 +567,7 @@ HELP_PAGES.update({
 'root':('🌌 Nebulla — головне меню','Обери функцію, щоб дізнатися, як нею користуватися. Адміністратори можуть керувати функціями групи в налаштуваннях.'),
 'rp':('💞 РП-команди','Напиши РП-команду у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, дякую, послати. Фотографії та нагороди доступні в Nebulla Social.'),
 'social':('🌌 Nebulla Social','/social — відкриття застосунку в ЛС.\nзп — випадкова зарплата 1–15 N-Coins раз на 3 години.\nбаланс — глобальний баланс.\nЩоденні та щотижневі завдання, інвентар, магазин і досягнення доступні в застосунку.'),
-'top':('🏆 Рейтинг','топ — глобальний рейтинг повідомлень за добу за Києвом. 20 учасників на сторінку. Адміністратори можуть налаштувати автовидалення та доступність команди.'),
+'top':('🏆 Рейтинг','топ — рейтинг повідомлень цієї групи за добу за Києвом. 20 учасників на сторінку. Адміністратори можуть налаштувати автовидалення та доступність команди.'),
 'admin':('⚙️ Налаштування групи','Обери функцію. Зміни застосовуються лише до цієї групи.'),
 'admin_top':('🏆 Налаштування топу','Керуй доступністю команди та часом автоматичного видалення.'),
 'admin_rp':('💞 Налаштування РП','Увімкни або вимкни РП-команди в цій групі.'),
@@ -5807,7 +5807,7 @@ async def social_top_settings(m:Message):
         db.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(m.chat.id,ttl))
     await m.reply('✅ Автовидалення: '+(str(ttl)+' сек.' if ttl else 'вимкнено')+'. Для нових повідомлень топу.')
 
-async def social_daily_top(page=0,ttl=20):
+async def social_daily_top(chat_id,page=0,ttl=20):
     from zoneinfo import ZoneInfo
     from nebulla_social import message_schema
     await message_schema(miniapp.query)
@@ -5815,18 +5815,18 @@ async def social_daily_top(page=0,ttl=20):
     midnight=now.replace(hour=0,minute=0,second=0,microsecond=0)
     start=int(midnight.timestamp())
     end=int((midnight+datetime.timedelta(days=1)).timestamp())
-    count=db.execute('SELECT COUNT(DISTINCT author) FROM social_messages WHERE author>0 AND at>=? AND at<?',(start,end)).fetchone()[0]
+    count=db.execute('SELECT COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND author>0 AND at>=? AND at<?',(chat_id,start,end)).fetchone()[0]
     pages=max(1,(count+19)//20)
     page=max(0,min(page,pages-1))
     rows=db.execute("""SELECT m.author,COUNT(*) AS n,COALESCE(s.name,'Невідомий учасник')
         FROM social_messages m LEFT JOIN social_message_names s ON s.id=m.author
-        WHERE m.author>0 AND m.at>=? AND m.at<? GROUP BY m.author
-        ORDER BY n DESC,m.author ASC LIMIT 20 OFFSET ?""",(start,end,page*20)).fetchall()
+        WHERE m.chat=? AND m.author>0 AND m.at>=? AND m.at<? GROUP BY m.author
+        ORDER BY n DESC,m.author ASC LIMIT 20 OFFSET ?""",(chat_id,start,end,page*20)).fetchall()
     lines=[]
     for pos,(uid,n,name) in enumerate(rows,page*20+1):
         medal={1:'🥇 ',2:'🥈 ',3:'🥉 '}.get(pos,'')
         lines.append(f'{medal}{pos}. <a href="tg://user?id={uid}">{html.escape(name[:80])}</a> — {n}')
-    body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у всіх групах.'
+    body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у цій групі.'
     body+='\n\n'+(f'🕒 Це повідомлення автоматично видалиться через {ttl} сек.' if ttl else '🕒 Автоматичне видалення вимкнено.')
     buttons=[]
     if page>0: buttons.append(InlineKeyboardButton(text='◀️',callback_data=f'socialtop:{page-1}'))
@@ -5838,7 +5838,7 @@ async def social_daily_top(page=0,ttl=20):
 async def social_top_command(m:Message):
     if not top_enabled(m.chat.id): return
     ttl=top_ttl(m.chat.id)
-    body,keys=await social_daily_top(ttl=ttl)
+    body,keys=await social_daily_top(m.chat.id,ttl=ttl)
     msg=await m.reply(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
     if ttl: asyncio.create_task(top_delete_later(m.bot,m.chat.id,msg.message_id,ttl))
 
@@ -5858,7 +5858,7 @@ async def social_top_page(c:CallbackQuery):
     if not value.isdigit(): return await c.answer()
     match=re.search(r'автоматично видалиться через (\d+) сек',c.message.text or '')
     ttl=int(match.group(1)) if match else 0
-    body,keys=await social_daily_top(int(value),ttl)
+    body,keys=await social_daily_top(c.message.chat.id,int(value),ttl)
     try:
         await c.message.edit_text(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
     except TelegramBadRequest as error:
