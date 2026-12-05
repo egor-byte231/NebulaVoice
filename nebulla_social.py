@@ -5,7 +5,7 @@ import time
 from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 
-from nebulla_rp import RP_PHOTOS, rp_photo_path
+from nebulla_rp import RP_PHOTOS, rp_photo_path, RP_PHOTO_DIR
 
 _rp_query = None
 
@@ -19,11 +19,31 @@ async def rp_photo_owned(uid,name):
     return bool(rows)
 
 def rp_shop_fields(key):
-    if not key.startswith('rp:'): return {}
-    name=key[3:]
-    return dict(subcategory='Звичайні',description='Фото для RP-команди «'+name+'». Назавжди.',image='/social/rp-photo/'+RP_PHOTOS[name])
+    if not key.startswith(('rp:','legend:')): return {}
+    prefix,name=key.split(':',1)
+    return dict(subcategory='Легендарні' if prefix=='legend' else 'Звичайні',description='Фото для RP-команди «'+name+'». Назавжди.',image='/social/rp-photo/'+('legend-' if prefix=='legend' else '')+RP_PHOTOS[name])
 
 RP_ROULETTES = {f'rp-wheel:{i+1}': list(RP_PHOTOS)[i*16:(i+1)*16] for i in range(4)}
+LEGEND_ROULETTES = {'legend-wheel:1': ["обійняти","поцілувати","фліртувати","спокусити","засосати","подарувати квіти","воскресити","привіт","пригорнутися","посидіти під пледом","випити","добраніч"], 'legend-wheel:2': ["вбити","отруїти","викрасти","проклясти","зморозити","спалити","застрелити","покарати","зв'язати","вкусити","заплакати"]}
+LEGEND_NAMES = set(sum(LEGEND_ROULETTES.values(), []))
+def item_path(key):
+    prefix,name=key.split(':',1)
+    return RP_PHOTO_DIR / 'legendary' / RP_PHOTOS[name] if prefix=='legend' else rp_photo_path(name)
+
+async def selected_rp_photo(uid,name):
+    if _rp_query is None: return None
+    try:
+        rows=await _rp_query('SELECT item FROM social_rp_selection WHERE uid=? AND name=?',(uid,name))
+    except Exception:
+        rows=[]
+    keys=([rows[0]['item']] if rows else [])+['rp:'+name,'legend:'+name]
+    for key in keys:
+        if key.startswith('legend:') and name not in LEGEND_NAMES: continue
+        if await _rp_query('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 LIMIT 1',(uid,key)):
+            path=item_path(key)
+            if path.is_file(): return path
+    return None
+
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
 SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 SHOP.update({"blackhole":("🕳️ Чорна діра",500),"mirror":("🪞 Дзеркало",600),"ghost":("👻 Привид",350),"cupid":("💘 Стріла Купідона",500),"freeze":("🧊 Заморозка",400),"crown":("👑 Корона",800),"antidote":("🧪 Антидот",450),"ufo":("🛸 НЛО",200),"mask":("🎭 Маска",300),"boost":("🚀 Прискорювач",750),"battery":("🔋 Батарея ШІ",500),"mic":("🎙️ Золотий мікрофон",1500),"musicpass":("🎵 Музичний пропуск",600),"planet":("🪐 Власна планета",3000),"aura":("🌈 Аура",2000),"title":("📜 Власний титул",2500),"rose":("🌹 Троянда",100),"bear":("🧸 Ведмедик",350),"ring":("💍 Обручка",2000),"star":("⭐ Іменна зірка",5000),"galaxy":("🌌 Галактика",10000),"trophy":("🏆 Золотий кубок",15000)})
@@ -95,8 +115,13 @@ async def social_api(app, uid, payload):
         if rp_photo_path(name).is_file():
             SHOP[k]=(name.capitalize(),100)
             SHOP_CATEGORIES[k]='RP-команди'
+    for name in LEGEND_NAMES:
+        k='legend:'+name
+        if item_path(k).is_file():
+            SHOP[k]=(name.capitalize()+' · Легендарне',500)
+            SHOP_CATEGORIES[k]='RP-команди'
     op, key = payload.get('op'), payload.get('id')
-    if op not in ('view','claim','claim_all','buy','daily','activate') or (op in ('claim','buy','activate') and not isinstance(key,str)):
+    if op not in ('view','claim','claim_all','buy','daily','activate','select_rp') or (op in ('claim','buy','activate','select_rp') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
     q=app.query
     await q("""CREATE TABLE IF NOT EXISTS social_ledger (
@@ -104,6 +129,7 @@ async def social_api(app, uid, payload):
         ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
     await q('CREATE TABLE IF NOT EXISTS social_activations (purchase_id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, item TEXT NOT NULL, expires INTEGER NOT NULL)')
     await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'owner_beta_grant_30000_v1',30000))
+    await q('CREATE TABLE IF NOT EXISTS social_rp_selection (uid INTEGER NOT NULL,name TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(uid,name))')
     now=datetime.now(timezone.utc)
     ts=int(now.timestamp())
     day=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
@@ -147,20 +173,21 @@ async def social_api(app, uid, payload):
         else:
             await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'daily:'+str(day),25))
     elif op=='buy':
-        if key in RP_ROULETTES:
-            pool=RP_ROULETTES[key]
-            if not all(rp_photo_path(n).is_file() for n in pool):
+        if key in RP_ROULETTES or key in LEGEND_ROULETTES:
+            legendary=key in LEGEND_ROULETTES
+            price=500 if legendary else 100
+            pool=[('legend:' if legendary else 'rp:')+n for n in (LEGEND_ROULETTES if legendary else RP_ROULETTES)[key]]
+            if not all(item_path(n).is_file() for n in pool):
                 raise web.HTTPBadRequest(text='Фото ще не завантажені')
-            # Single atomic statement: select an unowned reward and debit its price.
-            rows=await q(f"""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                SELECT ?, 'purchase:'||item,item,-100 FROM (
-                    SELECT 'rp:'||value AS item FROM json_each(?)
+            rows=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                SELECT ?, 'purchase:'||pool.item,pool.item,? FROM (
+                    SELECT value AS item FROM json_each(?)
                 ) AS pool WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=pool.item AND l.delta<0)
-                AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100
-                ORDER BY random() LIMIT 1 RETURNING item""",(uid,__import__('json').dumps(pool,ensure_ascii=False),uid,uid))
-            notice='Випало: '+rows[0]['item'][3:] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
+                AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+                ORDER BY random() LIMIT 1 RETURNING item""",(uid,-price,__import__('json').dumps(pool,ensure_ascii=False),uid,uid,price))
+            notice='Випало: '+rows[0]['item'].split(':',1)[1] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
             reward=rows[0]['item'] if rows else None
-        elif key not in SHOP or key.startswith('rp:'):
+        elif key not in SHOP or key.startswith(('rp:','legend:')):
             raise web.HTTPBadRequest()
         else:
             price=SHOP[key][1]
@@ -168,6 +195,11 @@ async def social_api(app, uid, payload):
             SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
             RETURNING id""",(uid,key,-price,uid,price))
             notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
+    elif op=='select_rp':
+        if not key.startswith(('rp:','legend:')) or key not in SHOP or not await q('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0',(uid,key)):
+            raise web.HTTPBadRequest()
+        await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,key.split(':',1)[1],key))
+        notice='Фото активовано.'
     elif op=='activate':
         durations={'vip':0,'theme':0}
         if key not in durations:
@@ -209,4 +241,11 @@ async def social_api(app, uid, payload):
                 i=int(r['id'])
                 r['name']=names.get(i) or ('Ти' if i==uid else 'Невідома група' if kind=='groups' else 'Невідомий учасник')
                 r['isMe']=i==uid
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=[dict(id=k,name='Рулетка №'+str(i+1),price=100,subcategory='Звичайні',ready=all(rp_photo_path(n).is_file() for n in names),items=[dict(id='rp:'+n,name=n.capitalize(),**rp_shop_fields('rp:'+n),owned=any(r['item']=='rp:'+n and r['delta']<0 for r in ledger)) for n in names]) for i,(k,names) in enumerate(RP_ROULETTES.items())]+[dict(id='legend-wheel:'+str(i),name='Легендарна рулетка №'+str(i),price=500,subcategory='Легендарні',ready=False,items=[],total=12) for i in (1,2)],shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items() if not k.startswith('rp:')],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    selections={r['name']:r['item'] for r in await q('SELECT name,item FROM social_rp_selection WHERE uid=?',(uid,))}
+    owned={r['item'] for r in ledger if r['delta']<0}
+    wheels=[]
+    for legendary,groups in [(False,RP_ROULETTES),(True,LEGEND_ROULETTES)]:
+        for i,(k,names) in enumerate(groups.items(),1):
+            keys=[('legend:' if legendary else 'rp:')+n for n in names]
+            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items() if not k.startswith(('rp:','legend:'))],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
