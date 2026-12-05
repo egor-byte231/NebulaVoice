@@ -5698,7 +5698,35 @@ bind_rp_query(miniapp.query)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
 
-async def social_daily_top(page=0):
+def top_ttl(chat):
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY, ttl INTEGER NOT NULL)')
+        row=db.execute('SELECT ttl FROM social_top_settings WHERE chat=?',(chat,)).fetchone()
+    return row[0] if row else 20
+
+async def top_delete_later(bot,chat,message,ttl):
+    await asyncio.sleep(ttl)
+    try: await bot.delete_message(chat,message)
+    except (TelegramBadRequest,TelegramForbiddenError): pass
+
+@dp.message(Command('top_settings'),F.chat.type.in_({'group','supergroup'}))
+async def social_top_settings(m:Message):
+    if not m.from_user: return
+    member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
+    if member.status not in ('administrator','creator'): return await m.reply('Лише адміністратори та власник групи.')
+    ttl=top_ttl(m.chat.id)
+    parts=m.text.split(maxsplit=1)
+    if len(parts)==1:
+        return await m.reply('⚙️ Налаштування топу\nПоточний час: '+(str(ttl)+' сек.' if ttl else 'вимкнено')+'\n\n/top_settings 30 — час у секундах (5–3600)\n/top_settings off — вимкнути видалення')
+    arg=parts[1].strip().lower()
+    if arg in ('off','0'): ttl=0
+    elif arg.isdigit() and 5<=int(arg)<=3600: ttl=int(arg)
+    else: return await m.reply('Вкажи 5–3600 секунд або off.')
+    with db:
+        db.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(m.chat.id,ttl))
+    await m.reply('✅ Автовидалення: '+(str(ttl)+' сек.' if ttl else 'вимкнено')+'. Для нових повідомлень топу.')
+
+async def social_daily_top(page=0,ttl=20):
     from zoneinfo import ZoneInfo
     from nebulla_social import message_schema
     await message_schema(miniapp.query)
@@ -5718,23 +5746,36 @@ async def social_daily_top(page=0):
         medal={1:'🥇 ',2:'🥈 ',3:'🥉 '}.get(pos,'')
         lines.append(f'{medal}{pos}. <a href="tg://user?id={uid}">{html.escape(name[:80])}</a> — {n}')
     body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у всіх групах.'
+    body+='\n\n'+(f'🕒 Це повідомлення автоматично видалиться через {ttl} сек.' if ttl else '🕒 Автоматичне видалення вимкнено.')
     buttons=[]
     if page>0: buttons.append(InlineKeyboardButton(text='◀️',callback_data=f'socialtop:{page-1}'))
     buttons.append(InlineKeyboardButton(text=f'{page+1} / {pages}',callback_data='socialtop:noop'))
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
-    return body,InlineKeyboardMarkup(inline_keyboard=[buttons])
+    return body,InlineKeyboardMarkup(inline_keyboard=[buttons,[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t:t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
-    body,keys=await social_daily_top()
-    await m.reply(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
+    ttl=top_ttl(m.chat.id)
+    body,keys=await social_daily_top(ttl=ttl)
+    msg=await m.reply(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
+    if ttl: asyncio.create_task(top_delete_later(m.bot,m.chat.id,msg.message_id,ttl))
 
 @dp.callback_query(F.data.startswith('socialtop:'))
 async def social_top_page(c:CallbackQuery):
     if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer()
     value=c.data.split(':',1)[1]
+    if value=='delete':
+        member=await c.bot.get_chat_member(c.message.chat.id,c.from_user.id)
+        original=c.message.reply_to_message
+        if member.status not in ('administrator','creator') and (not original or not original.from_user or original.from_user.id!=c.from_user.id):
+            return await c.answer('Лише автор запиту або адміністратор.',show_alert=True)
+        await c.answer()
+        try: await c.message.delete()
+        except (TelegramBadRequest,TelegramForbiddenError): pass
+        return
     if not value.isdigit(): return await c.answer()
-    body,keys=await social_daily_top(int(value))
+    ttl=top_ttl(c.message.chat.id)
+    body,keys=await social_daily_top(int(value),ttl)
     try:
         await c.message.edit_text(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
     except TelegramBadRequest as error:
