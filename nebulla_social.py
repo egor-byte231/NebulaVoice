@@ -1,5 +1,5 @@
 """Owner-only social beta. Uses existing authenticated Mini App events."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import asyncio
 import time
 import random
@@ -110,6 +110,11 @@ async def rank_names(app, ids):
 DAILY_POOL = ['обійняти','цьом','погладити','поцілувати','потиснути руку','подарувати квіти','привіт','дякую','послати','полоскотати','вкусити','дати пять','добраніч','добрий ранок','лайкнути','потанцювати','прогулятися','нагодувати']
 def daily_date():
     return datetime.now(ZoneInfo('Europe/Kyiv')).date().isoformat()
+def weekly_date():
+    today=datetime.now(ZoneInfo('Europe/Kyiv')).date()
+    return 'week:'+(today-timedelta(days=today.weekday())).isoformat()
+def task_target(day):
+    return 5 if day.startswith('week:') else 1
 async def daily_tasks(q,uid,day):
     await q("""CREATE TABLE IF NOT EXISTS social_daily_rp (uid INTEGER, day TEXT, slot INTEGER, action TEXT NOT NULL, swaps INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(uid,day,slot), UNIQUE(uid,day,action))""")
     existing=await q('SELECT * FROM social_daily_rp WHERE uid=? AND day=? ORDER BY slot',(uid,day))
@@ -119,9 +124,9 @@ async def daily_tasks(q,uid,day):
     return await q('SELECT * FROM social_daily_rp WHERE uid=? AND day=? ORDER BY slot',(uid,day))
 async def record_daily_rp(uid,action):
     if _rp_query is None: return
-    day=daily_date()
-    await daily_tasks(_rp_query,uid,day)
-    await _rp_query('UPDATE social_daily_rp SET done=1 WHERE uid=? AND day=? AND action=?',(uid,day,action))
+    for day in (daily_date(),weekly_date()):
+        await daily_tasks(_rp_query,uid,day)
+        await _rp_query('UPDATE social_daily_rp SET done=done+1 WHERE uid=? AND day=? AND action=? AND done<?',(uid,day,action,task_target(day)))
 
 async def social_api(app, uid, payload):
     if not isinstance(payload,dict):
@@ -169,7 +174,8 @@ async def social_api(app, uid, payload):
         for idx,target in enumerate(targets):
             tier,reward=TIERS[idx//2]
             achievements.append(dict(id=f'{category}:{target}',name=f'{name} · {target}',progress=min(value,target),target=target,tier=tier,reward=reward))
-    task_day=daily_date()
+    task_day=weekly_date() if payload.get('period')=='weekly' else daily_date()
+    target=task_target(task_day)
     tasks=await daily_tasks(q,uid,task_day)
     notice=''
     reward=None
@@ -194,12 +200,12 @@ async def social_api(app, uid, payload):
         ref=f'daily-rp:{task_day}:{slot}'
         if op=='daily':
             awarded=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,delta)
-                SELECT uid,?,25 FROM social_daily_rp WHERE uid=? AND day=? AND slot=? AND done=1 RETURNING delta""",(ref,uid,task_day,slot))
-            notice='Отримано 25 N-Coins.' if awarded else 'Завдання не виконано або нагороду вже отримано.'
+                SELECT uid,?,? FROM social_daily_rp WHERE uid=? AND day=? AND slot=? AND done>=? RETURNING delta""",(ref,25*target,uid,task_day,slot,target))
+            notice=f'Отримано {25*target} N-Coins.' if awarded else 'Завдання не виконано або нагороду вже отримано.'
         else:
             pool=[a for a in DAILY_POOL if a not in {t['action'] for t in tasks}]
-            changed=await q("""UPDATE social_daily_rp SET action=?,swaps=swaps+1
-                WHERE uid=? AND day=? AND slot=? AND done=0 AND swaps<3 AND swaps=? RETURNING slot""",(random.choice(pool),uid,task_day,slot,task['swaps']))
+            changed=await q("""UPDATE social_daily_rp SET action=?,swaps=swaps+1,done=0
+                WHERE uid=? AND day=? AND slot=? AND done<? AND swaps<3 AND swaps=? RETURNING slot""",(random.choice(pool),uid,task_day,slot,target,task['swaps']))
             notice='Завдання замінено.' if changed else 'Заміна недоступна.'
         tasks=await daily_tasks(q,uid,task_day)
     elif op=='buy':
@@ -283,4 +289,8 @@ async def social_api(app, uid, payload):
         for i,(k,names) in enumerate(groups.items(),1):
             keys=[('legend:' if legendary else 'rp:')+n for n in names]
             wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=[dict(id=str(t['slot']),action=t['action'],done=bool(t['done']),swaps_left=3-t['swaps'],reward=25,claimed=f"daily-rp:{task_day}:{t['slot']}" in refs) for t in tasks],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    daily_views={}
+    for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
+        goal=task_target(period_day)
+        daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=25*goal,claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
