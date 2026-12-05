@@ -42,27 +42,29 @@ db.commit()
 
 @dp.message(Command('info'))
 async def owner_join_info(m: Message, command):
-    if not m.from_user or m.sender_chat or m.chat.type not in ('group','supergroup'):
-        return
+    if m.chat.type not in ('group','supergroup'):
+        return await m.reply('Використовуй /info у потрібній групі.')
+    if not m.from_user or m.sender_chat:
+        return await m.reply('Команда доступна лише адміністраторам групи з особистого акаунта.')
     try:
         requester = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
         if requester.status not in ('administrator','creator'):
-            return
+            return await m.reply('Команда доступна лише адміністраторам групи.')
     except Exception:
-        return
+        return await m.reply('Не вдалося перевірити права адміністратора.')
     try:
         admin = (await m.bot.get_chat_member(m.chat.id, m.bot.id)).status in ('administrator','creator')
     except Exception:
         admin = False
     if not admin:
-        return await m.answer('⚠️ Надай боту права адміністратора. Інформація буде доступна лише про вступи, які бот зафіксує після отримання адмінки.')
+        return await m.reply('⚠️ Надай боту права адміністратора. Інформація буде доступна лише про вступи, які бот зафіксує після отримання адмінки.')
     arg = (command.args or '').strip()
     uid = None
     if arg.isascii() and arg.isdigit() and 0 < int(arg) < 2**63:
         uid = int(arg)
     elif arg:
         if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}', arg):
-            return await m.answer('Використання: /info @username, /info ID або reply на повідомлення.')
+            return await m.reply('Використання: /info @username, /info ID або reply на повідомлення.')
         group_roster_schema()
         candidates = db.execute('SELECT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1', (m.chat.id,arg[1:].lower())).fetchall()
         for (candidate,) in candidates:
@@ -76,10 +78,10 @@ async def owner_join_info(m: Message, command):
     elif m.reply_to_message and not m.reply_to_message.sender_chat and m.reply_to_message.from_user:
         uid = m.reply_to_message.from_user.id
     if uid is None:
-        return await m.answer('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
+        return await m.reply('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
     row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username FROM member_join_info WHERE chat=? AND user_id=?',(m.chat.id,uid)).fetchone()
     if not row:
-        return await m.answer('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
+        return await m.reply('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
     joined,actor_id,actor_name,actor_username,method,invite,invite_name,creator_id,creator_name,creator_username = row
     stamp = datetime.datetime.fromtimestamp(joined,datetime.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')
     body = f'ℹ️ Інформація про вступ\nГрупа: {m.chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
@@ -96,8 +98,8 @@ async def owner_join_info(m: Message, command):
     try:
         await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True)
     except Exception:
-        return await m.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
-    await m.answer('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
+        return await m.reply('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
+    await m.reply('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
 
 from advertising import register as register_advertising
 advertising_monitor = register_advertising(dp, db, bot, OWNER)
