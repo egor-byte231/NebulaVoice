@@ -5698,6 +5698,49 @@ bind_rp_query(miniapp.query)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
 
+async def social_daily_top(page=0):
+    from zoneinfo import ZoneInfo
+    from nebulla_social import message_schema
+    await message_schema(miniapp.query)
+    now=datetime.datetime.now(ZoneInfo('Europe/Kyiv'))
+    midnight=now.replace(hour=0,minute=0,second=0,microsecond=0)
+    start=int(midnight.timestamp())
+    end=int((midnight+datetime.timedelta(days=1)).timestamp())
+    count=db.execute('SELECT COUNT(DISTINCT author) FROM social_messages WHERE author>0 AND at>=? AND at<?',(start,end)).fetchone()[0]
+    pages=max(1,(count+19)//20)
+    page=max(0,min(page,pages-1))
+    rows=db.execute("""SELECT m.author,COUNT(*) AS n,COALESCE(s.name,'Невідомий учасник')
+        FROM social_messages m LEFT JOIN social_message_names s ON s.id=m.author
+        WHERE m.author>0 AND m.at>=? AND m.at<? GROUP BY m.author
+        ORDER BY n DESC,m.author ASC LIMIT 20 OFFSET ?""",(start,end,page*20)).fetchall()
+    lines=[]
+    for pos,(uid,n,name) in enumerate(rows,page*20+1):
+        medal={1:'🥇 ',2:'🥈 ',3:'🥉 '}.get(pos,'')
+        lines.append(f'{medal}{pos}. <a href="tg://user?id={uid}">{html.escape(name[:80])}</a> — {n}')
+    body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у всіх групах.'
+    buttons=[]
+    if page>0: buttons.append(InlineKeyboardButton(text='◀️',callback_data=f'socialtop:{page-1}'))
+    buttons.append(InlineKeyboardButton(text=f'{page+1} / {pages}',callback_data='socialtop:noop'))
+    if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
+    return body,InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t:t.strip().lower()=='топ'))
+async def social_top_command(m:Message):
+    body,keys=await social_daily_top()
+    await m.reply(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
+
+@dp.callback_query(F.data.startswith('socialtop:'))
+async def social_top_page(c:CallbackQuery):
+    if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer()
+    value=c.data.split(':',1)[1]
+    if not value.isdigit(): return await c.answer()
+    body,keys=await social_daily_top(int(value))
+    try:
+        await c.message.edit_text(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
+    except TelegramBadRequest as error:
+        if 'message is not modified' not in str(error).lower(): raise
+    await c.answer()
+
 def social_group_keyboard():
     username=(miniapp.username or 'Nebulavcbot').lstrip('@')
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Nebulla Social',url='https://t.me/'+username+'?start=social')]])
