@@ -404,6 +404,11 @@ def install(dp):
             msg=await bot.send_photo(chat_id,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
         else:
             msg=await bot.send_message(chat_id,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+        try:
+            from nebulla_social import record_daily_rp
+            await record_daily_rp(actor[0],row[0])
+        except Exception:
+            __import__('logging').exception('Daily RP progress failed')
         now=time.time()
         with db() as conn:
             conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
