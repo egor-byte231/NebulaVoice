@@ -23,6 +23,7 @@ def rp_shop_fields(key):
     name=key[3:]
     return dict(subcategory='Звичайні',description='Фото для RP-команди «'+name+'». Назавжди.',image='/social/rp-photo/'+RP_PHOTOS[name])
 
+RP_ROULETTES = {f'rp-wheel:{i+1}': list(RP_PHOTOS)[i*16:(i+1)*16] for i in range(4)}
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
 SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 SHOP.update({"blackhole":("🕳️ Чорна діра",500),"mirror":("🪞 Дзеркало",600),"ghost":("👻 Привид",350),"cupid":("💘 Стріла Купідона",500),"freeze":("🧊 Заморозка",400),"crown":("👑 Корона",800),"antidote":("🧪 Антидот",450),"ufo":("🛸 НЛО",200),"mask":("🎭 Маска",300),"boost":("🚀 Прискорювач",750),"battery":("🔋 Батарея ШІ",500),"mic":("🎙️ Золотий мікрофон",1500),"musicpass":("🎵 Музичний пропуск",600),"planet":("🪐 Власна планета",3000),"aura":("🌈 Аура",2000),"title":("📜 Власний титул",2500),"rose":("🌹 Троянда",100),"bear":("🧸 Ведмедик",350),"ring":("💍 Обручка",2000),"star":("⭐ Іменна зірка",5000),"galaxy":("🌌 Галактика",10000),"trophy":("🏆 Золотий кубок",15000)})
@@ -125,6 +126,7 @@ async def social_api(app, uid, payload):
             tier,reward=TIERS[idx//2]
             achievements.append(dict(id=f'{category}:{target}',name=f'{name} · {target}',progress=min(value,target),target=target,tier=tier,reward=reward))
     notice=''
+    reward=None
     if op=='claim':
         a=next((a for a in achievements if a['id']==key),None)
         if not a or a['progress']<a['target']:
@@ -145,13 +147,23 @@ async def social_api(app, uid, payload):
         else:
             await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'daily:'+str(day),25))
     elif op=='buy':
-        if key not in SHOP:
+        if key in RP_ROULETTES:
+            pool=RP_ROULETTES[key]
+            if not all(rp_photo_path(n).is_file() for n in pool):
+                raise web.HTTPBadRequest(text='Фото ще не завантажені')
+            # Single atomic statement: select an unowned reward and debit its price.
+            rows=await q(f"""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                SELECT ?, 'purchase:'||item,item,-100 FROM (
+                    SELECT 'rp:'||value AS item FROM json_each(?)
+                ) AS pool WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=pool.item AND l.delta<0)
+                AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100
+                ORDER BY random() LIMIT 1 RETURNING item""",(uid,__import__('json').dumps(pool,ensure_ascii=False),uid,uid))
+            notice='Випало: '+rows[0]['item'][3:] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
+            reward=rows[0]['item'] if rows else None
+        elif key not in SHOP or key.startswith('rp:'):
             raise web.HTTPBadRequest()
-        price=SHOP[key][1]
-        if key.startswith('rp:'):
-            rows=await q('INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=? RETURNING id',(uid,'purchase:'+key,key,-price,uid,price))
-            notice='Фото придбано назавжди.' if rows else 'Фото вже придбано або недостатньо N-Coins.'
         else:
+            price=SHOP[key][1]
             rows=await q("""INSERT INTO social_ledger(uid,item,delta)
             SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
             RETURNING id""",(uid,key,-price,uid,price))
@@ -197,4 +209,4 @@ async def social_api(app, uid, payload):
                 i=int(r['id'])
                 r['name']=names.get(i) or ('Ти' if i==uid else 'Невідома група' if kind=='groups' else 'Невідомий учасник')
                 r['isMe']=i==uid
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=[dict(id=k,name='Рулетка №'+str(i+1),price=100,subcategory='Звичайні',ready=all(rp_photo_path(n).is_file() for n in names),items=[dict(id='rp:'+n,name=n.capitalize(),**rp_shop_fields('rp:'+n),owned=any(r['item']=='rp:'+n and r['delta']<0 for r in ledger)) for n in names]) for i,(k,names) in enumerate(RP_ROULETTES.items())]+[dict(id='legend-wheel:'+str(i),name='Легендарна рулетка №'+str(i),price=500,subcategory='Легендарні',ready=False,items=[],total=12) for i in (1,2)],shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items() if not k.startswith('rp:')],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
