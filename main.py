@@ -115,7 +115,7 @@ def invite_rows(chat_id, uid):
     group_roster_schema()
     return db.execute(f"""SELECT j.user_id,r.name,r.present FROM member_join_info j
         LEFT JOIN group_roster r ON r.chat=j.chat AND r.user_id=j.user_id
-        WHERE j.chat=? AND ({INVITE_SOURCE_SQL})=? ORDER BY j.joined DESC""",(chat_id,uid)).fetchall()
+        WHERE j.chat=? AND ({INVITE_SOURCE_SQL.replace('user_id', 'j.user_id')})=? ORDER BY j.joined DESC""",(chat_id,uid)).fetchall()
 
 def invite_stats(chat_id,uid):
     rows = invite_rows(chat_id,uid)
