@@ -195,12 +195,16 @@ async def join_info_button(q: CallbackQuery):
         uid = int(q.data.split(':',1)[1])
     except Exception:
         return await q.answer('Не вдалося перевірити права або користувача.', show_alert=True)
-    body = join_info_body(chat, uid)
-    if body is None:
-        return await q.answer('Інформації про вступ немає.', show_alert=True)
     try:
-        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True,reply_markup=join_info_keyboard(chat.id,uid))
+        body = join_info_body(chat, uid)
+        keyboard = join_info_keyboard(chat.id,uid)
     except Exception:
+        logging.exception('Failed to build join information')
+        return await q.answer('Не вдалося отримати інформацію про вступ.', show_alert=True)
+    try:
+        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True,reply_markup=keyboard)
+    except Exception:
+        logging.exception('Failed to deliver join information')
         return await q.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.', show_alert=True)
     await q.answer('Інформацію надіслано в особисті повідомлення.', show_alert=True)
 
@@ -3696,6 +3700,11 @@ def testing_enabled():
     return bool(db.execute('SELECT enabled FROM testing_mode WHERE id=1').fetchone()[0])
 
 async def testing_gate(handler,event,data):
+    # Join information is released publicly; handlers enforce group admin rights.
+    if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:')):
+        return await handler(event,data)
+    if isinstance(event,Message) and event.text and re.match(r'^/info(?:@[A-Za-z0-9_]+)?(?:\s|$)',event.text):
+        return await handler(event,data)
     if testing_enabled():
         user=data.get('event_from_user')
         if user is None or user.id!=OWNER:
