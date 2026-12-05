@@ -187,7 +187,7 @@ async def social_api(app, uid, payload):
                 ORDER BY random() LIMIT 1 RETURNING item""",(uid,-price,__import__('json').dumps(pool,ensure_ascii=False),uid,uid,price))
             notice='Випало: '+rows[0]['item'].split(':',1)[1] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
             reward=rows[0]['item'] if rows else None
-        elif key not in SHOP or key.startswith(('rp:','legend:')):
+        elif key not in RP_ROULETTES and key not in LEGEND_ROULETTES:
             raise web.HTTPBadRequest()
         else:
             price=SHOP[key][1]
@@ -248,4 +248,4 @@ async def social_api(app, uid, payload):
         for i,(k,names) in enumerate(groups.items(),1):
             keys=[('legend:' if legendary else 'rp:')+n for n in names]
             wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items() if not k.startswith(('rp:','legend:'))],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
