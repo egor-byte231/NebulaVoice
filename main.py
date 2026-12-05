@@ -352,8 +352,6 @@ HELP_PAGES={
 'commands':('📋 Основні команди','/start — початок роботи.\n/help — це меню.\n/detect — перевірка контенту на ШІ через SynthID.\nнайти назва пісні — пошук аудіофайлу.\n/limit — ліміти.\n/ai_stats — особиста статистика у ЛС.\n/premium — особистий Premium.\n/paysupport — підтримка платежів у ЛС.'),
 'mafia':('🎭 Nebulla Mafia',"Місто засинає. Мафія виходить на полювання. Знайди ворогів або перехитри місто!\n\n🎮 ЯК ПОЧАТИ ГРУ\n/mafiagame або /game — відкрити реєстрацію в групі.\nНатисни кнопку вступу та відкрий бота в ЛС, щоб отримати роль і робити нічні ходи.\n/extend — додати 30 секунд до реєстрації. Доступно всім.\n\n🌙 ЯК ПРОХОДИТЬ ПАРТІЯ\nНіч — таємні дії персонажів.\nДень — обговорення підозрюваних.\nГолосування — вибір кандидата на суд.\nСуд Лінча — рішення міста щодо кандидата.\n\n👤 ПРОФІЛЬ ГРАВЦЯ\n/mafiaprofile — статистика та досягнення.\n/lastword текст — останнє слово в ЛС після вибуття, якщо функцію увімкнено.\n\n🛡 КЕРУВАННЯ ГРОЮ\n/mafiasettings — налаштування таймерів, AFK, рейтингу та інших параметрів (адміністратори).\n/stop — зупинити гру (адміністратор); організатор може скасувати реєстрацію.\n\n🐛 ЗНАЙШОВ ПОМИЛКУ?\n/mafiabug текст помилки — надіслати звіт власнику. Гра перебуває на стадії розробки."),
 'admin':('🛡 Адміністрація групи','Команди діють у поточній групі. Обери підрозділ.'),
-'personal_display':('⚙️ Особисте оформлення','Налаштування транскрипцій і відповідей ШІ в особистому чаті.'),
-'admin_display':('⚙️ Налаштування оформлення','Окремі перемикачі попередження та кнопки Mini App для транскрипцій і відповідей ШІ.'),
 'admin_ai':('🤖 Керування ШІ','/ai_on — увімкнути текстовий ШІ.\n/ai_off — вимкнути ШІ та очистити історію.\n/ai_stats — статистика ШІ групи.'),
 'admin_activity':('🎲 Активність групи','/questions_on — увімкнути автоматичні запитання.\n/questions_off — вимкнути їх. Глобальний графік задає власник бота.'),
 'admin_pay':('⭐ Груповий Premium','/premium — оформити Premium групи за 200 ⭐ на 30 днів. /limit — перевірити ліміт.'),
@@ -366,7 +364,7 @@ HELP_PAGES={
 'quiet':('🤫 Тихе додавання','Для дозволених акаунтів: перемикач привітання бота при додаванні до групи.')
 }
 HELP_CHILDREN={'root':[('🎙 Транскрипція','audio'),('💬 Текстовий ШІ','text'),('🎵 Пошук музики','music'),('🎲 Активність груп','activity'),('📊 Ліміти та статистика','limits'),('⭐ Premium','premium'),('📱 Mini App','mini'),('📋 Команди','commands'),('🎭 Мафія','mafia')],
-'admin':[('⚙️ Оформлення','admin_display'),('🤖 Керування ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('⭐ Premium групи','admin_pay')],
+'admin':[('🤖 Керування ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('⭐ Premium групи','admin_pay')],
 'owner':[('🖥 Сервери та моделі','owner_servers'),('⚙️ Керування','owner_control'),('🧪 Тестування','owner_tests'),('🌙 Графік запитань','owner_questions'),('📈 Звіти','owner_reports')]}
 
 async def help_access(chat,user,admin_chat=None):
@@ -391,7 +389,6 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     children=list(HELP_CHILDREN.get(page,[]))
     owner,admin,quiet=access
     if page=='root':
-        if admin_chat is None and chat_id==user_id: children.append(('⚙️ Оформлення','personal_display'))
         if admin: children.append(('🛡 Адміністрація групи','admin'))
         if owner: children.append(('🔐 Власник бота','owner'))
         if quiet: children.append(('🤫 Тихе додавання','quiet'))
@@ -414,10 +411,6 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
-    if page=='personal_display' and chat_id==user_id:
-        rows.extend(display_keyboard(user_id).inline_keyboard)
-    if page=='admin_display' and admin_chat is not None:
-        rows.extend(display_keyboard(admin_chat).inline_keyboard)
     if page in ('activity','admin_activity') and admin:
         target=admin_chat if admin_chat is not None else chat_id
         if target is not None and target<0:
@@ -3322,13 +3315,12 @@ async def deliver_transcript(m,status,result,voice_question=None):
         if d: d['number']=number; diag_save(d)
         await local_query(history_session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         if d: await local_query(history_session,'INSERT OR REPLACE INTO transcript_diagnostics VALUES (?,?)',(number,json.dumps(d,ensure_ascii=False)))
-    keyboard=miniapp.keyboard(m) if display_enabled(m.chat.id,'audio_app') else None
+    keyboard=miniapp.keyboard(m)
     for i,chunk in enumerate(chunks):
         body='<blockquote expandable>'+html.escape(chunk)+'</blockquote>'
-        if i==len(chunks)-1 and display_enabled(m.chat.id,'audio_notice'):
+        if i==len(chunks)-1:
             suffix=f' #{number}.'
-            if development_enabled(): body+='\n\n<blockquote>'+html.escape(DISCLAIMER+suffix)+'</blockquote>'
-            elif suffix: body+='\n\n'+suffix.strip()
+            if suffix: body+='\n\n'+suffix.strip()
         from aiogram.types import ReplyParameters
         target={'chat_id':m.chat.id,'reply_parameters':ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)}
         if m.is_topic_message and m.message_thread_id is not None: target['message_thread_id']=m.message_thread_id
@@ -5649,43 +5641,6 @@ async def read_history(chat,before=None,diagnostic=None):
             diagnostic['history_oldest_id']=rows[-1]['message_id']
     return [f"[Повідомлення #{r['message_id']}] {r['line']}" for r in reversed(rows)]
 
-db.execute('CREATE TABLE IF NOT EXISTS group_display (chat INTEGER NOT NULL, setting TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY(chat,setting))')
-db.commit()
-DISPLAY_SETTINGS={'audio_notice':'🎙 Попередження транскрипцій','audio_app':'🎙 Mini App транскрипцій','text_notice':'🤖 Попередження ШІ','text_app':'🤖 Mini App ШІ'}
-
-def display_enabled(chat,setting):
-    row=db.execute('SELECT enabled FROM group_display WHERE chat=? AND setting=?',(chat,setting)).fetchone()
-    return bool(row[0]) if row else True
-
-def display_keyboard(chat):
-    rows=[]
-    for key,label in DISPLAY_SETTINGS.items():
-        active=display_enabled(chat,key)
-        rows.append([InlineKeyboardButton(text=('🟢 ' if active else '🔴 ')+label+(' · ВКЛ' if active else ' · ВИКЛ'),callback_data=f'display:{chat}:{key}')])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-DISPLAY_BODY='⚙️ Налаштування оформлення\n\nНатисни кнопку, щоб увімкнути або вимкнути відповідний елемент у цьому чаті.'
-
-@dp.message(Command('display_settings'),F.chat.type.in_({'private','group','supergroup'}))
-async def display_settings_command(m:Message):
-    if m.chat.type!='private' and not await group_admin(m): return
-    await m.reply(DISPLAY_BODY,parse_mode=None,reply_markup=display_keyboard(m.chat.id))
-
-@dp.callback_query(F.data.startswith('display:'))
-async def display_toggle(c:CallbackQuery):
-    if not c.message: return await c.answer()
-    parts=c.data.split(':')
-    if len(parts)!=3 or parts[2] not in DISPLAY_SETTINGS or not re.fullmatch(r'-?[0-9]+',parts[1]): return await c.answer()
-    chat,key=int(parts[1]),parts[2]
-    if c.message.chat.id!=chat and not (c.message.chat.type=='private' and c.message.chat.id==c.from_user.id): return await c.answer('Недоступно',show_alert=True)
-    if chat>0:
-        if c.message.chat.type!='private' or chat!=c.from_user.id or c.message.chat.id!=chat: return await c.answer('Недостатньо прав.',show_alert=True)
-    elif not (await help_access(c.message.chat,c.from_user,chat))[1]: return await c.answer('Недостатньо прав.',show_alert=True)
-    with db:
-        db.execute('INSERT INTO group_display VALUES (?,?,?) ON CONFLICT(chat,setting) DO UPDATE SET enabled=excluded.enabled',(chat,key,int(not display_enabled(chat,key))))
-    await c.answer('Налаштування збережено')
-    await c.message.edit_reply_markup(reply_markup=display_keyboard(chat))
-
 async def group_admin(m):
     if not m.from_user or m.sender_chat: return False
     try:
@@ -6573,9 +6528,9 @@ def icebreaker_quick_answer(question, original_question):
 async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input=None,day=None):
     chat=m.chat.id
     inline=bool(getattr(m,'inline_message_id',None))
-    keyboard=None if inline or not display_enabled(chat,'text_app') else miniapp.keyboard(m)
+    keyboard=None if inline else miniapp.keyboard(m)
     body=('Запит: '+html.escape(question)+'\n\nРезультат:\n' if inline else '')+html.escape(answer[:(3300 if inline else 3700)])
-    sent=await m.reply(body+('\n\n<blockquote>'+html.escape(DISCLAIMER+(' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''))+'</blockquote>' if development_enabled() and (inline or display_enabled(chat,'text_notice')) else ''),parse_mode='HTML',reply_markup=keyboard)
+    sent=await m.reply(body,parse_mode='HTML',reply_markup=keyboard)
     visible_tokens=0
     notify_limit=False
     if transmitted_input is not None:
@@ -6945,8 +6900,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         except Exception:
             logging.exception('Text diagnostic allocation failed')
     suffix=' #'+str(diagnostic['number'])+'.' if diagnostic.get('number') is not None else ''
-    body=html.escape(error_message)+'\n\n<blockquote>'+html.escape(DISCLAIMER+suffix)+'</blockquote>'
-    keyboard=None if inline or not display_enabled(chat,'text_app') else miniapp.keyboard(m)
+    body=html.escape(error_message)+(('\n\n'+html.escape(suffix.strip())) if suffix else '')
+    keyboard=None if inline else miniapp.keyboard(m)
     await m.reply(body,parse_mode='HTML',reply_markup=keyboard)
 def premium_price(chat):
     return 150 if chat>0 else 200
