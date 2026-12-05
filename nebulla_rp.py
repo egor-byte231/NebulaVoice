@@ -1,5 +1,6 @@
 import asyncio
 import html
+import json
 import random
 import re
 import sqlite3
@@ -7,6 +8,7 @@ import time
 from aiogram import F
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
+RP_TTL = 24 * 60 * 60
 CHAT = -1003926014033
 ACTIONS = [["обійняти","обнять","🤗","ніжно обіймає","цьом"],["цьом","чмок","😘","дарує цьом","обійняти"],["погладити","погладить","🥰","ніжно гладить по голові","обійняти"],["поцілувати","поцеловать","💋","дарує поцілунок","цьом"],["потиснути руку","пожать руку","🤝","тисне руку","потиснути руку"],["полоскотати","пощекотать","😂","лоскоче","вкусити"],["нагодувати","накормить","🍕","пригощає піцою","потиснути руку"],["подарувати квіти","подарить цветы","💐","дарує квіти","обійняти"],["фліртувати","флиртовать","😏","загадково підморгує","цьом"],["вкусити","укусить","🦷","кусає","полоскотати"],["дати ляпаса","дать пощёчину","👋","дає ляпаса","копнути"],["копнути","пнуть","🦵","дає копняка","дати ляпаса"],["вбити","убить","☠️","відправляє на той світ","воскресити"],["отруїти","отравить","🧪","отруює","воскресити"],["воскресити","воскресить","✨","повертає до життя","обійняти"],["викрасти","похитить","🚐","викрадає","воскресити"],["здати в дурдом","сдать в дурдом","🏥","відправляє до психлікарні","копнути"],["потанцювати","потанцевать","💃","запрошує на танець","обійняти"],["випити","выпить","🍻","піднімає келих за дружбу","потиснути руку"],["добраніч","спокойной ночи","🌙","бажає солодких снів","обійняти"]]
 ACTIONS += [["притиснути","прижать","🤗","притискає до себе","обійняти"],["взяти","взять","🤝","бере за руку","обійняти"],["зігріти","согреть","🧣","зігріває","обійняти"],["лайкнути","лайкнуть","👍","ставить лайк","обійняти"],["дати пять","дать пять","✋","дає п’ять","обійняти"],["вибач","прости","🙏","просить вибачення","обійняти"],["привітати","поздравить","🎉","вітає","обійняти"],["дякую","спасибо","💛","дякує","обійняти"],["пригорнутися","прижаться","🤗","пригортається","обійняти"],["поніжитись","понежиться","🥰","ніжиться поруч","обійняти"],["масаж","массаж","💆","робить масаж","обійняти"],["добрий ранок","доброе утро","☀️","бажає доброго ранку","обійняти"],["кусь","кусь","🦷","кусає","обійняти"],["ударити","ударить","👊","ударяє","обійняти"],["шльопнути","шлёпнуть","👋","шльопає","обійняти"],["заткнути","заткнуть","🤫","просить замовкнути","обійняти"],["посваритись","поссориться","😤","свариться","обійняти"],["плюнути","плюнуть","💦","плює","обійняти"],["послати","послать","🙄","посилає","обійняти"],["налякати","напугать","😱","лякає","обійняти"],["відпиздити","отпиздить","👊","відпизджує","обійняти"],["покарати","наказать","⚡","карає","обійняти"],["зморозити","заморозить","❄️","заморожує","обійняти"],["заплакати","заплакать","😢","плаче поруч","обійняти"],["проклясти","проклясть","🔮","проклинає","обійняти"],["спокусити","соблазнить","🌹","зачаровує","обійняти"],["задушити","задушить","☠️","душить","обійняти"],["втопити","утопить","🌊","топить","обійняти"],["спалити","сжечь","🔥","спалює","обійняти"],["закопати","закопать","🪦","закопує","обійняти"],["повісити","повесить","☠️","вішає","обійняти"],["застрелити","застрелить","💥","стріляє","обійняти"],["покурити","покурить","🚬","запрошує покурити","обійняти"],["поспати","поспать","💤","засинає поруч","обійняти"],["прийняти ванну","принять ванну","🛁","готує ванну","обійняти"],["мур","мур","🐈","муркоче","обійняти"],["посидіти під пледом","посидеть под пледом","🧣","ділить плед","обійняти"],["прогулятися","прогуляться","🚶","запрошує на прогулянку","обійняти"],["пук","пук","💨","пукає поруч","обійняти"],["засосати","засосать","💋","цілує","обійняти"],["зв'язати","связать","🪢","зв’язує","обійняти"],["каструвати","кастрировать","✂️","каструє","обійняти"],["взяти в рабство","взять в рабство","⛓️","бере в полон","обійняти"],["здати на органи","сдать на органы","🏥","здає на органи","обійняти"]]
@@ -22,6 +24,7 @@ def db():
     c=sqlite3.connect('nebulla_rp.sqlite3')
     c.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER)')
     c.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS pending_actions (message_id INTEGER PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL)')
     return c
 def setting(key, default=0):
     with db() as c:
@@ -38,7 +41,6 @@ def link(uid,name):
     return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
 def install(dp):
     cooldown={}
-    pending={}
     lock=asyncio.Lock()
     @dp.message.outer_middleware()
     async def rp_observe(handler,event,data):
@@ -64,10 +66,10 @@ def install(dp):
         choices=tuple(random.sample(fresh,2))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ACTIONS[j][2]+' '+ACTIONS[j][0],callback_data=f'rp:{j}') for j in choices]])
         msg=await bot.send_message(CHAT,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
-        now=time.monotonic()
-        for k,v in list(pending.items()):
-            if now-v[3]>3600: pending.pop(k,None)
-        pending[msg.message_id]=(actor,target,choices,now,(*history[-9:],choices))
+        now=time.time()
+        with db() as conn:
+            conn.execute('DELETE FROM pending_actions WHERE created<=?',(now-RP_TTL,))
+            conn.execute('INSERT OR REPLACE INTO pending_actions VALUES (?,?,?)',(msg.message_id,now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
     @dp.message(F.chat.id==CHAT,F.text,matches)
     async def rp_message(m):
         u=m.from_user
@@ -111,8 +113,14 @@ def install(dp):
     async def rp_callback(c):
         if not c.message or c.message.chat.id!=CHAT: return await c.answer('Недоступно.',show_alert=True)
         async with lock:
-            item=pending.get(c.message.message_id)
-            if not item or time.monotonic()-item[3]>3600: return await c.answer('Дія застаріла.',show_alert=True)
+            with db() as conn:
+                stored=conn.execute('SELECT payload FROM pending_actions WHERE message_id=?',(c.message.message_id,)).fetchone()
+            item=json.loads(stored[0]) if stored else None
+            if not item:
+                if time.time()-c.message.date.timestamp()>=RP_TTL:
+                    return await c.answer('Дія застаріла.',show_alert=True)
+                return await c.answer('Дія вже використана або створена до оновлення.',show_alert=True)
+            if time.time()-item[3]>=RP_TTL: return await c.answer('Дія застаріла.',show_alert=True)
             actor,target,choices,_,history=item
             if c.from_user.id!=target[0]: return await c.answer('Ця кнопка для іншого учасника.',show_alert=True)
             if setting('disabled') or setting('ignore:'+str(actor[0])): return await c.answer('Дія недоступна.',show_alert=True)
@@ -121,7 +129,8 @@ def install(dp):
             now=time.monotonic()
             if now-cooldown.get(target[0],-100)<3: return await c.answer('Зачекай 3 секунди.')
             cooldown[target[0]]=now
-            pending.pop(c.message.message_id,None)
+            with db() as conn:
+                conn.execute('DELETE FROM pending_actions WHERE message_id=?',(c.message.message_id,))
         await c.answer()
         await c.message.edit_reply_markup(reply_markup=None)
         await send(c.bot,target,actor,j,history)
