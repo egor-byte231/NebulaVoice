@@ -7888,6 +7888,7 @@ async def handle_ai_text(m,raw):
             await m.reply('🤖 ШІ увімкнено автоматично. Після цього повідомлення бот зберігатиме до 50 повідомлень (текст, підписи та транскрипції) у Cloudflare D1 для контексту та може передавати їх зовнішнім AI API. /ai_off — вимкнути (адмін). /premium — тариф.')
             db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
             db.commit()
+    if group and reply and reply.from_user and reply.from_user.id==bot.id and (reply.text or '').startswith('🏆 Топ активних користувачів за сьогодні'): return
     if not (mentioned or replied): return
     question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
     if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
