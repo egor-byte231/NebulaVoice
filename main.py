@@ -31,6 +31,61 @@ from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
 ORDER=['groq1','assemblyai','groq2','groq1t','groq2t','cf1','cf2','ovh']
 db=sqlite3.connect('state.db')
+db.execute("""CREATE TABLE IF NOT EXISTS member_join_info (
+    chat INTEGER NOT NULL, user_id INTEGER NOT NULL, joined REAL NOT NULL,
+    actor_id INTEGER, actor_name TEXT, actor_username TEXT, method TEXT NOT NULL,
+    invite TEXT, invite_name TEXT, PRIMARY KEY(chat,user_id))""")
+db.commit()
+
+@dp.message(Command('info'))
+async def owner_join_info(m: Message, command):
+    if not m.from_user or m.from_user.id != OWNER or m.sender_chat:
+        return
+    if m.chat.type not in ('group','supergroup'):
+        return await m.answer('Використовуй /info у потрібній групі.')
+    try:
+        admin = (await m.bot.get_chat_member(m.chat.id, m.bot.id)).status in ('administrator','creator')
+    except Exception:
+        admin = False
+    if not admin:
+        return await m.answer('⚠️ Надай боту права адміністратора. Інформація буде доступна лише про вступи, які бот зафіксує після отримання адмінки.')
+    arg = (command.args or '').strip()
+    uid = None
+    if arg:
+        if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}', arg):
+            return await m.answer('Використання: /info @username або reply на повідомлення.')
+        group_roster_schema()
+        candidates = db.execute('SELECT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1', (m.chat.id,arg[1:].lower())).fetchall()
+        for (candidate,) in candidates:
+            try:
+                member = await m.bot.get_chat_member(m.chat.id,candidate)
+                if member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member) and (member.user.username or '').lower()==arg[1:].lower():
+                    uid = candidate
+                    break
+            except Exception:
+                continue
+    elif m.reply_to_message and not m.reply_to_message.sender_chat and m.reply_to_message.from_user:
+        uid = m.reply_to_message.from_user.id
+    if uid is None:
+        return await m.answer('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
+    row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name FROM member_join_info WHERE chat=? AND user_id=?',(m.chat.id,uid)).fetchone()
+    if not row:
+        return await m.answer('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
+    joined,actor_id,actor_name,actor_username,method,invite,invite_name = row
+    stamp = datetime.datetime.fromtimestamp(joined,datetime.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')
+    body = f'ℹ️ Інформація про вступ\nГрупа: {m.chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
+    if actor_id and actor_id != uid:
+        body += f'\nІніціатор події: {actor_name}' + (f' (@{actor_username})' if actor_username else '') + f' [ID: {actor_id}]'
+    if invite:
+        body += '\nПосилання: ' + invite
+    if invite_name:
+        body += '\nНазва посилання: ' + invite_name
+    try:
+        await m.bot.send_message(OWNER,body,parse_mode=None,disable_web_page_preview=True)
+    except Exception:
+        return await m.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
+    await m.answer('ℹ️ Інформацію надіслано власнику в особисті повідомлення.')
+
 from advertising import register as register_advertising
 advertising_monitor = register_advertising(dp, db, bot, OWNER)
 from azure_runtime import RuntimeSettings, SlotGate
@@ -5889,6 +5944,29 @@ async def roster_membership(event):
     old,new=event.old_chat_member,event.new_chat_member
     if present(old)!=present(new):
         roster_update(event.chat.id,new.user,event.date.timestamp(),'join' if present(new) else 'leave')
+        if present(new) and not new.user.is_bot:
+            actor = event.from_user
+            invite = event.invite_link
+            if invite:
+                method = 'За запрошувальним посиланням'
+            elif getattr(event,'via_join_request',False):
+                method = 'За заявкою на вступ'
+            elif getattr(event,'via_chat_folder_invite_link',False):
+                method = 'Через посилання на папку чатів'
+            elif actor.id != new.user.id:
+                method = 'Додано іншим користувачем'
+            else:
+                method = 'Самостійний вступ; точне джерело невідоме'
+            db.execute("""INSERT INTO member_join_info VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
+                actor_id=excluded.actor_id,actor_name=excluded.actor_name,
+                actor_username=excluded.actor_username,method=excluded.method,
+                invite=excluded.invite,invite_name=excluded.invite_name
+                WHERE excluded.joined>=member_join_info.joined""",
+                (event.chat.id,new.user.id,event.date.timestamp(),actor.id,actor.full_name,
+                 actor.username,method,invite.invite_link if invite else None,invite.name if invite else None))
+            db.commit()
+
 
 def icebreaker_schema():
     db.execute('CREATE TABLE IF NOT EXISTS icebreaker_settings (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL, next_at REAL NOT NULL, last_question TEXT)')
