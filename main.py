@@ -6021,6 +6021,9 @@ async def roster_membership(event):
                  creator.id if creator else None,creator.full_name if creator else None,creator.username if creator else None))
             db.commit()
             try:
+                bot_member = await event.bot.get_chat_member(event.chat.id, event.bot.id)
+                if bot_member.status not in ('administrator','creator'):
+                    return
                 name = html.escape(new.user.full_name)
                 await event.bot.send_message(
                     event.chat.id,
