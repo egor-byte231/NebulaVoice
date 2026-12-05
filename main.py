@@ -35,14 +35,21 @@ db.execute("""CREATE TABLE IF NOT EXISTS member_join_info (
     chat INTEGER NOT NULL, user_id INTEGER NOT NULL, joined REAL NOT NULL,
     actor_id INTEGER, actor_name TEXT, actor_username TEXT, method TEXT NOT NULL,
     invite TEXT, invite_name TEXT, PRIMARY KEY(chat,user_id))""")
+for column, kind in (('invite_creator_id','INTEGER'),('invite_creator_name','TEXT'),('invite_creator_username','TEXT')):
+    if column not in {row[1] for row in db.execute('PRAGMA table_info(member_join_info)')}:
+        db.execute(f'ALTER TABLE member_join_info ADD COLUMN {column} {kind}')
 db.commit()
 
 @dp.message(Command('info'))
 async def owner_join_info(m: Message, command):
-    if not m.from_user or m.from_user.id != OWNER or m.sender_chat:
+    if not m.from_user or m.sender_chat or m.chat.type not in ('group','supergroup'):
         return
-    if m.chat.type not in ('group','supergroup'):
-        return await m.answer('Використовуй /info у потрібній групі.')
+    try:
+        requester = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
+        if requester.status not in ('administrator','creator'):
+            return
+    except Exception:
+        return
     try:
         admin = (await m.bot.get_chat_member(m.chat.id, m.bot.id)).status in ('administrator','creator')
     except Exception:
@@ -51,9 +58,11 @@ async def owner_join_info(m: Message, command):
         return await m.answer('⚠️ Надай боту права адміністратора. Інформація буде доступна лише про вступи, які бот зафіксує після отримання адмінки.')
     arg = (command.args or '').strip()
     uid = None
-    if arg:
+    if arg.isascii() and arg.isdigit() and 0 < int(arg) < 2**63:
+        uid = int(arg)
+    elif arg:
         if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}', arg):
-            return await m.answer('Використання: /info @username або reply на повідомлення.')
+            return await m.answer('Використання: /info @username, /info ID або reply на повідомлення.')
         group_roster_schema()
         candidates = db.execute('SELECT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1', (m.chat.id,arg[1:].lower())).fetchall()
         for (candidate,) in candidates:
@@ -68,23 +77,27 @@ async def owner_join_info(m: Message, command):
         uid = m.reply_to_message.from_user.id
     if uid is None:
         return await m.answer('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
-    row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name FROM member_join_info WHERE chat=? AND user_id=?',(m.chat.id,uid)).fetchone()
+    row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username FROM member_join_info WHERE chat=? AND user_id=?',(m.chat.id,uid)).fetchone()
     if not row:
         return await m.answer('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
-    joined,actor_id,actor_name,actor_username,method,invite,invite_name = row
+    joined,actor_id,actor_name,actor_username,method,invite,invite_name,creator_id,creator_name,creator_username = row
     stamp = datetime.datetime.fromtimestamp(joined,datetime.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')
     body = f'ℹ️ Інформація про вступ\nГрупа: {m.chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
     if actor_id and actor_id != uid:
         body += f'\nІніціатор події: {actor_name}' + (f' (@{actor_username})' if actor_username else '') + f' [ID: {actor_id}]'
     if invite:
         body += '\nПосилання: ' + invite
+        if invite.endswith(('...', '…')):
+            body += '\nTelegram приховав частину посилання.'
+    if creator_id:
+        body += f'\nАвтор посилання: {creator_name or creator_id}' + (f' (@{creator_username})' if creator_username else '') + f' [ID: {creator_id}]'
     if invite_name:
         body += '\nНазва посилання: ' + invite_name
     try:
-        await m.bot.send_message(OWNER,body,parse_mode=None,disable_web_page_preview=True)
+        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True)
     except Exception:
         return await m.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
-    await m.answer('ℹ️ Інформацію надіслано власнику в особисті повідомлення.')
+    await m.answer('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
 
 from advertising import register as register_advertising
 advertising_monitor = register_advertising(dp, db, bot, OWNER)
@@ -5957,14 +5970,20 @@ async def roster_membership(event):
                 method = 'Додано іншим користувачем'
             else:
                 method = 'Самостійний вступ; точне джерело невідоме'
-            db.execute("""INSERT INTO member_join_info VALUES (?,?,?,?,?,?,?,?,?)
+            creator = invite.creator if invite else None
+            db.execute("""INSERT INTO member_join_info
+                (chat,user_id,joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
                 actor_id=excluded.actor_id,actor_name=excluded.actor_name,
                 actor_username=excluded.actor_username,method=excluded.method,
-                invite=excluded.invite,invite_name=excluded.invite_name
+                invite=excluded.invite,invite_name=excluded.invite_name,
+                invite_creator_id=excluded.invite_creator_id,invite_creator_name=excluded.invite_creator_name,
+                invite_creator_username=excluded.invite_creator_username
                 WHERE excluded.joined>=member_join_info.joined""",
                 (event.chat.id,new.user.id,event.date.timestamp(),actor.id,actor.full_name,
-                 actor.username,method,invite.invite_link if invite else None,invite.name if invite else None))
+                 actor.username,method,invite.invite_link if invite else None,invite.name if invite else None,
+                 creator.id if creator else None,creator.full_name if creator else None,creator.username if creator else None))
             db.commit()
 
 
