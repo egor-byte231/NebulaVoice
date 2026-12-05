@@ -106,8 +106,6 @@ async def rank_names(app, ids):
             pass
         return {i:_rank_names.get(i,(0,None))[1] for i in ids}
 async def social_api(app, uid, payload):
-    if not app.owner_id or uid != app.owner_id:
-        raise web.HTTPForbidden()
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
     for name in RP_PHOTOS:
@@ -128,23 +126,25 @@ async def social_api(app, uid, payload):
         id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
         ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
     await q('CREATE TABLE IF NOT EXISTS social_activations (purchase_id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, item TEXT NOT NULL, expires INTEGER NOT NULL)')
-    await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'owner_beta_grant_30000_v1',30000))
+    await q('CREATE TABLE IF NOT EXISTS social_release (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)')
+    await q('INSERT OR IGNORE INTO social_release VALUES (1,?)',(int(time.time()),))
+    release=(await q('SELECT started FROM social_release WHERE id=1'))[0]['started']
     await q('CREATE TABLE IF NOT EXISTS social_rp_selection (uid INTEGER NOT NULL,name TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(uid,name))')
     now=datetime.now(timezone.utc)
     ts=int(now.timestamp())
     day=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
     rows=await q("""SELECT kind, COUNT(*) AS n, COUNT(DISTINCT CAST(at/86400 AS INTEGER)) AS days,
         SUM(CASE WHEN at>=? THEN 1 ELSE 0 END) AS today
-        FROM mini_events WHERE author=? GROUP BY kind""",(day,uid))
+        FROM mini_events WHERE author=? AND at>=? GROUP BY kind""",(day,uid,release))
     counts={r['kind']:r['n'] for r in rows}
     total=sum(counts.values())
     today=sum(r['today'] or 0 for r in rows)
     await message_schema(q)
     days=(await q("""SELECT COUNT(*) AS n FROM (
-        SELECT CAST(at/86400 AS INTEGER) AS day FROM mini_events WHERE author=?
-        UNION SELECT CAST(at/86400 AS INTEGER) FROM social_messages WHERE author=?
-        UNION SELECT day FROM social_active_days WHERE author=?
-    )""",(uid,uid,uid)))[0]['n']
+        SELECT CAST(at/86400 AS INTEGER) AS day FROM mini_events WHERE author=? AND at>=?
+        UNION SELECT CAST(at/86400 AS INTEGER) FROM social_messages WHERE author=? AND at>=?
+        UNION SELECT day FROM social_active_days WHERE author=? AND day>?
+    )""",(uid,release,uid,release,uid,release//86400)))[0]['n']
     achievements=[]
     for category,name,value in [('audio','🎙️ Транскрипції',counts.get('audio',0)),('text','🤖 Запити ШІ',counts.get('text',0)),('all','🌌 Дії в Nebulla',total),('days','🔥 Активні дні',days)]:
         targets=[1,3,7,14,30,45,60,90,120,180] if category=='days' else [1,5,10,20,50,100,200,500,1000,2500]
@@ -157,12 +157,12 @@ async def social_api(app, uid, payload):
         a=next((a for a in achievements if a['id']==key),None)
         if not a or a['progress']<a['target']:
             raise web.HTTPBadRequest()
-        await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'claim:'+key,a['reward']))
+        await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'release1:claim:'+key,a['reward']))
     elif op=='claim_all':
         eligible=[a for a in achievements if a['progress']>=a['target']]
         if eligible:
             placeholders=','.join(['(?,?,?)']*len(eligible))
-            params=tuple(v for a in eligible for v in (uid,'claim:'+a['id'],a['reward']))
+            params=tuple(v for a in eligible for v in (uid,'release1:claim:'+a['id'],a['reward']))
             awarded=await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES '+placeholders+' RETURNING delta',params)
             notice=f'Отримано {sum(r["delta"] for r in awarded)} N-Coins.'
         else:
@@ -171,7 +171,7 @@ async def social_api(app, uid, payload):
         if today<5:
             notice='Потрібно 5 дій за день.'
         else:
-            await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'daily:'+str(day),25))
+            await q('INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,'release1:daily:'+str(day),25))
     elif op=='buy':
         if key in RP_ROULETTES or key in LEGEND_ROULETTES:
             legendary=key in LEGEND_ROULETTES
@@ -219,7 +219,7 @@ async def social_api(app, uid, payload):
     ledger=await q('SELECT ref,item,delta FROM social_ledger WHERE uid=?',(uid,))
     refs={r['ref'] for r in ledger}
     for a in achievements:
-        a['claimed']='claim:'+a['id'] in refs
+        a['claimed']='release1:claim:'+a['id'] in refs
     inventory=[dict(id=key,name=name,count=sum(r['item']==key for r in ledger)-consumed.get(key,0),activatable=key in ('vip','theme')) for key,(name,price) in SHOP.items() if any(r['item']==key for r in ledger)]
     await message_schema(q)
     periods={'all':0,'week':ts-7*86400,'month':ts-30*86400}
