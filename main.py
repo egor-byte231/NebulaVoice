@@ -5747,7 +5747,7 @@ async def social_daily_top(page=0,ttl=20):
         lines.append(f'{medal}{pos}. <a href="tg://user?id={uid}">{html.escape(name[:80])}</a> — {n}')
     body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у всіх групах.'
     body+='\n\n'+(f'🕒 Це повідомлення автоматично видалиться через {ttl} сек.' if ttl else '🕒 Автоматичне видалення вимкнено.')
-    body+='\n🗑 Це повідомлення буде автоматично видалено через '+str(ttl)+' сек.' if ttl else '\n🗑 Автовидалення вимкнено.'\n    buttons=[]
+    buttons=[]
     if page>0: buttons.append(InlineKeyboardButton(text='◀️',callback_data=f'socialtop:{page-1}'))
     buttons.append(InlineKeyboardButton(text=f'{page+1} / {pages}',callback_data='socialtop:noop'))
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
@@ -5774,7 +5774,8 @@ async def social_top_page(c:CallbackQuery):
         except (TelegramBadRequest,TelegramForbiddenError): pass
         return
     if not value.isdigit(): return await c.answer()
-    ttl=top_ttl(c.message.chat.id)
+    match=re.search(r'автоматично видалиться через (\d+) сек',c.message.text or '')
+    ttl=int(match.group(1)) if match else 0
     body,keys=await social_daily_top(int(value),ttl)
     try:
         await c.message.edit_text(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
