@@ -81,7 +81,8 @@ async def owner_join_info(m: Message, command):
         return await m.reply('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
     body = join_info_body(m.chat, uid)
     try:
-        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True,reply_markup=join_info_keyboard(m.chat.id,uid))
+        sent = await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True,reply_markup=join_info_keyboard(m.chat.id,uid))
+        join_navigation_current[(sent.chat.id,sent.message_id)]=('profile',uid,0)
     except Exception:
         return await m.reply('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
     await m.reply('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
@@ -132,6 +133,9 @@ def join_info_keyboard(chat_id,uid):
     rows.append([InlineKeyboardButton(text='🏆 Рейтинг запрошень',callback_data=f'jstats:top:{chat_id}:{uid}:0')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+join_navigation = {}
+join_navigation_current = {}
+
 @dp.callback_query(F.data.startswith('jstats:'))
 async def join_stats_button(q: CallbackQuery):
     if not isinstance(q.message,Message) or q.message.chat.type!='private' or q.message.chat.id!=q.from_user.id:
@@ -146,6 +150,13 @@ async def join_stats_button(q: CallbackQuery):
         chat=await q.bot.get_chat(chat_id)
     except Exception:
         return await q.answer('Не вдалося перевірити права.',show_alert=True)
+    key=(q.message.chat.id,q.message.message_id)
+    history=join_navigation.setdefault(key,[])
+    current=join_navigation_current.get(key,('profile',uid,0))
+    if action=='back':
+        action,uid,page=history.pop() if history else current
+    elif (action,uid,page)!=current:
+        history.append(current)
     if action=='profile':
         body=join_info_body(chat,uid)
         keyboard=join_info_keyboard(chat_id,uid)
@@ -172,12 +183,18 @@ async def join_stats_button(q: CallbackQuery):
         if page>0: nav.append(InlineKeyboardButton(text='◀️',callback_data=f'jstats:{action}:{chat_id}:{uid}:{page-1}'))
         if (page+1)*10<len(rows): nav.append(InlineKeyboardButton(text='▶️',callback_data=f'jstats:{action}:{chat_id}:{uid}:{page+1}'))
         if nav: buttons.append(nav)
-        buttons.append([InlineKeyboardButton(text='↩️ До інформації',callback_data=f'jstats:profile:{chat_id}:{uid}:0')])
         keyboard=InlineKeyboardMarkup(inline_keyboard=buttons)
     else:
         return await q.answer('Невідома дія.',show_alert=True)
+    if history:
+        keyboard.inline_keyboard.append([InlineKeyboardButton(text='↩️ Назад',callback_data=f'jstats:back:{chat_id}:{uid}:0')])
+    try:
+        await q.message.edit_text(body,parse_mode=None,disable_web_page_preview=True,reply_markup=keyboard)
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            return await q.answer('Не вдалося оновити повідомлення.',show_alert=True)
+    join_navigation_current[key]=(action,uid,page)
     await q.answer()
-    await q.message.answer(body,parse_mode=None,disable_web_page_preview=True,reply_markup=keyboard)
 
 
 @dp.callback_query(F.data.startswith('joininfo:'))
@@ -202,7 +219,8 @@ async def join_info_button(q: CallbackQuery):
         logging.exception('Failed to build join information')
         return await q.answer('Не вдалося отримати інформацію про вступ.', show_alert=True)
     try:
-        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True,reply_markup=keyboard)
+        sent = await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True,reply_markup=keyboard)
+        join_navigation_current[(sent.chat.id,sent.message_id)]=('profile',uid,0)
     except Exception:
         logging.exception('Failed to deliver join information')
         return await q.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.', show_alert=True)
