@@ -2,6 +2,8 @@
 title: Nebulla Mafia — документація
 layout: default
 ---
+<style>html{color-scheme:dark}body,header,footer,main,section,.wrapper,.container,.page-header,.main-content{background:#09090b!important;color:#f2f0f7!important}h1,h2,h3,h4,strong,th{color:#f2f0f7!important}a{color:#b49aff!important}table,td,th,hr{border-color:#302d38!important}td,th,tr,table{background:#141318!important;color:#f2f0f7!important}code,pre{background:#292039!important;color:#d4bfff!important}blockquote{color:#aaa6b5!important}</style>
+
 # 🎭 NEBULLA MAFIA
 
 [← Усі функції Nebulla](./)
