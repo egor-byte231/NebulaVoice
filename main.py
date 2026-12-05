@@ -5498,6 +5498,8 @@ async def mini_query(sql,params=()):
     return await local_query(history_session,sql,params)
 
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
+from nebulla_social import bind_rp_query
+bind_rp_query(miniapp.query)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
 
