@@ -47,7 +47,7 @@ if(tab===4){
  for(const i of photos.filter(i=>i.rp_category===inventoryTab)){const key=i.action||i.name;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(i);}
  if(!groups.size)add(root,'p','У цьому розділі ще немає фотографій.');
  const grid=add(root,'div','','inventory-grid');
- for(const [name,items] of groups){for(const i of items){const tile=card(grid,i.name,'inventory-photo');rpArt(tile,i);add(tile,'p',i.subcategory==='Легендарні'?'👑 Легендарне':'Звичайне');const b=button(tile,i.selected?'✓ Активне':'Зробити активним',()=>request('select_rp',i.id));b.disabled=i.selected;}}
+ for(const i of [...groups.values()].flat().sort((a,b)=>Number(b.id.startsWith('legend:'))-Number(a.id.startsWith('legend:')))){const tile=card(grid,i.name,'inventory-photo');rpArt(tile,i);add(tile,'p',i.subcategory==='Легендарні'?'👑 Легендарне':'Звичайне');const b=button(tile,i.selected?'✓ Активне':'Зробити активним',()=>request('select_rp',i.id));b.disabled=i.selected;}
 
 }
 }finally{previous.replaceWith(fresh);}}
