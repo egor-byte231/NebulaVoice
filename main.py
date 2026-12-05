@@ -80,10 +80,8 @@ async def owner_join_info(m: Message, command):
     if uid is None:
         return await m.reply('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
     body = join_info_body(m.chat, uid)
-    if body is None:
-        return await m.reply('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
     try:
-        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True)
+        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True,reply_markup=join_info_keyboard(m.chat.id,uid))
     except Exception:
         return await m.reply('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
     await m.reply('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
@@ -92,7 +90,7 @@ async def owner_join_info(m: Message, command):
 def join_info_body(chat, uid):
     row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username FROM member_join_info WHERE chat=? AND user_id=?',(chat.id,uid)).fetchone()
     if not row:
-        return None
+        return f'ℹ️ Інформація про користувача\nГрупа: {chat.title}\nID: {uid}\nІсторія вступу недоступна.' + invite_stats(chat.id,uid)
     joined,actor_id,actor_name,actor_username,method,invite,invite_name,creator_id,creator_name,creator_username = row
     stamp = datetime.datetime.fromtimestamp(joined,datetime.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')
     body = f'ℹ️ Інформація про вступ\nГрупа: {chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
@@ -106,7 +104,80 @@ def join_info_body(chat, uid):
         body += f'\nАвтор посилання: {creator_name or creator_id}' + (f' (@{creator_username})' if creator_username else '') + f' [ID: {creator_id}]'
     if invite_name:
         body += '\nНазва посилання: ' + invite_name
-    return body
+    return body + invite_stats(chat.id,uid)
+
+
+# Attribute each distinct member to the latest recorded invitation source.
+INVITE_SOURCE_SQL = """CASE WHEN invite_creator_id IS NOT NULL AND invite_creator_id != user_id THEN invite_creator_id
+    WHEN method='Додано іншим користувачем' AND actor_id != user_id THEN actor_id END"""
+
+def invite_rows(chat_id, uid):
+    group_roster_schema()
+    return db.execute(f"""SELECT j.user_id,r.name,r.present FROM member_join_info j
+        LEFT JOIN group_roster r ON r.chat=j.chat AND r.user_id=j.user_id
+        WHERE j.chat=? AND ({INVITE_SOURCE_SQL})=? ORDER BY j.joined DESC""",(chat_id,uid)).fetchall()
+
+def invite_stats(chat_id,uid):
+    rows = invite_rows(chat_id,uid)
+    return (f'\n\n👥 Запрошено: {len(rows)}'
+            f'\nЗалишилися: {sum(x[2]==1 for x in rows)}'
+            f'\nВийшли: {sum(x[2]==0 for x in rows)}'
+            f'\nСтатус невідомий: {sum(x[2] is None for x in rows)}')
+
+def join_info_keyboard(chat_id,uid):
+    rows = [[InlineKeyboardButton(text='👥 Переглянути запрошених',callback_data=f'jstats:list:{chat_id}:{uid}:0')]]
+    source = db.execute(f'SELECT {INVITE_SOURCE_SQL} FROM member_join_info WHERE chat=? AND user_id=?',(chat_id,uid)).fetchone()
+    if source and source[0]:
+        rows.append([InlineKeyboardButton(text='👤 Хто запросив',callback_data=f'jstats:profile:{chat_id}:{source[0]}:0')])
+    rows.append([InlineKeyboardButton(text='🏆 Рейтинг запрошень',callback_data=f'jstats:top:{chat_id}:{uid}:0')])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+@dp.callback_query(F.data.startswith('jstats:'))
+async def join_stats_button(q: CallbackQuery):
+    if not isinstance(q.message,Message) or q.message.chat.type!='private' or q.message.chat.id!=q.from_user.id:
+        return await q.answer('Недоступно.',show_alert=True)
+    try:
+        _,action,c,u,p=q.data.split(':')
+        chat_id,uid,page=int(c),int(u),max(0,int(p))
+        if (await q.bot.get_chat_member(chat_id,q.from_user.id)).status not in ('administrator','creator'):
+            return await q.answer('Лише для адміністраторів групи.',show_alert=True)
+        if (await q.bot.get_chat_member(chat_id,q.bot.id)).status not in ('administrator','creator'):
+            return await q.answer('Бот не має адмінки.',show_alert=True)
+        chat=await q.bot.get_chat(chat_id)
+    except Exception:
+        return await q.answer('Не вдалося перевірити права.',show_alert=True)
+    if action=='profile':
+        body=join_info_body(chat,uid)
+        keyboard=join_info_keyboard(chat_id,uid)
+    elif action in ('list','top'):
+        if action=='list':
+            rows=invite_rows(chat_id,uid)
+            body=f'👥 Запрошені користувачем {uid}: {len(rows)}'
+        else:
+            group_roster_schema()
+            rows=db.execute(f"""WITH sources AS (SELECT {INVITE_SOURCE_SQL} AS source FROM member_join_info WHERE chat=?)
+                SELECT s.source,r.name,COUNT(*) FROM sources s LEFT JOIN group_roster r ON r.chat=? AND r.user_id=s.source
+                WHERE s.source IS NOT NULL GROUP BY s.source ORDER BY COUNT(*) DESC,s.source""",(chat_id,chat_id)).fetchall()
+            body='🏆 Рейтинг запрошень'
+        page=min(page,max(0,(len(rows)-1)//10))
+        buttons=[]
+        for i,(person,name,value) in enumerate(rows[page*10:page*10+10],page*10+1):
+            label=(name or str(person))[:80]
+            status=str(value) if action=='top' else ('у групі' if value==1 else 'вийшов' if value==0 else 'невідомо')
+            body+=f'\n{i}. {label} — {status}'
+            buttons.append([InlineKeyboardButton(text=label[:50],callback_data=f'jstats:profile:{chat_id}:{person}:0')])
+        if not rows:
+            body+='\nНемає зафіксованих запрошень.'
+        nav=[]
+        if page>0: nav.append(InlineKeyboardButton(text='◀️',callback_data=f'jstats:{action}:{chat_id}:{uid}:{page-1}'))
+        if (page+1)*10<len(rows): nav.append(InlineKeyboardButton(text='▶️',callback_data=f'jstats:{action}:{chat_id}:{uid}:{page+1}'))
+        if nav: buttons.append(nav)
+        buttons.append([InlineKeyboardButton(text='↩️ До інформації',callback_data=f'jstats:profile:{chat_id}:{uid}:0')])
+        keyboard=InlineKeyboardMarkup(inline_keyboard=buttons)
+    else:
+        return await q.answer('Невідома дія.',show_alert=True)
+    await q.answer()
+    await q.message.answer(body,parse_mode=None,disable_web_page_preview=True,reply_markup=keyboard)
 
 
 @dp.callback_query(F.data.startswith('joininfo:'))
@@ -128,7 +199,7 @@ async def join_info_button(q: CallbackQuery):
     if body is None:
         return await q.answer('Інформації про вступ немає.', show_alert=True)
     try:
-        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True)
+        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True,reply_markup=join_info_keyboard(chat.id,uid))
     except Exception:
         return await q.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.', show_alert=True)
     await q.answer('Інформацію надіслано в особисті повідомлення.', show_alert=True)
