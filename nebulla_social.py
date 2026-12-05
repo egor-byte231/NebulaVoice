@@ -201,6 +201,7 @@ async def social_api(app, uid, payload):
         await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,key.split(':',1)[1],key))
         notice='Фото активовано.'
     elif op=='activate':
+        raise web.HTTPBadRequest(text='Послуга недоступна')
         durations={'vip':0,'theme':0}
         if key not in durations:
             raise web.HTTPBadRequest()
