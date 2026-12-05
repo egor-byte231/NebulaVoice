@@ -9,7 +9,7 @@ from pathlib import Path
 from aiogram import F
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 
-RP_PHOTOS = {'обійняти':'hug.jpg','цьом':'cheek.jpg','поцілувати':'kiss.jpg','потиснути руку':'handshake.jpg','полоскотати':'tickle.jpg'}
+RP_PHOTOS = {"обійняти":"hug.jpg","цьом":"cheek.jpg","погладити":"pat.jpg","поцілувати":"kiss.jpg","потиснути руку":"handshake.jpg","полоскотати":"tickle.jpg","нагодувати":"feed.jpg","подарувати квіти":"flowers.jpg","фліртувати":"flirt.jpg","воскресити":"revive.jpg","притиснути":"hold.jpg","взяти":"take.jpg","зігріти":"warm.jpg","лайкнути":"like.jpg","дати пять":"highfive.jpg","вибач":"sorry.jpg","привітати":"congratulate.jpg","дякую":"thanks.jpg","пригорнутися":"cuddle.jpg","поніжитись":"snuggle.jpg","масаж":"massage.jpg","спокусити":"seduce.jpg","посидіти під пледом":"blanket.jpg","засосати":"makeout.jpg","вкусити":"bite.jpg","дати ляпаса":"slap.jpg","копнути":"kick.jpg","вбити":"kill.jpg","отруїти":"poison.jpg","викрасти":"kidnap.jpg","здати в дурдом":"hospital.jpg","кусь":"nom.jpg","ударити":"hit.jpg","шльопнути":"spank.jpg","заткнути":"silence.jpg","посваритись":"argue.jpg","плюнути":"spit.jpg","послати":"dismiss.jpg","покарати":"punish.jpg","зморозити":"freeze.jpg","проклясти":"curse.jpg","закопати":"bury.jpg","повісити":"hang.jpg","застрелити":"shoot.jpg","задушити":"choke.jpg"}
 RP_PHOTO_DIR = Path(__file__).resolve().parent / 'rp_photos'
 
 def rp_photo_path(name):
