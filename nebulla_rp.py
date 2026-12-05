@@ -5,8 +5,15 @@ import random
 import re
 import sqlite3
 import time
+from pathlib import Path
 from aiogram import F
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+
+RP_PHOTOS = {'обійняти':'hug.jpg','цьом':'cheek.jpg','поцілувати':'kiss.jpg','потиснути руку':'handshake.jpg','полоскотати':'tickle.jpg'}
+RP_PHOTO_DIR = Path(__file__).resolve().parent / 'rp_photos'
+
+def rp_photo_path(name):
+    return RP_PHOTO_DIR / RP_PHOTOS[name] if name in RP_PHOTOS else None
 
 RP_TTL = 24 * 60 * 60
 CHAT = -1003926014033
@@ -41,6 +48,14 @@ def link(uid,name):
     return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
 def install(dp):
     cooldown={}
+    async def owned_photo(uid,name):
+        path=rp_photo_path(name)
+        if not path or not path.is_file(): return None
+        try:
+            from nebulla_social import rp_photo_owned
+            return path if await rp_photo_owned(uid,name) else None
+        except Exception:
+            return None
     lock=asyncio.Lock()
     @dp.message.outer_middleware()
     async def rp_observe(handler,event,data):
@@ -65,7 +80,11 @@ def install(dp):
             fresh+=older[:2-len(fresh)]
         choices=tuple(random.sample(fresh,2))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ACTIONS[j][2]+' '+ACTIONS[j][0],callback_data=f'rp:{j}') for j in choices]])
-        msg=await bot.send_message(CHAT,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+        photo=await owned_photo(actor[0],row[0])
+        if photo:
+            msg=await bot.send_photo(CHAT,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+        else:
+            msg=await bot.send_message(CHAT,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
         now=time.time()
         with db() as conn:
             conn.execute('DELETE FROM pending_actions WHERE created<=?',(now-RP_TTL,))
