@@ -113,6 +113,8 @@ def daily_date():
 def weekly_date():
     today=datetime.now(ZoneInfo('Europe/Kyiv')).date()
     return 'week:'+(today-timedelta(days=today.weekday())).isoformat()
+def task_reward(day):
+    return 125 if day.startswith('week:') else 50
 def task_target(day):
     return 5 if day.startswith('week:') else 1
 async def daily_tasks(q,uid,day):
@@ -200,8 +202,8 @@ async def social_api(app, uid, payload):
         ref=f'daily-rp:{task_day}:{slot}'
         if op=='daily':
             awarded=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,delta)
-                SELECT uid,?,? FROM social_daily_rp WHERE uid=? AND day=? AND slot=? AND done>=? RETURNING delta""",(ref,25*target,uid,task_day,slot,target))
-            notice=f'Отримано {25*target} N-Coins.' if awarded else 'Завдання не виконано або нагороду вже отримано.'
+                SELECT uid,?,? FROM social_daily_rp WHERE uid=? AND day=? AND slot=? AND done>=? RETURNING delta""",(ref,task_reward(task_day),uid,task_day,slot,target))
+            notice=f'Отримано {task_reward(task_day)} N-Coins.' if awarded else 'Завдання не виконано або нагороду вже отримано.'
         else:
             pool=[a for a in DAILY_POOL if a not in {t['action'] for t in tasks}]
             changed=await q("""UPDATE social_daily_rp SET action=?,swaps=swaps+1,done=0
@@ -292,5 +294,5 @@ async def social_api(app, uid, payload):
     daily_views={}
     for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
         goal=task_target(period_day)
-        daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=25*goal,claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
+        daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=task_reward(period_day),claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
     return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
