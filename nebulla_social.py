@@ -231,6 +231,10 @@ async def social_api(app, uid, payload):
             WHERE chat<0 AND at>=? GROUP BY chat ORDER BY n DESC,chat ASC LIMIT 50""",(since,))
         rankings[period]={'users':[dict(id=str(r['id']),name='Ти' if r['id']==uid else 'Учасник '+str(r['id']),total=r['n']) for r in users],
                           'groups':[dict(id=str(r['id']),name='Група '+str(r['id']),total=r['n']) for r in groups]}
+    if uid != app.owner_id:
+        for period in rankings.values():
+            period['users']=period['users'][:10]
+            period['groups']=period['groups'][:5]
     ids=list(dict.fromkeys(int(r['id']) for period in rankings.values() for rows in period.values() for r in rows))
     names={}
     if ids:
