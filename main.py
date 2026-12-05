@@ -576,6 +576,25 @@ HELP_PAGES.update({
 HELP_CHILDREN['root']=[('🎙 Транскрипція','audio'),('🤖 ШІ','text'),('🎵 Музика','music'),('🎭 Мафія','mafia'),('💞 РП-команди','rp'),('🌌 Social','social'),('🏆 Топ','top'),('🎲 Активність','activity'),('📊 Ліміти','limits'),('⭐ Premium','premium'),('📱 Mini App','mini'),('📋 Команди','commands'),('🔒 Приватність','privacy')]
 HELP_CHILDREN['admin']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('💞 РП','admin_rp'),('🏆 Топ','admin_top'),('🎭 Мафія','admin_mafia'),('⭐ Premium','admin_pay')]
 
+HELP_PAGES.update({
+'commands':('📋 Команди Nebulla','Обери категорію команд.'),
+'cmd_ai':('🤖 ШІ та транскрипція','Голосове повідомлення або відеокружечок — транскрипція.\n@Nebulavcbot або Reply — запит до ШІ.\n/detect — перевірка контенту на ШІ.\n/ai_stats — статистика.'),
+'cmd_music':('🎵 Музика','найти назва пісні — пошук аудіо.\n/webapp — музичний застосунок.'),
+'cmd_mafia':('🎭 Мафія','/mafiagame або /game — почати реєстрацію.\n/mafiaprofile — профіль гравця.\n/lastword текст — останнє слово.\n/extend — продовжити реєстрацію.\n/mafiabug текст — повідомити про помилку.'),
+'cmd_rp':('💞 РП-команди','Напиши РП-дію у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, послати.'),
+'cmd_social':('🌌 Social','/social — застосунок.\nзп — зарплата.\nбаланс — баланс N-Coins.'),
+'cmd_activity':('🏆 Активність','топ — добовий рейтинг поточної групи.'),
+'cmd_premium':('⭐ Premium','/premium — Premium.\n/limit — ліміти.\n/paysupport — підтримка платежів у ЛС.'),
+'cmd_basic':('⚙️ Основні команди','/start — початок роботи.\n/help — довідка.'),
+'admin_commands':('🛡 Адміністративні команди','Обери категорію адміністративних команд.'),
+'admin_cmd_mafia':('🎭 Мафія','/mafiasettings — налаштування гри.\n/stop — зупинити гру.'),
+'admin_cmd_top':('🏆 Топ','/top_settings — налаштування.\n/top_settings 60 — час видалення.\n/top_settings off — без видалення.\n/top_settings disable — вимкнути топ.\n/top_settings enable — увімкнути топ.'),
+'admin_cmd_rp':('💞 РП','!вимкнути рп — вимкнути РП.\n!увімкнути рп — увімкнути РП.'),
+'owner_commands':('🔐 Команди власника','/mafiatest або /mafia — тестові партії. Інші команди доступні в панелі власника.'),
+})
+HELP_CHILDREN['commands']=[('🤖 ШІ та транскрипція','cmd_ai'),('🎵 Музика','cmd_music'),('🎭 Мафія','cmd_mafia'),('💞 РП-команди','cmd_rp'),('🌌 Social','cmd_social'),('🏆 Активність','cmd_activity'),('⭐ Premium','cmd_premium'),('⚙️ Основні','cmd_basic')]
+HELP_CHILDREN['admin_commands']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('🎭 Мафія','admin_cmd_mafia'),('💞 РП','admin_cmd_rp'),('🏆 Топ','admin_cmd_top')]
+
 async def help_access(chat,user,admin_chat=None):
     owner=chat.type=='private' and user.id==OWNER and chat.id==user.id
     admin=False
@@ -592,15 +611,16 @@ def help_allowed(page,access):
 
 def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     title,body=HELP_PAGES[page]
-    if page=='commands': body+='\n/mafiagame, /game — Мафія.\n/mafiaprofile — профіль гравця.\n/lastword — останнє слово.\n/extend, /stop — керування партією.\n/mafiasettings — налаштування групи.\n/mafiabug текст — повідомити про помилку Мафії.'
     if page=='mafia' and user_id==OWNER: body+='\n\n🔐 ТЕСТУВАННЯ ВЛАСНИКА\n/mafiatest або /mafia — тестові партії з ботами.'
-    if page=='commands' and user_id==OWNER: body+='\n/mafiatest, /mafia — тестування (власник).'
     children=list(HELP_CHILDREN.get(page,[]))
     owner,admin,quiet=access
     if page=='root':
         if admin: children.append(('⚙️ Налаштування групи','admin'))
         if owner: children.append(('🔐 Власник бота','owner'))
         if quiet: children.append(('🤫 Тихе додавання','quiet'))
+    if page=='commands':
+        if admin: children.append(('🛡 Адміністративні команди','admin_commands'))
+        if owner: children.append(('🔐 Команди власника','owner_commands'))
     rows=[]
     compact_labels={'text':'🤖 Текстовий ШІ','music':'🎵 Музика','activity':'🎲 Активність','limits':'📊 Ліміти','premium':'💎 Premium','admin_ai':'🤖 ШІ','admin_activity':'🎲 Запитання','admin_pay':'⭐ Premium'}
     pending=[]
@@ -655,7 +675,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         active=silent_add_enabled(user_id)
         rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
     if page!='root':
-        parent='admin' if page.startswith('admin_') else 'owner' if page.startswith('owner_') else 'root'
+        parent='commands' if page.startswith('cmd_') or page in ('admin_commands','owner_commands') else 'admin_commands' if page.startswith('admin_cmd_') else 'admin' if page.startswith('admin_') else 'owner' if page.startswith('owner_') else 'root'
         rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='helpnav:'+parent+(':'+str(admin_chat) if admin_chat is not None else ''))])
     return title+'\n\n'+body,InlineKeyboardMarkup(inline_keyboard=rows)
 
