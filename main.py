@@ -5832,7 +5832,7 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     if page>0: buttons.append(InlineKeyboardButton(text='◀️',callback_data=f'socialtop:{page-1}'))
     buttons.append(InlineKeyboardButton(text=f'{page+1} / {pages}',callback_data='socialtop:noop'))
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
-    return body,InlineKeyboardMarkup(inline_keyboard=[buttons,[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
+    return body,InlineKeyboardMarkup(inline_keyboard=([buttons] if pages>1 else [])+[[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t:t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
