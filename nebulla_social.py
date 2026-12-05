@@ -5,7 +5,7 @@ import time
 from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 
-from nebulla_rp import RP_PHOTOS, rp_photo_path, RP_PHOTO_DIR, category
+from nebulla_rp import RP_PHOTOS, rp_photo_path, RP_PHOTO_DIR, category as rp_category
 
 _rp_query = None
 
@@ -248,5 +248,5 @@ async def social_api(app, uid, payload):
     for legendary,groups in [(False,RP_ROULETTES),(True,LEGEND_ROULETTES)]:
         for i,(k,names) in enumerate(groups.items(),1):
             keys=[('legend:' if legendary else 'rp:')+n for n in names]
-            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=category(n),action=n,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
+            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
     return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
