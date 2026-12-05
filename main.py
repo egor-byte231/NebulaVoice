@@ -79,12 +79,23 @@ async def owner_join_info(m: Message, command):
         uid = m.reply_to_message.from_user.id
     if uid is None:
         return await m.reply('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
-    row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username FROM member_join_info WHERE chat=? AND user_id=?',(m.chat.id,uid)).fetchone()
-    if not row:
+    body = join_info_body(m.chat, uid)
+    if body is None:
         return await m.reply('Інформації про вступ немає. Telegram не надає історію вступів заднім числом; доступні лише зафіксовані вступи після отримання адмінки.')
+    try:
+        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True)
+    except Exception:
+        return await m.reply('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
+    await m.reply('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
+
+
+def join_info_body(chat, uid):
+    row = db.execute('SELECT joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username FROM member_join_info WHERE chat=? AND user_id=?',(chat.id,uid)).fetchone()
+    if not row:
+        return None
     joined,actor_id,actor_name,actor_username,method,invite,invite_name,creator_id,creator_name,creator_username = row
     stamp = datetime.datetime.fromtimestamp(joined,datetime.timezone.utc).strftime('%d.%m.%Y %H:%M UTC')
-    body = f'ℹ️ Інформація про вступ\nГрупа: {m.chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
+    body = f'ℹ️ Інформація про вступ\nГрупа: {chat.title}\nID користувача: {uid}\nДата: {stamp}\nСпосіб: {method}'
     if actor_id and actor_id != uid:
         body += f'\nІніціатор події: {actor_name}' + (f' (@{actor_username})' if actor_username else '') + f' [ID: {actor_id}]'
     if invite:
@@ -95,11 +106,33 @@ async def owner_join_info(m: Message, command):
         body += f'\nАвтор посилання: {creator_name or creator_id}' + (f' (@{creator_username})' if creator_username else '') + f' [ID: {creator_id}]'
     if invite_name:
         body += '\nНазва посилання: ' + invite_name
+    return body
+
+
+@dp.callback_query(F.data.startswith('joininfo:'))
+async def join_info_button(q: CallbackQuery):
+    if not isinstance(q.message, Message) or q.message.chat.type not in ('group','supergroup'):
+        return await q.answer('Кнопка доступна лише у групі.', show_alert=True)
+    chat = q.message.chat
     try:
-        await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True)
+        requester = await q.bot.get_chat_member(chat.id, q.from_user.id)
+        if requester.status not in ('administrator','creator'):
+            return await q.answer('Лише для адміністраторів групи.', show_alert=True)
+        admin = await q.bot.get_chat_member(chat.id, q.bot.id)
+        if admin.status not in ('administrator','creator'):
+            return await q.answer('Бот не має адмінки. Збір інформації обмежений.', show_alert=True)
+        uid = int(q.data.split(':',1)[1])
     except Exception:
-        return await m.reply('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.')
-    await m.reply('ℹ️ Інформацію надіслано тобі в особисті повідомлення.')
+        return await q.answer('Не вдалося перевірити права або користувача.', show_alert=True)
+    body = join_info_body(chat, uid)
+    if body is None:
+        return await q.answer('Інформації про вступ немає.', show_alert=True)
+    try:
+        await q.bot.send_message(q.from_user.id, body, parse_mode=None, disable_web_page_preview=True)
+    except Exception:
+        return await q.answer('Не вдалося надіслати інформацію приватно. Відкрий бота та натисни /start.', show_alert=True)
+    await q.answer('Інформацію надіслано в особисті повідомлення.', show_alert=True)
+
 
 from advertising import register as register_advertising
 advertising_monitor = register_advertising(dp, db, bot, OWNER)
@@ -5987,6 +6020,18 @@ async def roster_membership(event):
                  actor.username,method,invite.invite_link if invite else None,invite.name if invite else None,
                  creator.id if creator else None,creator.full_name if creator else None,creator.username if creator else None))
             db.commit()
+            try:
+                name = html.escape(new.user.full_name)
+                await event.bot.send_message(
+                    event.chat.id,
+                    f'👋 <a href="tg://user?id={new.user.id}">{name}</a> приєднався до групи!\n\n'
+                    'Щоб переглянути інформацію про те, хто додав користувача або за яким посиланням він приєднався, натисніть кнопку нижче.',
+                    parse_mode='HTML',
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                        text='ℹ️ Інформація про вступ', callback_data=f'joininfo:{new.user.id}')]])
+                )
+            except Exception:
+                logging.exception('Failed to send join notification')
 
 
 def icebreaker_schema():
