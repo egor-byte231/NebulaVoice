@@ -102,9 +102,11 @@ def install(dp):
             if member.status not in ('administrator','creator'): return await m.answer('Лише адміністратор.')
             put('disabled:'+str(m.chat.id),int(raw=='!вимкнути рп'))
             return await m.answer('RP вимкнено.' if setting('disabled:'+str(m.chat.id)) else 'RP увімкнено.')
-        if setting('disabled:'+str(m.chat.id)): return
         match=PATTERN.fullmatch(raw)
         if not match: return
+        if not match.group(2) and not m.reply_to_message: return
+        if setting('disabled:'+str(m.chat.id)):
+            return await m.reply('РП-команди вимкнені в групі.')
         i=ALIASES[match.group(1)]
         target=None
         if match.group(2):
@@ -119,11 +121,11 @@ def install(dp):
         elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.from_user.is_bot and not m.reply_to_message.sender_chat:
             v=m.reply_to_message.from_user
             target=(v.id,v.full_name)
-        if not target: return
+        if not target: return await m.reply('Вказаного користувача не знайдено.')
         if target[0]==u.id: return
-        if setting('ignore:'+str(target[0])): return
+        if setting('ignore:'+str(target[0])): return await m.reply('Цей учасник вимкнув РП-дії щодо себе.')
         now=time.monotonic()
-        if now-cooldown.get(u.id,-100)<3: return
+        if now-cooldown.get(u.id,-100)<3: return await m.reply('Зачекай ще трохи перед наступною РП-дією.')
         cooldown[u.id]=now
         await send(m.bot,m.chat.id,(u.id,u.full_name),target,i)
     @dp.callback_query(F.data.startswith('rp:'))
