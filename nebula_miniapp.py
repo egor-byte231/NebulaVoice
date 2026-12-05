@@ -352,8 +352,10 @@ class MiniApp:
     async def social_rp_photo(self, request):
         from nebulla_rp import RP_PHOTOS, RP_PHOTO_DIR
         filename=request.match_info['filename']
+        legendary=filename.startswith('legend-')
+        if legendary: filename=filename[7:]
         if filename not in RP_PHOTOS.values(): raise web.HTTPNotFound()
-        path=RP_PHOTO_DIR / filename
+        path=(RP_PHOTO_DIR / 'legendary' if legendary else RP_PHOTO_DIR) / filename
         if not path.is_file(): raise web.HTTPNotFound()
         return web.FileResponse(path)
 
