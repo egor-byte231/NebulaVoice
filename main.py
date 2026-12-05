@@ -2,7 +2,7 @@ import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, 
 from pathlib import Path
 import aiohttp
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 
 async def telegram_retry(make_request, bot, method):
     for attempt in range(4):
@@ -6391,6 +6391,21 @@ async def icebreaker_monitor():
                         await bot.send_message(OWNER,notice,parse_mode='HTML')
                     except Exception:
                         logging.exception('Owner question notification failed: chat=%s',chat)
+            except TelegramMigrateToChat as error:
+                new_chat = error.migrate_to_chat_id
+                with db:
+                    db.execute("""INSERT OR IGNORE INTO icebreaker_settings(chat,enabled,next_at,last_question)
+                        SELECT ?,enabled,next_at,last_question FROM icebreaker_settings WHERE chat=?""",(new_chat,chat))
+                    db.execute('DELETE FROM icebreaker_settings WHERE chat=?',(chat,))
+                    for table in ('icebreaker_history','icebreaker_user_history'):
+                        db.execute(f'UPDATE {table} SET chat=? WHERE chat=?',(new_chat,chat))
+                    db.execute("""INSERT OR IGNORE INTO group_roster
+                        SELECT ?,user_id,name,username,first_seen,last_seen,joined,left_at,present,messages,voices,circles
+                        FROM group_roster WHERE chat=?""",(new_chat,chat))
+                    db.execute('DELETE FROM group_roster WHERE chat=?',(chat,))
+                old_members=icebreaker_members.pop(chat,{})
+                icebreaker_members[new_chat].update({uid:entry for uid,entry in old_members.items() if uid not in icebreaker_members[new_chat]})
+                logging.info('Group questions migrated: %s -> %s',chat,new_chat)
             except TelegramForbiddenError:
                 with db:
                     db.execute('UPDATE icebreaker_settings SET enabled=0 WHERE chat=?',(chat,))
