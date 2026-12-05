@@ -5698,6 +5698,11 @@ bind_rp_query(miniapp.query)
 miniapp.audience_open=overview_webapp
 miniapp.detector_upload=detector_upload
 
+def top_enabled(chat):
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS social_top_disabled (chat INTEGER PRIMARY KEY)')
+        return db.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone() is None
+
 def top_ttl(chat):
     with db:
         db.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY, ttl INTEGER NOT NULL)')
@@ -5717,8 +5722,14 @@ async def social_top_settings(m:Message):
     ttl=top_ttl(m.chat.id)
     parts=m.text.split(maxsplit=1)
     if len(parts)==1:
-        return await m.reply('⚙️ Налаштування топу\nПоточний час: '+(str(ttl)+' сек.' if ttl else 'вимкнено')+'\n\n/top_settings 30 — час у секундах (5–3600)\n/top_settings off — вимкнути видалення')
+        return await m.reply('⚙️ Налаштування топу\nПоточний час: '+(str(ttl)+' сек.' if ttl else 'вимкнено')+'\n\n/top_settings 30 — час у секундах (5–3600)\n/top_settings off — вимкнути видалення\n/top_settings disable — вимкнути команду\n/top_settings enable — увімкнути команду\nСтатус: '+('увімкнено' if top_enabled(m.chat.id) else 'вимкнено'))
     arg=parts[1].strip().lower()
+    if arg in ('enable','disable'):
+        top_enabled(m.chat.id)
+        with db:
+            if arg=='disable': db.execute('INSERT OR IGNORE INTO social_top_disabled VALUES (?)',(m.chat.id,))
+            else: db.execute('DELETE FROM social_top_disabled WHERE chat=?',(m.chat.id,))
+        return await m.reply('Команду топ '+('вимкнено.' if arg=='disable' else 'увімкнено.'))
     if arg in ('off','0'): ttl=0
     elif arg.isdigit() and 5<=int(arg)<=3600: ttl=int(arg)
     else: return await m.reply('Вкажи 5–3600 секунд або off.')
@@ -5755,6 +5766,7 @@ async def social_daily_top(page=0,ttl=20):
 
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t:t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
+    if not top_enabled(m.chat.id): return
     ttl=top_ttl(m.chat.id)
     body,keys=await social_daily_top(ttl=ttl)
     msg=await m.reply(body,parse_mode='HTML',reply_markup=keys,disable_web_page_preview=True)
