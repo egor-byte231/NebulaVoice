@@ -5,6 +5,24 @@ import time
 from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 
+from nebulla_rp import RP_PHOTOS, rp_photo_path
+
+_rp_query = None
+
+def bind_rp_query(query):
+    global _rp_query
+    _rp_query = query
+
+async def rp_photo_owned(uid,name):
+    if _rp_query is None: return False
+    rows=await _rp_query('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 LIMIT 1',(uid,'rp:'+name))
+    return bool(rows)
+
+def rp_shop_fields(key):
+    if not key.startswith('rp:'): return {}
+    name=key[3:]
+    return dict(subcategory='Звичайні',description='Фото для RP-команди «'+name+'». Назавжди.',image='/social/rp-photo/'+RP_PHOTOS[name])
+
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
 SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 SHOP.update({"blackhole":("🕳️ Чорна діра",500),"mirror":("🪞 Дзеркало",600),"ghost":("👻 Привид",350),"cupid":("💘 Стріла Купідона",500),"freeze":("🧊 Заморозка",400),"crown":("👑 Корона",800),"antidote":("🧪 Антидот",450),"ufo":("🛸 НЛО",200),"mask":("🎭 Маска",300),"boost":("🚀 Прискорювач",750),"battery":("🔋 Батарея ШІ",500),"mic":("🎙️ Золотий мікрофон",1500),"musicpass":("🎵 Музичний пропуск",600),"planet":("🪐 Власна планета",3000),"aura":("🌈 Аура",2000),"title":("📜 Власний титул",2500),"rose":("🌹 Троянда",100),"bear":("🧸 Ведмедик",350),"ring":("💍 Обручка",2000),"star":("⭐ Іменна зірка",5000),"galaxy":("🌌 Галактика",10000),"trophy":("🏆 Золотий кубок",15000)})
@@ -71,6 +89,11 @@ async def social_api(app, uid, payload):
         raise web.HTTPForbidden()
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
+    for name in RP_PHOTOS:
+        k='rp:'+name
+        if rp_photo_path(name).is_file():
+            SHOP[k]=(name.capitalize(),100)
+            SHOP_CATEGORIES[k]='RP-команди'
     op, key = payload.get('op'), payload.get('id')
     if op not in ('view','claim','claim_all','buy','daily','activate') or (op in ('claim','buy','activate') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
@@ -125,10 +148,14 @@ async def social_api(app, uid, payload):
         if key not in SHOP:
             raise web.HTTPBadRequest()
         price=SHOP[key][1]
-        rows=await q("""INSERT INTO social_ledger(uid,item,delta)
+        if key.startswith('rp:'):
+            rows=await q('INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=? RETURNING id',(uid,'purchase:'+key,key,-price,uid,price))
+            notice='Фото придбано назавжди.' if rows else 'Фото вже придбано або недостатньо N-Coins.'
+        else:
+            rows=await q("""INSERT INTO social_ledger(uid,item,delta)
             SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
             RETURNING id""",(uid,key,-price,uid,price))
-        notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
+            notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
     elif op=='activate':
         durations={'vip':0,'theme':0}
         if key not in durations:
@@ -170,4 +197,4 @@ async def social_api(app, uid, payload):
                 i=int(r['id'])
                 r['name']=names.get(i) or ('Ти' if i==uid else 'Невідома група' if kind=='groups' else 'Невідомий учасник')
                 r['isMe']=i==uid
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1])) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,achievements=achievements,shop=[dict(id=k,name=v[0],price=v[1],category=SHOP_CATEGORIES[k],rarity=shop_rarity(v[1]),**rp_shop_fields(k)) for k,v in SHOP.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
