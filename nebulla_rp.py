@@ -119,9 +119,9 @@ def install(dp):
         elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.from_user.is_bot and not m.reply_to_message.sender_chat:
             v=m.reply_to_message.from_user
             target=(v.id,v.full_name)
-        if not target: return await m.answer('Відповідай на повідомлення учасника або вкажи відомий @username.')
+        if not target: return
         if target[0]==u.id: return
-        if setting('ignore:'+str(target[0])): return await m.answer('Цей учасник вимкнув RP-дії щодо себе.')
+        if setting('ignore:'+str(target[0])): return
         now=time.monotonic()
         if now-cooldown.get(u.id,-100)<3: return
         cooldown[u.id]=now
