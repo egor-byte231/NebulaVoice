@@ -49,11 +49,9 @@ def link(uid,name):
 def install(dp):
     cooldown={}
     async def owned_photo(uid,name):
-        path=rp_photo_path(name)
-        if not path or not path.is_file(): return None
         try:
-            from nebulla_social import rp_photo_owned
-            return path if await rp_photo_owned(uid,name) else None
+            from nebulla_social import selected_rp_photo
+            return await selected_rp_photo(uid,name)
         except Exception:
             return None
     lock=asyncio.Lock()
