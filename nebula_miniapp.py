@@ -78,6 +78,7 @@ class MiniApp:
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
         app.router.add_get('/social', self.social_page)
+        app.router.add_get('/social/rp-photo/{filename}', self.social_rp_photo)
         app.router.add_post('/social/api', self.social_api)
         app.router.add_get('/detector', self.detector_page)
         app.router.add_post('/detector/check', self.detector_check)
@@ -347,6 +348,14 @@ class MiniApp:
             return web.json_response({'result':result,'sent':sent},headers={'Cache-Control':'no-store'})
         finally:
             self.detector_requests.pop(key,None)
+
+    async def social_rp_photo(self, request):
+        from nebulla_rp import RP_PHOTOS, RP_PHOTO_DIR
+        filename=request.match_info['filename']
+        if filename not in RP_PHOTOS.values(): raise web.HTTPNotFound()
+        path=RP_PHOTO_DIR / filename
+        if not path.is_file(): raise web.HTTPNotFound()
+        return web.FileResponse(path)
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
