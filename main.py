@@ -563,6 +563,19 @@ HELP_CHILDREN={'root':[('🎙 Транскрипція','audio'),('💬 Текс
 'admin':[('🤖 Керування ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('⭐ Premium групи','admin_pay')],
 'owner':[('🖥 Сервери та моделі','owner_servers'),('⚙️ Керування','owner_control'),('🧪 Тестування','owner_tests'),('🌙 Графік запитань','owner_questions'),('📈 Звіти','owner_reports')]}
 
+HELP_PAGES.update({
+'root':('🌌 Nebulla — головне меню','Обери функцію, щоб дізнатися, як нею користуватися. Адміністратори можуть керувати функціями групи в налаштуваннях.'),
+'rp':('💞 РП-команди','Напиши РП-команду у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, дякую, послати. Фотографії та нагороди доступні в Nebulla Social.'),
+'social':('🌌 Nebulla Social','/social — відкриття застосунку в ЛС.\nзп — випадкова зарплата 1–15 N-Coins раз на 3 години.\nбаланс — глобальний баланс.\nЩоденні та щотижневі завдання, інвентар, магазин і досягнення доступні в застосунку.'),
+'top':('🏆 Рейтинг','топ — глобальний рейтинг повідомлень за добу за Києвом. 20 учасників на сторінку. Адміністратори можуть налаштувати автовидалення та доступність команди.'),
+'admin':('⚙️ Налаштування групи','Обери функцію. Зміни застосовуються лише до цієї групи.'),
+'admin_top':('🏆 Налаштування топу','Керуй доступністю команди та часом автоматичного видалення.'),
+'admin_rp':('💞 Налаштування РП','Увімкни або вимкни РП-команди в цій групі.'),
+'admin_mafia':('🎭 Налаштування Мафії','Повна панель гри доступна через /mafiasettings у групі.'),
+})
+HELP_CHILDREN['root']=[('🎙 Транскрипція','audio'),('🤖 ШІ','text'),('🎵 Музика','music'),('🎭 Мафія','mafia'),('💞 РП-команди','rp'),('🌌 Social','social'),('🏆 Топ','top'),('🎲 Активність','activity'),('📊 Ліміти','limits'),('⭐ Premium','premium'),('📱 Mini App','mini'),('📋 Команди','commands'),('🔒 Приватність','privacy')]
+HELP_CHILDREN['admin']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('💞 РП','admin_rp'),('🏆 Топ','admin_top'),('🎭 Мафія','admin_mafia'),('⭐ Premium','admin_pay')]
+
 async def help_access(chat,user,admin_chat=None):
     owner=chat.type=='private' and user.id==OWNER and chat.id==user.id
     admin=False
@@ -585,7 +598,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     children=list(HELP_CHILDREN.get(page,[]))
     owner,admin,quiet=access
     if page=='root':
-        if admin: children.append(('🛡 Адміністрація групи','admin'))
+        if admin: children.append(('⚙️ Налаштування групи','admin'))
         if owner: children.append(('🔐 Власник бота','owner'))
         if quiet: children.append(('🤫 Тихе додавання','quiet'))
     rows=[]
@@ -616,6 +629,28 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
             body+='\n\nСтатус: '+('увімкнено' if active else 'вимкнено')
             action='off' if active else 'on'
             rows.append([InlineKeyboardButton(text='🔕 Вимкнути питання в групі' if active else '🔔 Увімкнути питання в групі',callback_data='helpnav:questions_'+action+'_'+page+(':'+str(admin_chat) if admin_chat is not None else ''))])
+    if page=='social':
+        rows.append([InlineKeyboardButton(text='🌌 Відкрити Nebulla Social',url='https://t.me/'+(miniapp.username or 'Nebulavcbot').lstrip('@')+'?start=social')])
+    if page in ('admin_ai','admin_rp','admin_top') and admin:
+        target=admin_chat if admin_chat is not None else chat_id
+        suffix=':'+str(admin_chat) if admin_chat is not None else ''
+        if target is not None and target<0:
+            if page=='admin_ai':
+                active=group_enabled(target)
+                body+='\n\nСтатус: '+('🟢 Увімкнено' if active else '🔴 Вимкнено')
+                rows.append([InlineKeyboardButton(text='Вимкнути ШІ та очистити історію' if active else 'Увімкнути ШІ',callback_data='helpnav:cfg_ai_'+('off' if active else 'on')+suffix)])
+            elif page=='admin_rp':
+                from nebulla_rp import setting
+                active=not setting('disabled:'+str(target))
+                body+='\n\nСтатус: '+('🟢 Увімкнено' if active else '🔴 Вимкнено')
+                rows.append([InlineKeyboardButton(text='Вимкнути РП' if active else 'Увімкнути РП',callback_data='helpnav:cfg_rp_'+('off' if active else 'on')+suffix)])
+            else:
+                active=top_enabled(target)
+                ttl=top_ttl(target)
+                body+='\n\nКоманда: '+('🟢 Увімкнено' if active else '🔴 Вимкнено')+'\nАвтовидалення: '+(str(ttl)+' сек.' if ttl else 'вимкнено')
+                rows.append([InlineKeyboardButton(text='Вимкнути топ' if active else 'Увімкнути топ',callback_data='helpnav:cfg_top_'+('off' if active else 'on')+suffix)])
+                for values in ((20,30,60),(120,300,0)):
+                    rows.append([InlineKeyboardButton(text=('Без видалення' if v==0 else str(v)+' сек.')+(' ✓' if ttl==v else ''),callback_data='helpnav:cfg_ttl_'+str(v)+suffix) for v in values])
     if page=='quiet':
         active=silent_add_enabled(user_id)
         rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
@@ -648,6 +683,41 @@ async def help_navigation(c:CallbackQuery):
         on=int(page.startswith('questions_on_'))
         icebreaker_set_enabled(target,on)
         page=page.split('_',2)[2]
+    if page.startswith('cfg_'):
+        target=admin_chat if admin_chat is not None else c.message.chat.id
+        if not access[1] or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
+        _,kind,value=page.split('_',2)
+        if kind=='ai' and value in ('on','off'):
+            with db:
+                if value=='on':
+                    db.execute('DELETE FROM text_disabled WHERE chat=?',(target,))
+                    db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(target,))
+                    db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(target,))
+                else:
+                    db.execute('INSERT OR IGNORE INTO text_disabled VALUES (?)',(target,))
+                    db.execute('DELETE FROM text_groups WHERE chat=?',(target,))
+            if value=='off':
+                async with history_lock:
+                    await local_query(history_session,'DELETE FROM chat_history WHERE chat=?',(target,))
+            else:
+                await bot.send_message(target,'🤖 ШІ увімкнено адміністратором. До 50 повідомлень можуть зберігатися та передаватися зовнішнім AI API для контексту. Не публікуйте конфіденційні дані.')
+            page='admin_ai'
+        elif kind=='rp' and value in ('on','off'):
+            from nebulla_rp import put
+            put('disabled:'+str(target),int(value=='off'))
+            page='admin_rp'
+        elif kind=='top' and value in ('on','off'):
+            top_enabled(target)
+            with db:
+                if value=='off': db.execute('INSERT OR IGNORE INTO social_top_disabled VALUES (?)',(target,))
+                else: db.execute('DELETE FROM social_top_disabled WHERE chat=?',(target,))
+            page='admin_top'
+        elif kind=='ttl' and value in ('0','20','30','60','120','300'):
+            top_ttl(target)
+            with db:
+                db.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(target,int(value)))
+            page='admin_top'
+        else: return await c.answer('Невідома дія.',show_alert=True)
     if page=='quiet_toggle':
         if not access[2]: return await c.answer('Недоступно',show_alert=True)
         active=silent_add_enabled(c.from_user.id)
@@ -657,7 +727,7 @@ async def help_navigation(c:CallbackQuery):
         page='quiet'
     if page=='personal_display' and (c.message.chat.type!='private' or c.message.chat.id!=c.from_user.id): return await c.answer('Недоступно',show_alert=True)
     if not help_allowed(page,access): return await c.answer('Недостатньо прав.',show_alert=True)
-    if c.message.chat.type in ('group','supergroup') and page.startswith('admin'):
+    if False and c.message.chat.type in ('group','supergroup') and page.startswith('admin'):
         body,keyboard=help_view(page,access,c.from_user.id,c.message.chat.id)
         try: await bot.send_message(c.from_user.id,body,parse_mode=None,reply_markup=keyboard)
         except TelegramBadRequest: return await c.answer('Спочатку відкрий @Nebulavcbot у ЛС та натисни /start.',show_alert=True)
