@@ -31,7 +31,7 @@ def db():
     c=sqlite3.connect('nebulla_rp.sqlite3')
     c.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER)')
     c.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS pending_actions (message_id INTEGER PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS pending_actions_v2 (message_id TEXT PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL)')
     return c
 def setting(key, default=0):
     with db() as c:
@@ -57,14 +57,14 @@ def install(dp):
     lock=asyncio.Lock()
     @dp.message.outer_middleware()
     async def rp_observe(handler,event,data):
-        if event.chat.id==CHAT:
+        if event.chat.type in ('group','supergroup'):
             remember(event.from_user)
             if event.reply_to_message:
                 remember(event.reply_to_message.from_user)
         return await handler(event,data)
     def matches(m):
         return bool(m.text and (m.text.strip().lower() in CONTROL or PATTERN.fullmatch(m.text.strip())))
-    async def send(bot,actor,target,i,history=()):
+    async def send(bot,chat_id,actor,target,i,history=()):
         row=ACTIONS[i]
         a,b=link(*actor),link(*target)
         phrase=PHRASES[row[0]].format(a=a,b=b)+'.'
@@ -80,14 +80,14 @@ def install(dp):
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ACTIONS[j][2]+' '+ACTIONS[j][0],callback_data=f'rp:{j}') for j in choices]])
         photo=await owned_photo(actor[0],row[0])
         if photo:
-            msg=await bot.send_photo(CHAT,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+            msg=await bot.send_photo(chat_id,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
         else:
-            msg=await bot.send_message(CHAT,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+            msg=await bot.send_message(chat_id,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
         now=time.time()
         with db() as conn:
-            conn.execute('DELETE FROM pending_actions WHERE created<=?',(now-RP_TTL,))
-            conn.execute('INSERT OR REPLACE INTO pending_actions VALUES (?,?,?)',(msg.message_id,now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
-    @dp.message(F.chat.id==CHAT,F.text,matches)
+            conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
+            conn.execute('INSERT OR REPLACE INTO pending_actions_v2 VALUES (?,?,?)',(str(chat_id)+':'+str(msg.message_id),now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text,matches)
     async def rp_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
@@ -98,11 +98,11 @@ def install(dp):
             if raw in ('!ігнор рп','!зняти ігнор рп'):
                 put('ignore:'+str(u.id),int(raw=='!ігнор рп'))
                 return await m.answer('Налаштування збережено.')
-            member=await m.bot.get_chat_member(CHAT,u.id)
+            member=await m.bot.get_chat_member(m.chat.id,u.id)
             if member.status not in ('administrator','creator'): return await m.answer('Лише адміністратор.')
-            put('disabled',int(raw=='!вимкнути рп'))
-            return await m.answer('RP вимкнено.' if setting('disabled') else 'RP увімкнено.')
-        if setting('disabled'): return
+            put('disabled:'+str(m.chat.id),int(raw=='!вимкнути рп'))
+            return await m.answer('RP вимкнено.' if setting('disabled:'+str(m.chat.id)) else 'RP увімкнено.')
+        if setting('disabled:'+str(m.chat.id)): return
         match=PATTERN.fullmatch(raw)
         if not match: return
         i=ALIASES[match.group(1)]
@@ -112,7 +112,7 @@ def install(dp):
                 rows=c.execute('SELECT id,name FROM users WHERE username=?',(match.group(2)[1:],)).fetchall()
             if len(rows)==1:
                 try:
-                    member=await m.bot.get_chat_member(CHAT,rows[0][0])
+                    member=await m.bot.get_chat_member(m.chat.id,rows[0][0])
                     if member.status not in ('left','kicked') and not member.user.is_bot and (member.user.username or '').lower()==match.group(2)[1:]:
                         target=(member.user.id,member.user.full_name)
                 except Exception: pass
@@ -125,13 +125,13 @@ def install(dp):
         now=time.monotonic()
         if now-cooldown.get(u.id,-100)<3: return
         cooldown[u.id]=now
-        await send(m.bot,(u.id,u.full_name),target,i)
+        await send(m.bot,m.chat.id,(u.id,u.full_name),target,i)
     @dp.callback_query(F.data.startswith('rp:'))
     async def rp_callback(c):
-        if not c.message or c.message.chat.id!=CHAT: return await c.answer('Недоступно.',show_alert=True)
+        if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer('Недоступно.',show_alert=True)
         async with lock:
             with db() as conn:
-                stored=conn.execute('SELECT payload FROM pending_actions WHERE message_id=?',(c.message.message_id,)).fetchone()
+                stored=conn.execute('SELECT payload FROM pending_actions_v2 WHERE message_id=?',(str(c.message.chat.id)+':'+str(c.message.message_id),)).fetchone()
             item=json.loads(stored[0]) if stored else None
             if not item:
                 if time.time()-c.message.date.timestamp()>=RP_TTL:
@@ -140,14 +140,14 @@ def install(dp):
             if time.time()-item[3]>=RP_TTL: return await c.answer('Дія застаріла.',show_alert=True)
             actor,target,choices,_,history=item
             if c.from_user.id!=target[0]: return await c.answer('Ця кнопка для іншого учасника.',show_alert=True)
-            if setting('disabled') or setting('ignore:'+str(actor[0])): return await c.answer('Дія недоступна.',show_alert=True)
+            if setting('disabled:'+str(c.message.chat.id)) or setting('ignore:'+str(actor[0])): return await c.answer('Дія недоступна.',show_alert=True)
             if c.data not in {f'rp:{k}' for k in choices}: return await c.answer()
             j=int(c.data.split(':')[1])
             now=time.monotonic()
             if now-cooldown.get(target[0],-100)<3: return await c.answer('Зачекай 3 секунди.')
             cooldown[target[0]]=now
             with db() as conn:
-                conn.execute('DELETE FROM pending_actions WHERE message_id=?',(c.message.message_id,))
+                conn.execute('DELETE FROM pending_actions_v2 WHERE message_id=?',(str(c.message.chat.id)+':'+str(c.message.message_id),))
         await c.answer()
         await c.message.edit_reply_markup(reply_markup=None)
-        await send(c.bot,target,actor,j,history)
+        await send(c.bot,c.message.chat.id,target,actor,j,history)
