@@ -617,6 +617,10 @@ def help_allowed(page,access):
     owner,admin,quiet=access
     return page in HELP_PAGES and (not page.startswith('owner') or owner) and (not page.startswith('admin') or admin) and (page!='quiet' or quiet)
 
+def ai_trigger_enabled(chat,kind):
+    db.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(chat,kind))')
+    return bool(db.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,kind)).fetchone())
+
 def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     title,body=HELP_PAGES[page]
     if page=='mafia' and user_id==OWNER: body+='\n\n🔐 ТЕСТУВАННЯ ВЛАСНИКА\n/mafiatest або /mafia — тестові партії з ботами.'
@@ -665,6 +669,10 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         if target is not None and target<0:
             if page=='admin_ai':
                 active=group_enabled(target)
+                body+='\n\nЗавжди доступні: звернення Небулла, @Nebulavcbot та відповіді у діалозі випадкового питання (коли ШІ увімкнено).'
+                for kind,label in [('reply','Відповіді на інші повідомлення бота'),('voice','Голосові відповіді на інші повідомлення бота')]:
+                    enabled=ai_trigger_enabled(target,kind)
+                    rows.append([InlineKeyboardButton(text=('🟢 ' if enabled else '🔴 ')+label,callback_data='helpnav:cfg_trigger_'+kind+suffix)])
                 body+='\n\nСтатус: '+('🟢 Увімкнено' if active else '🔴 Вимкнено')
                 rows.append([InlineKeyboardButton(text='Вимкнути ШІ та очистити історію' if active else 'Увімкнути ШІ',callback_data='helpnav:cfg_ai_'+('off' if active else 'on')+suffix)])
             elif page=='admin_rp':
@@ -715,7 +723,13 @@ async def help_navigation(c:CallbackQuery):
         target=admin_chat if admin_chat is not None else c.message.chat.id
         if not access[1] or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
         _,kind,value=page.split('_',2)
-        if kind=='ai' and value in ('on','off'):
+        if kind=='trigger' and value in ('reply','voice'):
+            enabled=ai_trigger_enabled(target,value)
+            with db:
+                if enabled: db.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(target,value))
+                else: db.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(target,value))
+            page='admin_ai'
+        elif kind=='ai' and value in ('on','off'):
             with db:
                 if value=='on':
                     db.execute('DELETE FROM text_disabled WHERE chat=?',(target,))
@@ -7918,8 +7932,11 @@ async def handle_ai_text(m,raw):
     ))
     mentioned=bool(re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I))
     named=bool(re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*',raw,re.I))
-    if group and mentioned and not (named or replied): return
-    mentioned=named or (mentioned and not group)
+    mentioned=named or mentioned
+    if group and not (mentioned or icebreaker):
+        if not replied: return
+        kind='voice' if (m.voice or m.video_note or m.audio) else 'reply'
+        if not ai_trigger_enabled(chat,kind): return
     if group:
         db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
         db.commit()
@@ -7928,7 +7945,7 @@ async def handle_ai_text(m,raw):
             db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
             db.commit()
     if group and reply and reply.from_user and reply.from_user.id==bot.id and (reply.text or '').startswith('🏆 Топ активних користувачів за сьогодні'): return
-    if not (mentioned or replied): return
+    if not (mentioned or replied or icebreaker): return
     question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
     if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
     if not question: return
