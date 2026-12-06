@@ -6,3 +6,4 @@ ytmusicapi>=1.8,<2
 Pillow>=10,<13
 numpy>=1.26,<3
 c2pa-python
+edge-tts>=7,<8
