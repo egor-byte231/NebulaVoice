@@ -4759,23 +4759,26 @@ async def owner_action(c:CallbackQuery):
     if c.data=='owner:server':
         return await rich_stats_send(c.message,await server_status_text(),edit=True,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:server')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
     if c.data=='owner:tts':
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-        day=datetime.now(ZoneInfo('Europe/Kyiv')).date().isoformat()
+        from datetime import datetime as tts_datetime
+        from zoneinfo import ZoneInfo as TTSZoneInfo
+        day=tts_datetime.now(TTSZoneInfo('Europe/Kyiv')).date().isoformat()
         lines=['🗣 Статистика голосових озвучок']
         for label, prefix in [('Сьогодні',day),('Цей місяць',day[:7])]:
             rows=db.execute('SELECT model,status,COUNT(*),COALESCE(SUM(chars),0),COALESCE(SUM(credits),0) FROM morning_tts_usage WHERE day LIKE ? GROUP BY model,status',(prefix+'%',)).fetchall()
             paid=[r for r in rows if r[0].startswith('eleven')]
             lines.extend(['',label+':',f'Запити ElevenLabs: {sum(r[2] for r in paid)}',f'Успішні: {sum(r[2] for r in paid if r[1]=="success")}',f'Помилки / незавершені: {sum(r[2] for r in paid if r[1]!="success")}',f'Символи (успішні): {sum(r[3] for r in paid if r[1]=="success")}',f'Кредити (за API або оцінка): {sum(r[4] for r in paid)}',f'Edge TTS: {sum(r[2] for r in rows if r[0]=="edge")}',f'Повторне використання кешу: {sum(r[2] for r in rows if r[0]=="cache")}'])
         monthly=db.execute("SELECT COALESCE(SUM(credits),0) FROM morning_tts_usage WHERE day LIKE ? AND model LIKE 'eleven%' AND status='success'",(day[:7]+'%',)).fetchone()[0]
-        import os
         try:
             quota=max(0,int(os.getenv('ELEVENLABS_MONTHLY_CREDITS','10000')))
         except ValueError:
             quota=10000
         remaining=max(0,quota-monthly)
         lines.extend(['','⏱ Орієнтовний час озвучки (Flash v2.5):',f'Витрачено: {monthly/500:.1f} хв',f'Залишилось: {remaining/500:.1f} хв',f'Кредитів залишилось за локальним обліком: {remaining:,} / {quota:,}','Оцінка: 500 кредитів ≈ 1 хв. Не фактичний баланс акаунта.','Облік з моменту оновлення; тестові Flash-запити та сторонні витрати не включені.'])
-        return await c.message.edit_text('\n'.join(lines),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:tts')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
+        try:
+            return await c.message.edit_text('\n'.join(lines),parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:tts')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
+        except TelegramBadRequest as error:
+            if 'message is not modified' not in str(error).lower(): raise
+        return
     if c.data=='owner:back':
         return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
     if c.data=='owner:load' or c.data.startswith('owner:load:'): return await load_action(c)
