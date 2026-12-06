@@ -170,7 +170,7 @@ async def social_api(app, uid, payload):
             SHOP[k]=(name.capitalize()+' · Легендарне',500)
             SHOP_CATEGORIES[k]='RP-команди'
     op, key = payload.get('op'), payload.get('id')
-    if op not in ('view','claim','claim_all','buy','daily','daily_swap','activate','select_rp') or (op in ('claim','buy','activate','select_rp') and not isinstance(key,str)):
+    if op not in ('view','claim','claim_all','buy','buy_bulk','daily','daily_swap','activate','select_rp') or (op in ('claim','buy','buy_bulk','activate','select_rp') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
     q=app.query
     await q("""CREATE TABLE IF NOT EXISTS social_ledger (
@@ -236,21 +236,36 @@ async def social_api(app, uid, payload):
                 WHERE uid=? AND day=? AND slot=? AND done<? AND swaps<3 AND swaps=? RETURNING slot""",(random.choice(pool),uid,task_day,slot,target,task['swaps']))
             notice='Завдання замінено.' if changed else 'Заміна недоступна.'
         tasks=await daily_tasks(q,uid,task_day)
-    elif op=='buy':
+    elif op in ('buy','buy_bulk'):
         if key in RP_ROULETTES or key in LEGEND_ROULETTES:
             legendary=key in LEGEND_ROULETTES
             price=500 if legendary else 100
             pool=[('legend:' if legendary else 'rp:')+n for n in (LEGEND_ROULETTES if legendary else RP_ROULETTES)[key]]
             if not all(item_path(n).is_file() for n in pool):
                 raise web.HTTPBadRequest(text='Фото ще не завантажені')
-            rows=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                SELECT ?, 'purchase:'||pool.item,pool.item,? FROM (
-                    SELECT value AS item FROM json_each(?)
-                ) AS pool WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=pool.item AND l.delta<0)
-                AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-                ORDER BY random() LIMIT 1 RETURNING item""",(uid,-price,__import__('json').dumps(pool,ensure_ascii=False),uid,uid,price))
-            notice='Випало: '+rows[0]['item'].split(':',1)[1] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
-            reward=rows[0]['item'] if rows else None
+            if op=='buy_bulk':
+                discounted=price*9//10
+                rows=await q("""WITH available AS MATERIALIZED (
+                    SELECT DISTINCT value AS item FROM json_each(?) AS p
+                    WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=p.value AND l.delta<0)
+                ), chosen AS MATERIALIZED (
+                    SELECT item FROM available ORDER BY random() LIMIT 10
+                )
+                INSERT INTO social_ledger(uid,ref,item,delta)
+                SELECT ?, 'purchase:'||item,item,? FROM chosen
+                WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?) >=
+                    (SELECT COUNT(*) FROM chosen)*?
+                RETURNING item""",(__import__('json').dumps(pool,ensure_ascii=False),uid,uid,-discounted,uid,discounted))
+                notice=('Отримано '+str(len(rows))+' фото за '+str(len(rows)*discounted)+' N-Coins: '+', '.join(r['item'].split(':',1)[1] for r in rows)) if rows else 'Колекцію зібрано або недостатньо N-Coins.'
+            else:
+                rows=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                    SELECT ?, 'purchase:'||pool.item,pool.item,? FROM (
+                        SELECT value AS item FROM json_each(?)
+                    ) AS pool WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=pool.item AND l.delta<0)
+                    AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+                    ORDER BY random() LIMIT 1 RETURNING item""",(uid,-price,__import__('json').dumps(pool,ensure_ascii=False),uid,uid,price))
+                notice='Випало: '+rows[0]['item'].split(':',1)[1] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
+                reward=rows[0]['item'] if rows else None
         elif key not in RP_ROULETTES and key not in LEGEND_ROULETTES:
             raise web.HTTPBadRequest()
         else:
