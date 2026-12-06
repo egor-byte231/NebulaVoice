@@ -188,11 +188,15 @@ def music_match_score(song, query):
 
 
 async def find_youtube_song(query):
+    fallback = None
     transliterated = ' '.join(music_tokens(query))
     queries = list(dict.fromkeys((query, transliterated, transliterated.replace('badaboom', 'bada boom'), transliterated.replace('badaboom', 'bada bum'))))
     def rank(candidates):
+        nonlocal fallback
         ranked = sorted(candidates, key=lambda song: music_match_score(song, query), reverse=True)
         logging.info('Music catalog candidates: %s', [(song.get('title'), music_match_score(song, query)) for song in ranked[:10]])
+        if ranked and (fallback is None or music_match_score(ranked[0],query)>music_match_score(fallback,query)):
+            fallback=ranked[0]
         return ranked[0] if ranked and music_match_score(ranked[0], query) >= 70 else None
 
     def search():
@@ -218,6 +222,8 @@ async def find_youtube_song(query):
     except Exception:
         logging.warning('YouTube Music catalog unavailable; trying YouTube')
 
+    if fallback is not None:
+        return fallback
     local = Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp'
     downloader = str(local) if local.is_file() else 'yt-dlp'
     for variant in queries[:2]:
@@ -254,7 +260,7 @@ async def find_youtube_song(query):
         best = rank(candidates)
         if best:
             return best
-    return None
+    return fallback
 
 
 def song_title(title):
@@ -683,7 +689,7 @@ async def send_identity(message, db, key, query, track_id, reply_markup):
 
 ARCHIVE_INDEXED = set()
 
-def archive_match(db, bot_id, query):
+def archive_match(db, bot_id, query, relaxed=False):
     from difflib import SequenceMatcher
     q=music_tokens(query)
     if not q: return None
@@ -720,9 +726,13 @@ def archive_match(db, bot_id, query):
     ranked=[]
     for ident,title,performer in db.execute('SELECT track_id,title,performer FROM music_track_identity WHERE bot_id=?',(bot_id,)):
         n=score(title,performer)
-        if n>=90: ranked.append((n,ident))
+        if relaxed:
+            words=music_tokens((title or '')+' '+(performer or ''))
+            if words:
+                n=max(n,round(100*sum(max(SequenceMatcher(None,w,v,autojunk=False).ratio() for v in words) for w in q)/len(q)))
+        if n>=(1 if relaxed else 80): ranked.append((n,ident))
     ranked.sort(reverse=True)
-    if ranked and (len(ranked)==1 or ranked[0][0]-ranked[1][0]>=5): return ranked[0][1]
+    if ranked: return ranked[0][1]
     return None
 
 def index_archive(db, bot_id):
@@ -914,6 +924,12 @@ async def download_music(message: Message, query: str, key, owner_id, reply_mark
                 logging.warning('YouTube music search failed (%s)', type(error).__name__)
                 failed.append(f'YouTube Music: {music_error_detail(error)}')
 
+            if db is not None:
+                match=archive_match(db,key[0],query,relaxed=True)
+                if match:
+                    async with QUERY_LOCKS.setdefault(identity_key(key[0],match),asyncio.Lock()):
+                        result=await send_identity(message,db,key,'',match,reply_markup)
+                        if result: return result
             if upload_failed:
                 await report_music_error(message, owner_id, failed)
                 await message.reply(MUSIC_UNAVAILABLE)
