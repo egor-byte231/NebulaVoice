@@ -213,9 +213,9 @@ def install(dp, db, bot, owner):
         text=re.sub(r'\b([1-9]|[12]\d|3[01])\s+('+'|'.join(MONTHS)+r')\b',lambda m:ordinal(int(m[1]),'е')+' '+m[2],text)
         return text
 
-    async def prepare_media(now, text):
+    async def prepare_media(now, text, special=False):
         media_dir.mkdir(parents=True, exist_ok=True)
-        day = now.date().isoformat()
+        day = now.date().isoformat() + ('-nicholas' if special else '')
         photo = media_dir / (day+'.jpg')
         plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
@@ -223,7 +223,7 @@ def install(dp, db, bot, owner):
         voice = media_dir / (day+'-daily.mp3')
         marker = media_dir / (day+'-eleven-attempt')
         script = media_dir / (day+'-daily.html')
-        if not photo.exists():
+        if not special and not photo.exists():
             try:
                 photo.write_bytes(await asyncio.to_thread(render_card, now))
             except Exception:
@@ -379,6 +379,7 @@ def install(dp, db, bot, owner):
     async def monitor(session):
         prepared_day=None
         payload=None
+        special_payload=None
         while True:
             try:
                 now=datetime.now(TZ)
@@ -387,6 +388,11 @@ def install(dp, db, bot, owner):
                     async with lock:
                         if prepared_day!=day or payload is None:
                             payload=await prepare(session,now)
+                            special_payload=None
+                            if day=='2026-12-06':
+                                special_text="🎁 <b>Вітаю всіх із Днем святого Миколая!</b>\n\nНехай це чудове свято наповнить ваші серця теплом, радістю та вірою в дива. Бажаю кожному міцного здоров'я, щирої любові, щастя та здійснення найзаповітніших мрій!\n\nНехай Святий Миколай принесе у ваші домівки затишок і добробут, а Україні — мир та спокій. 🇺🇦\n\nБережіть себе та своїх близьких, даруйте добро й ніколи не переставайте вірити в дива! ✨\n\nЗ любов'ю та найтеплішими побажаннями,\nваша Nebulla 💜"
+                                _, special_voice=await prepare_media(now,special_text,special=True)
+                                special_payload=(special_text,None,special_voice)
                             prepared_day=day
                         now=datetime.now(TZ)
                         if now.hour==7:
@@ -416,6 +422,8 @@ def install(dp, db, bot, owner):
                                                     db.commit()
                                                     return
                                                 await scheduled_delivery(day,chat,payload)
+                                                if special_payload:
+                                                    await scheduled_delivery(day+'-nicholas',chat,special_payload)
                                                 db.execute('INSERT OR IGNORE INTO morning_delivery VALUES (?,?)',(day,chat))
                                                 db.commit()
                                                 logging.info('Morning greeting delivered to %s',chat)
