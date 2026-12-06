@@ -4613,7 +4613,7 @@ def music_stats_view(period):
 
 
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🗣 Статистика озвучок',callback_data='owner:tts')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -4758,6 +4758,17 @@ async def owner_action(c:CallbackQuery):
         return
     if c.data=='owner:server':
         return await rich_stats_send(c.message,await server_status_text(),edit=True,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:server')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
+    if c.data=='owner:tts':
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        day=datetime.now(ZoneInfo('Europe/Kyiv')).date().isoformat()
+        lines=['🗣 Статистика голосових озвучок']
+        for label, prefix in [('Сьогодні',day),('Цей місяць',day[:7])]:
+            rows=db.execute('SELECT model,status,COUNT(*),COALESCE(SUM(chars),0),COALESCE(SUM(credits),0) FROM morning_tts_usage WHERE day LIKE ? GROUP BY model,status',(prefix+'%',)).fetchall()
+            paid=[r for r in rows if r[0].startswith('eleven')]
+            lines.extend(['',label+':',f'Запити ElevenLabs: {sum(r[2] for r in paid)}',f'Успішні: {sum(r[2] for r in paid if r[1]=="success")}',f'Помилки / незавершені: {sum(r[2] for r in paid if r[1]!="success")}',f'Символи (успішні): {sum(r[3] for r in paid if r[1]=="success")}',f'Кредити (за API або оцінка): {sum(r[4] for r in paid)}',f'Edge TTS: {sum(r[2] for r in rows if r[0]=="edge")}',f'Повторне використання кешу: {sum(r[2] for r in rows if r[0]=="cache")}'])
+        lines.extend(['','Облік з моменту оновлення; тестові Flash-запити та сторонні витрати не включені.'])
+        return await c.message.edit_text('\n'.join(lines),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:tts')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]]))
     if c.data=='owner:back':
         return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
     if c.data=='owner:load' or c.data.startswith('owner:load:'): return await load_action(c)
