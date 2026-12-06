@@ -170,7 +170,7 @@ def install(dp, db, bot, owner):
         photo = media_dir / (day+'.jpg')
         plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
-        digest = hashlib.sha256(plain.encode()).hexdigest()[:16]
+        digest = hashlib.sha256(('ostap-news-v1:'+plain).encode()).hexdigest()[:16]
         voice = media_dir / (day+'-'+digest+'.mp3')
         if not photo.exists():
             try:
@@ -182,7 +182,7 @@ def install(dp, db, bot, owner):
                 import edge_tts
                 tmp = voice.with_suffix('.tmp')
                 try:
-                    await asyncio.wait_for(edge_tts.Communicate(plain, 'uk-UA-PolinaNeural').save(str(tmp)), timeout=45)
+                    await asyncio.wait_for(edge_tts.Communicate(plain, 'uk-UA-OstapNeural', rate='+5%', pitch='-8Hz').save(str(tmp)), timeout=45)
                     if tmp.stat().st_size == 0:
                         raise ValueError('Empty TTS audio')
                     tmp.replace(voice)
