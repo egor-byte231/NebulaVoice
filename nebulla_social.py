@@ -1,6 +1,7 @@
 """Owner-only social beta. Uses existing authenticated Mini App events."""
 from datetime import datetime, timezone, timedelta
 import asyncio
+import logging
 import time
 import random
 from zoneinfo import ZoneInfo
@@ -117,13 +118,38 @@ def task_reward(day):
     return 125 if day.startswith('week:') else 50
 def task_target(day):
     return 5 if day.startswith('week:') else 1
-async def daily_tasks(q,uid,day):
+async def task_schema(q):
     await q("""CREATE TABLE IF NOT EXISTS social_daily_rp (uid INTEGER, day TEXT, slot INTEGER, action TEXT NOT NULL, swaps INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(uid,day,slot), UNIQUE(uid,day,action))""")
+async def daily_tasks(q,uid,day):
+    await task_schema(q)
     existing=await q('SELECT * FROM social_daily_rp WHERE uid=? AND day=? ORDER BY slot',(uid,day))
     if not existing:
-        actions=random.sample(DAILY_POOL,3)
+        weekly=day.startswith('week:')
+        previous=(datetime.fromisoformat(day[5:] if weekly else day).date()-timedelta(days=7 if weekly else 1)).isoformat()
+        if weekly: previous='week:'+previous
+        old=await q('SELECT action FROM social_daily_rp WHERE uid=? AND day=?',(uid,previous))
+        excluded={row['action'] for row in old}
+        actions=random.sample([action for action in DAILY_POOL if action not in excluded],3)
         await q('INSERT OR IGNORE INTO social_daily_rp(uid,day,slot,action) VALUES (?,?,?,?),(?,?,?,?),(?,?,?,?)',tuple(v for i,a in enumerate(actions) for v in (uid,day,i,a)))
     return await q('SELECT * FROM social_daily_rp WHERE uid=? AND day=? ORDER BY slot',(uid,day))
+async def social_task_monitor(q):
+    completed=None
+    while True:
+        try:
+            periods=(daily_date(),weekly_date())
+            if periods!=completed:
+                await task_schema(q)
+                users=await q('SELECT DISTINCT uid FROM social_daily_rp WHERE uid>0')
+                for row in users:
+                    for period in periods:
+                        await daily_tasks(q,row['uid'],period)
+                    await asyncio.sleep(0)
+                completed=periods
+                logging.info('Social tasks prepared for %s users: %s',len(users),periods)
+        except Exception:
+            logging.exception('Social task background refresh failed')
+        await asyncio.sleep(5)
+
 async def record_daily_rp(uid,action):
     if _rp_query is None: return
     for day in (daily_date(),weekly_date()):
