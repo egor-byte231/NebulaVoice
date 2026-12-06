@@ -39,7 +39,7 @@ async def selected_rp_photo(uid,name):
         rows=await _rp_query('SELECT item FROM social_rp_selection WHERE uid=? AND name=?',(uid,name))
     except Exception:
         rows=[]
-    keys=([rows[0]['item']] if rows else [])+['rp:'+name,'legend:'+name]
+    keys=([rows[0]['item']] if rows else [])+['legend:'+name,'rp:'+name]
     for key in keys:
         if key.startswith('legend:') and name not in LEGEND_NAMES: continue
         if await _rp_query('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 LIMIT 1',(uid,key)):
@@ -181,6 +181,13 @@ async def social_api(app, uid, payload):
     await q('INSERT OR IGNORE INTO social_release VALUES (1,?)',(int(time.time()),))
     release=(await q('SELECT started FROM social_release WHERE id=1'))[0]['started']
     await q('CREATE TABLE IF NOT EXISTS social_rp_selection (uid INTEGER NOT NULL,name TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(uid,name))')
+    await q('CREATE TABLE IF NOT EXISTS social_rp_priority_migration (uid INTEGER PRIMARY KEY)')
+    await q("""INSERT INTO social_rp_selection(uid,name,item)
+        SELECT DISTINCT uid,substr(item,8),item FROM social_ledger
+        WHERE uid=? AND item LIKE 'legend:%' AND delta<0
+        AND NOT EXISTS (SELECT 1 FROM social_rp_priority_migration WHERE uid=?)
+        ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item""",(uid,uid))
+    await q('INSERT OR IGNORE INTO social_rp_priority_migration VALUES (?)',(uid,))
     now=datetime.now(timezone.utc)
     ts=int(now.timestamp())
     day=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
@@ -274,6 +281,10 @@ async def social_api(app, uid, payload):
             SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
             RETURNING id""",(uid,key,-price,uid,price))
             notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
+        if key in LEGEND_ROULETTES:
+            for row in rows:
+                item=row['item']
+                await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,item.split(':',1)[1],item))
     elif op=='select_rp':
         if not key.startswith(('rp:','legend:')) or key not in SHOP or not await q('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0',(uid,key)):
             raise web.HTTPBadRequest()
@@ -331,7 +342,7 @@ async def social_api(app, uid, payload):
     for legendary,groups in [(False,RP_ROULETTES),(True,LEGEND_ROULETTES)]:
         for i,(k,names) in enumerate(groups.items(),1):
             keys=[('legend:' if legendary else 'rp:')+n for n in names]
-            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'rp:'+n if 'rp:'+n in owned else 'legend:'+n)==x) for x,n in zip(keys,names)]))
+            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'legend:'+n if 'legend:'+n in owned else 'rp:'+n)==x) for x,n in zip(keys,names)]))
     daily_views={}
     for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
         goal=task_target(period_day)
