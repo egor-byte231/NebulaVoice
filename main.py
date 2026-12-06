@@ -10,9 +10,17 @@ async def telegram_retry(make_request, bot, method):
             return await make_request(bot, method)
         except TelegramRetryAfter as error:
             logging.warning('Telegram rate limit: %s; retry_after=%s; attempt=%s', type(method).__name__, error.retry_after, attempt+1)
-            if attempt == 3 or type(method).__name__ in ('GetUpdates', 'AnswerPreCheckoutQuery'):
+            if type(method).__name__ == 'AnswerPreCheckoutQuery':
                 raise
-            await asyncio.sleep(max(1, error.retry_after)+0.25)
+            # Honor Telegram cooldown for polling, including the final failed attempt.
+            if type(method).__name__ == 'GetUpdates':
+                await asyncio.sleep(max(1, error.retry_after) + 0.25)
+                if attempt == 3:
+                    raise
+                continue
+            if attempt == 3:
+                raise
+            await asyncio.sleep(max(1, error.retry_after) + 0.25)
 
 from aiogram.filters import Command
 from aiogram.types import ChatMemberUpdated, Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery
