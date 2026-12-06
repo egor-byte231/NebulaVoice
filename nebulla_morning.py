@@ -1,4 +1,4 @@
-"""Owner-only pilot of daily morning greetings."""
+"""Daily morning greetings for active groups."""
 import asyncio
 import html
 import logging
@@ -13,18 +13,18 @@ from aiogram.types import BufferedInputFile
 from email.utils import parsedate_to_datetime
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from aiogram.exceptions import TelegramRetryAfter, TelegramForbiddenError, TelegramBadRequest
 from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-CHAT = -1003926014033
 TZ = ZoneInfo('Europe/Kyiv')
 DAYS = 'понеділок вівторок середа четвер п’ятниця субота неділя'.split()
 MONTHS = 'січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня'.split()
 
 def install(dp, db, bot, owner):
-    db.execute('CREATE TABLE IF NOT EXISTS morning_pilot (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL, last_day TEXT)')
-    db.execute('INSERT OR IGNORE INTO morning_pilot VALUES (1,0,NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS morning_delivery (day TEXT, chat INTEGER, PRIMARY KEY(day,chat))')
+    db.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
     db.commit()
     lock = asyncio.Lock()
     db.execute('CREATE TABLE IF NOT EXISTS morning_source_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)')
@@ -227,66 +227,88 @@ def install(dp, db, bot, owner):
                 p.unlink(missing_ok=True)
         return photo, voice
 
-    async def send(session, now):
+    async def prepare(session, now):
         day = now.date().isoformat()
         saved = media_dir / (day+'-daily.html')
         audio = media_dir / (day+'-daily.mp3')
         result = (saved.read_text(encoding='utf-8'), None) if saved.exists() and audio.exists() else await content(session, now)
         if result is None:
             logging.warning('Morning greeting skipped: no sourced content')
-            return False
+            return None
         text, keyboard = result
         try:
             photo, voice = await prepare_media(now, text)
         except Exception:
             logging.exception('Morning media preparation failed')
             photo = voice = None
-        if photo and photo.exists():
-            try:
-                await bot.send_photo(CHAT, BufferedInputFile(photo.read_bytes(), filename='morning.jpg'))
-            except Exception:
-                logging.exception('Morning photo delivery failed')
-        if voice and voice.exists():
-            try:
-                if len(html.unescape(re.sub(r'<[^>]+>', '', text)).encode('utf-16-le')) // 2 <= 1024:
-                    await bot.send_voice(CHAT, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'), caption=text, parse_mode='HTML')
-                    return True
-                await bot.send_voice(CHAT, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'))
-            except Exception:
-                logging.exception('Morning voice delivery failed')
-        await bot.send_message(CHAT,text,parse_mode='HTML')
-        return True
+        return text, photo, voice
 
-    @dp.message(Command('morning','morning_on','morning_off','morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,CHAT}))
+    async def deliver(chat, text, photo, voice):
+        if photo and photo.exists():
+            await bot.send_photo(chat, BufferedInputFile(photo.read_bytes(), filename='morning.jpg'))
+        if voice and voice.exists():
+            if len(html.unescape(re.sub(r'<[^>]+>', '', text)).encode('utf-16-le')) // 2 <= 1024:
+                await bot.send_voice(chat, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'), caption=text, parse_mode='HTML')
+                return
+            await bot.send_voice(chat, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'))
+        await bot.send_message(chat,text,parse_mode='HTML')
+
+    @dp.message(Command('morning','morning_on','morning_off'), F.chat.type.in_({'group','supergroup'}))
     async def command(message):
         cmd=message.text.split()[0].split('@')[0]
-        if cmd=='/morning_test':
-            import aiohttp
-            async with lock:
-                async with aiohttp.ClientSession() as session:
-                    sent = await send(session,datetime.now(TZ))
-            await message.answer('Тест надіслано в тестову групу.' if sent else 'Немає доступних даних із джерел. Привітання не надіслано.')
-            return
-        if cmd in ('/morning_on','/morning_off'):
-            db.execute('UPDATE morning_pilot SET enabled=? WHERE id=1',(int(cmd=='/morning_on'),))
+        if cmd != '/morning':
+            member = await bot.get_chat_member(message.chat.id,message.from_user.id)
+            if member.status not in ('creator','administrator'):
+                await message.answer('Це налаштування доступне адміністраторам групи.')
+                return
+            if cmd == '/morning_off':
+                db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(message.chat.id,))
+            else:
+                db.execute('DELETE FROM morning_disabled WHERE chat=?',(message.chat.id,))
             db.commit()
-        enabled=db.execute('SELECT enabled FROM morning_pilot WHERE id=1').fetchone()[0]
-        await message.answer(('Ранкові привітання: увімкнено' if enabled else 'Ранкові привітання: вимкнено')+'\n07:00 за Києвом\n/morning_on — увімкнути\n/morning_off — вимкнути\n/morning_test — тест')
+        disabled=db.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(message.chat.id,)).fetchone()
+        await message.answer(('Ранкові привітання: вимкнено' if disabled else 'Ранкові привітання: увімкнено')+'\n08:00 за Києвом\n/morning_on — увімкнути\n/morning_off — вимкнути')
 
     async def monitor(session):
         while True:
             try:
                 now=datetime.now(TZ)
                 day=now.date().isoformat()
-                async with lock:
-                    enabled,last=db.execute('SELECT enabled,last_day FROM morning_pilot WHERE id=1').fetchone()
-                    if enabled and now.hour==7 and last!=day:
-                        if not await send(session,now):
-                            await asyncio.sleep(30)
-                            continue
-                        db.execute('UPDATE morning_pilot SET last_day=? WHERE id=1',(day,))
-                        db.commit()
+                if now.hour==8:
+                    async with lock:
+                        candidates={r[0] for r in db.execute('SELECT chat FROM publication_membership WHERE present=1 AND chat<0')}
+                        for table in ('text_groups','text_group_usage','group_overview_daily','broadcast_chats'):
+                            candidates.update(r[0] for r in db.execute(f'SELECT DISTINCT chat FROM {table} WHERE chat<0'))
+                        candidates.difference_update(r[0] for r in db.execute('SELECT chat FROM publication_membership WHERE present=0'))
+                        candidates.difference_update(r[0] for r in db.execute('SELECT chat FROM morning_disabled'))
+                        candidates.difference_update(r[0] for r in db.execute('SELECT chat FROM morning_delivery WHERE day=?',(day,)))
+                        if candidates:
+                            payload=await prepare(session,now)
+                            if payload:
+                                for chat in sorted(candidates):
+                                    try:
+                                        info=await bot.get_chat(chat)
+                                        if info.type not in ('group','supergroup'):
+                                            continue
+                                        member=await bot.get_chat_member(chat,bot.id)
+                                        if member.status in ('left','kicked'):
+                                            continue
+                                        if db.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(chat,)).fetchone():
+                                            continue
+                                        # Reserve before delivery to prevent duplicate partial greetings on restart.
+                                        db.execute('INSERT OR IGNORE INTO morning_delivery VALUES (?,?)',(day,chat))
+                                        db.commit()
+                                        await deliver(chat,*payload)
+                                        logging.info('Morning greeting delivered to %s',chat)
+                                    except TelegramRetryAfter as exc:
+                                        await asyncio.sleep(max(1,exc.retry_after))
+                                        logging.warning('Morning delivery rate limited for %s',chat)
+                                    except (TelegramForbiddenError,TelegramBadRequest):
+                                        logging.warning('Morning delivery unavailable for %s',chat)
+                                    except Exception:
+                                        logging.exception('Morning delivery failed for %s',chat)
+                                    await asyncio.sleep(0.25)
             except Exception:
-                logging.exception('Morning pilot failed')
+                logging.exception('Morning monitor failed')
             await asyncio.sleep(30)
     return monitor
