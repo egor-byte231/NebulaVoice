@@ -3,6 +3,9 @@ import asyncio
 import html
 import logging
 import re
+import json
+import time
+from email.utils import parsedate_to_datetime
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from aiogram import F
@@ -19,35 +22,61 @@ def install(dp, db, bot, owner):
     db.execute('INSERT OR IGNORE INTO morning_pilot VALUES (1,0,NULL)')
     db.commit()
     lock = asyncio.Lock()
-    cache = {}
+    db.execute('CREATE TABLE IF NOT EXISTS morning_source_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)')
+    db.commit()
+
+    async def get_json(session, key, url, ttl, **kwargs):
+        row = db.execute('SELECT payload,expires FROM morning_source_cache WHERE key=?',(key,)).fetchone()
+        if row and row[1] > time.time():
+            return json.loads(row[0])
+        async with session.get(url, timeout=12, **kwargs) as response:
+            if response.status == 429:
+                retry = response.headers.get('Retry-After','3600')
+                try:
+                    delay = float(retry)
+                except ValueError:
+                    try: delay = parsedate_to_datetime(retry).timestamp()-time.time()
+                    except Exception: delay = 3600
+                db.execute('INSERT OR REPLACE INTO morning_source_cache VALUES (?,?,?)',(key,'null',time.time()+max(3600,delay)))
+                db.commit()
+                logging.warning('Morning source rate limited: %s',key)
+                return None
+            response.raise_for_status()
+            data = await response.json()
+        db.execute('INSERT OR REPLACE INTO morning_source_cache VALUES (?,?,?)',(key,json.dumps(data,ensure_ascii=False),time.time()+ttl))
+        db.commit()
+        return data
 
     async def content(session, now):
         day = now.date().isoformat()
-        if day in cache:
-            return cache[day]
         lines = ['☀️ <b>Доброго ранку, чате!</b>', '', f'📅 Сьогодні {DAYS[now.weekday()]}, {now.day} {MONTHS[now.month-1]}.']
         buttons = []
         try:
             url = f'https://date.nager.at/api/v3/PublicHolidays/{now.year}/UA'
-            async with session.get(url, timeout=12) as response:
-                response.raise_for_status()
-                holidays = await response.json()
+            holidays = await get_json(session, f'ua-{now.year}', url, 86400*7) or []
             names = list(dict.fromkeys(x['localName'] for x in holidays if x.get('date') == day and x.get('localName')))
             if names:
                 lines += ['', '🇺🇦 <b>В Україні</b>'] + ['• '+html.escape(x) for x in names[:5]]
                 buttons.append([InlineKeyboardButton(text='Календар свят', url='https://date.nager.at/')])
         except Exception:
             logging.warning('Morning holiday source unavailable', exc_info=True)
+        # Curated fixed-date observances with official references.
+        fixed = {
+            '12-06': [('🇺🇦 <b>В Україні</b>', 'День Збройних Сил України', 'https://zakon.rada.gov.ua/laws/show/3528-12#Text'), ('🌍 <b>У світі</b>', 'День незалежності Фінляндії', 'https://finland.fi/'), ('⛪ <b>Церковний календар</b>', 'День святого Миколая (новоюліанський календар)', 'https://www.pomisna.info/')],
+            '12-05': [('🌍 <b>У світі</b>', 'Міжнародний день волонтерів', 'https://www.un.org/en/observances/volunteer-day')],
+            '12-10': [('🌍 <b>У світі</b>', 'День прав людини', 'https://www.un.org/en/observances/human-rights-day')],
+        }
+        for heading, name, source in fixed.get(day[5:], []):
+            lines += ['', heading, '• '+html.escape(name)]
+            buttons.append([InlineKeyboardButton(text=name, url=source)])
+        history_added = False
         try:
             title = f'{now.day}_{MONTHS[now.month-1]}'
             url = 'https://uk.wikipedia.org/w/api.php'
-            async with session.get(url, params={'action':'parse','page':title,'prop':'sections','format':'json'}, headers={'User-Agent':'NebullaBot/1.0 (Telegram @Nebulavcbot)'}, timeout=12) as response:
-                response.raise_for_status()
-                sections = (await response.json())['parse']['sections']
-            section = next(x['index'] for x in sections if x['line'].strip() == 'Події')
-            async with session.get(url, params={'action':'parse','page':title,'section':section,'prop':'text','format':'json'}, headers={'User-Agent':'NebullaBot/1.0 (Telegram @Nebulavcbot)'}, timeout=12) as response:
-                response.raise_for_status()
-                raw = (await response.json())['parse']['text']['*']
+            data = await get_json(session, 'wiki-'+day, url, 86400, params={'action':'parse','page':title,'prop':'text','format':'json'}, headers={'User-Agent':'NebullaBot/1.1 (https://t.me/Nebulavcbot)'})
+            if not data:
+                raise RuntimeError('History source cooling down')
+            raw = data['parse']['text']['*']
             from html.parser import HTMLParser
             class Items(HTMLParser):
                 def __init__(self):
@@ -67,17 +96,29 @@ def install(dp, db, bot, owner):
             if facts:
                 lines += ['', '💡 <b>Цей день в історії</b>', html.escape(facts[now.day % len(facts)])]
                 buttons.append([InlineKeyboardButton(text='Історичне джерело',url='https://uk.wikipedia.org/wiki/'+title)])
+                history_added = True
         except Exception:
             logging.warning('Morning history source unavailable', exc_info=True)
+        if not history_added:
+            fallback = {'12-06': ('1917 року Фінляндія проголосила незалежність.', 'https://finland.fi/')}
+            if day[5:] in fallback:
+                fact, source = fallback[day[5:]]
+                lines += ['', '💡 <b>Цей день в історії</b>', html.escape(fact)]
+                buttons.append([InlineKeyboardButton(text='Історичне джерело',url=source)])
+        if not buttons:
+            return None
         lines += ['', '<i>Гарного дня, тепла та спокою! 💜</i>']
         result = ('\n'.join(lines), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
-        if buttons:
-            cache.clear(); cache[day]=result
         return result
 
     async def send(session, now):
-        text, keyboard = await content(session, now)
+        result = await content(session, now)
+        if result is None:
+            logging.warning('Morning greeting skipped: no sourced content')
+            return False
+        text, keyboard = result
         await bot.send_message(CHAT,text,parse_mode='HTML',reply_markup=keyboard)
+        return True
 
     @dp.message(Command('morning','morning_on','morning_off','morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,CHAT}))
     async def command(message):
@@ -86,8 +127,8 @@ def install(dp, db, bot, owner):
             import aiohttp
             async with lock:
                 async with aiohttp.ClientSession() as session:
-                    await send(session,datetime.now(TZ))
-            await message.answer('Тест надіслано в тестову групу.')
+                    sent = await send(session,datetime.now(TZ))
+            await message.answer('Тест надіслано в тестову групу.' if sent else 'Немає доступних даних із джерел. Привітання не надіслано.')
             return
         if cmd in ('/morning_on','/morning_off'):
             db.execute('UPDATE morning_pilot SET enabled=? WHERE id=1',(int(cmd=='/morning_on'),))
@@ -103,7 +144,9 @@ def install(dp, db, bot, owner):
                 async with lock:
                     enabled,last=db.execute('SELECT enabled,last_day FROM morning_pilot WHERE id=1').fetchone()
                     if enabled and now.hour==7 and last!=day:
-                        await send(session,now)
+                        if not await send(session,now):
+                            await asyncio.sleep(30)
+                            continue
                         db.execute('UPDATE morning_pilot SET last_day=? WHERE id=1',(day,))
                         db.commit()
             except Exception:
