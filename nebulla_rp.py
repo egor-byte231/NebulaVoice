@@ -343,9 +343,21 @@ PHRASES = {
 }
 ALIASES = {alias: i for i, row in enumerate(ACTIONS) for alias in row[:2]}
 NEGATIVE = set(["вкусити","дати ляпаса","копнути","вбити","отруїти","викрасти","здати в дурдом","кусь","ударити","шльопнути","заткнути","посваритись","плюнути","послати","налякати","відпиздити","покарати","заморозити","проклясти","задушити","втопити","спалити","закопати","повісити","застрелити","зв'язати","каструвати","взяти в рабство","здати на органи"])
-NEUTRAL = set(["потанцювати","випити","добраніч","добрий ранок","покурити","поспати","прийняти ванну","прогулятися","пук","мур","заплакати"])
+FRIENDLY = {"потиснути руку","дати пять","привіт","дякую","вибач","лайкнути","добрий ранок","добраніч"}
+NEUTRAL = {"нагодувати","воскресити","прогулятися","випити","покурити","пук","заплакати"}
+ROMANTIC = {"обійняти","цьом","погладити","поцілувати","полоскотати","подарувати квіти","фліртувати","потанцювати","притиснути","взяти","зігріти","пригорнутися","поніжитись","масаж","спокусити","посидіти під пледом","засосати","поспати","прийняти ванну","мур"}
+# Unknown actions are never automatically recommended.
 def category(name):
-    return 'negative' if name in NEGATIVE else 'neutral' if name in NEUTRAL else 'positive'
+    if name in NEGATIVE: return 'negative'
+    if name in FRIENDLY: return 'friendly'
+    if name in NEUTRAL: return 'neutral'
+    if name in ROMANTIC: return 'romantic'
+    return 'unknown'
+
+def recommendation_pool(i):
+    kind=category(ACTIONS[i][0])
+    allowed={'friendly','neutral'} if kind in ('friendly','neutral','unknown') else {kind}
+    return [k for k,x in enumerate(ACTIONS) if k!=i and x[0]!='кусь' and category(x[0]) in allowed]
 CONTROL = {'!рп','!rp','!вимкнути рп','!увімкнути рп','!ігнор рп','!зняти ігнор рп'}
 PATTERN = re.compile(r'^('+'|'.join(re.escape(x) for x in sorted(ALIASES,key=len,reverse=True))+r')(?:\s+(@[a-zA-Z0-9_]{5,32}))?$',re.I)
 def db():
@@ -389,7 +401,7 @@ def install(dp):
         row=ACTIONS[i]
         a,b=link(*actor),link(*target)
         phrase=random.choice(PHRASES[row[0]]).format(a=a,b=b)
-        pool=[k for k,x in enumerate(ACTIONS) if category(x[0])==category(row[0]) and k!=i and x[0]!='кусь']
+        pool=recommendation_pool(i)
         recent={k for pair in history[-10:] for k in pair}
         fresh=[k for k in pool if k not in recent]
         if len(fresh)<2:
