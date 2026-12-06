@@ -303,6 +303,28 @@ def install(dp, db, bot, owner):
             await bot.send_voice(chat, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'))
         await bot.send_message(chat,text,parse_mode='HTML')
 
+    @dp.message(F.from_user.id==owner, F.chat.type=='private', F.photo, F.caption=='/nicholas_photo')
+    async def nicholas_photo(message):
+        if datetime.now(TZ).date().isoformat() != '2026-12-06':
+            await message.answer('Святкова розсилка вже завершена.')
+            return
+        async with lock:
+            media_dir.mkdir(parents=True, exist_ok=True)
+            target=media_dir / '2026-12-06-nicholas.jpg'
+            tmp=target.with_suffix('.upload')
+            try:
+                await bot.download(message.photo[-1], destination=tmp)
+                from PIL import Image
+                with Image.open(tmp) as im:
+                    im.verify()
+                tmp.replace(target)
+                await message.answer('Фото святого Миколая збережено для розсилки о 08:00.')
+            except Exception:
+                logging.exception('Nicholas photo upload failed')
+                await message.answer('Не вдалося зберегти фото.')
+            finally:
+                tmp.unlink(missing_ok=True)
+
     @dp.message(Command('morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,-1003926014033}))
     async def test_command(message):
         import aiohttp
@@ -391,8 +413,8 @@ def install(dp, db, bot, owner):
                             special_payload=None
                             if day=='2026-12-06':
                                 special_text="🎁 <b>Вітаю всіх із Днем святого Миколая!</b>\n\nНехай це чудове свято наповнить ваші серця теплом, радістю та вірою в дива. Бажаю кожному міцного здоров'я, щирої любові, щастя та здійснення найзаповітніших мрій!\n\nНехай Святий Миколай принесе у ваші домівки затишок і добробут, а Україні — мир та спокій. 🇺🇦\n\nБережіть себе та своїх близьких, даруйте добро й ніколи не переставайте вірити в дива! ✨\n\nЗ любов'ю та найтеплішими побажаннями,\nваша Nebulla 💜"
-                                _, special_voice=await prepare_media(now,special_text,special=True)
-                                special_payload=(special_text,None,special_voice)
+                                special_photo, special_voice=await prepare_media(now,special_text,special=True)
+                                special_payload=(special_text,special_photo,special_voice)
                             prepared_day=day
                         now=datetime.now(TZ)
                         if now.hour==7:
