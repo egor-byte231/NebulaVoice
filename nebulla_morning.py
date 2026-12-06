@@ -345,6 +345,46 @@ def install(dp, db, bot, owner):
             logging.exception('Nicholas test failed')
             await message.answer('Не вдалося надіслати тест. Перевірте логи.')
 
+    @dp.message(Command('flash_test'), F.from_user.id==owner, F.chat.type=='private')
+    async def flash_test(message):
+        import os
+        import aiohttp
+        async with lock:
+            media_dir.mkdir(parents=True, exist_ok=True)
+            voice=media_dir / 'flash-v25-test.mp3'
+            marker=media_dir / 'flash-v25-test-attempt'
+            if not voice.exists():
+                if marker.exists():
+                    await message.answer('Тест Flash вже запускався, але аудіо відсутнє. Перевірте логи.')
+                    return
+                key=os.getenv('ELEVENLABS_API_KEY','').strip()
+                voice_id=os.getenv('ELEVENLABS_VOICE_ID','JBFqnCBsd6RMkjVDRZzb').strip()
+                if not key or not voice_id:
+                    await message.answer('ElevenLabs не налаштовано.')
+                    return
+                try:
+                    with marker.open('x') as f:
+                        f.write('attempted')
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as client:
+                        async with client.post(
+                            'https://api.elevenlabs.io/v1/text-to-speech/'+voice_id,
+                            params={'output_format':'mp3_44100_128'},
+                            headers={'xi-api-key':key,'Accept':'audio/mpeg'},
+                            json={'text':"Нехай це чудове свято наповнить ваші серця теплом, радістю та вірою в дива. Бажаю кожному міцного здоров'я, щирої любові, щастя та здійснення найзаповітніших мрій!",'model_id':'eleven_flash_v2_5','language_code':'uk','voice_settings':{'stability':0.5}}
+                        ) as response:
+                            response.raise_for_status()
+                            audio=await response.read()
+                            if not audio or not response.headers.get('Content-Type','').startswith('audio/'):
+                                raise ValueError('Invalid Flash audio')
+                    tmp=voice.with_suffix('.tmp')
+                    tmp.write_bytes(audio)
+                    tmp.replace(voice)
+                except Exception as exc:
+                    logging.warning('Flash test failed: %s status=%s',type(exc).__name__,getattr(exc,'status',None))
+                    await message.answer('Не вдалося згенерувати Flash. Перевірте логи.')
+                    return
+            await message.answer_voice(BufferedInputFile(voice.read_bytes(),filename='flash-test.mp3'),caption='Eleven Flash v2.5 — тест української вимови')
+
     @dp.message(Command('morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,-1003926014033}))
     async def test_command(message):
         import aiohttp
