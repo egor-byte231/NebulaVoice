@@ -62,13 +62,16 @@ def install(dp, db, bot, owner):
             logging.warning('Morning holiday source unavailable', exc_info=True)
         # Curated fixed-date observances with official references.
         fixed = {
-            '12-06': [('🇺🇦 <b>В Україні</b>', 'День Збройних Сил України', 'https://zakon.rada.gov.ua/laws/show/3528-12#Text'), ('🌍 <b>У світі</b>', 'День незалежності Фінляндії', 'https://finland.fi/'), ('⛪ <b>Церковний календар</b>', 'День святого Миколая (новоюліанський календар)', 'https://www.pomisna.info/')],
+            '12-06': [('🇺🇦 <b>В Україні</b>', 'День Збройних Сил України', 'https://zakon.rada.gov.ua/laws/show/3528-12#Text'), ('🌍 <b>У світі</b>', 'День незалежності Фінляндії (1917 року проголошено незалежність)', 'https://finland.fi/'), ('🌍 <b>У світі</b>', 'Національний день пам’яті та протидії насильству щодо жінок у Канаді', 'https://www.canada.ca/en/women-gender-equality/commemorations-celebrations/16-days/national-day-remembrance.html'), ('⛪ <b>Церковний календар</b>', 'День святого Миколая (новоюліанський календар)', 'https://www.pomisna.info/')],
             '12-05': [('🌍 <b>У світі</b>', 'Міжнародний день волонтерів', 'https://www.un.org/en/observances/volunteer-day')],
             '12-10': [('🌍 <b>У світі</b>', 'День прав людини', 'https://www.un.org/en/observances/human-rights-day')],
         }
+        grouped = {}
         for heading, name, source in fixed.get(day[5:], []):
-            lines += ['', heading, '• '+html.escape(name)]
-            buttons.append([InlineKeyboardButton(text=name, url=source)])
+            grouped.setdefault(heading, []).append(name)
+            buttons.append([InlineKeyboardButton(text=name[:64], url=source)])
+        for heading, names in grouped.items():
+            lines += ['', heading] + ['• '+html.escape(name) for name in names]
         history_added = False
         try:
             title = f'{now.day}_{MONTHS[now.month-1]}'
@@ -91,10 +94,19 @@ def install(dp, db, bot, owner):
                         if not self.depth: self.items.append(' '.join(''.join(self.buf).split()))
                 def handle_data(self, data):
                     if self.depth: self.buf.append(data)
+            # Limit extraction to the historical events section, not births or deaths.
+            headings = list(re.finditer(r'<h[2-6]\b[^>]*>.*?</h[2-6]>', raw, re.S|re.I))
+            for i, heading in enumerate(headings):
+                label = html.unescape(re.sub(r'<[^>]+>', '', heading.group())).strip()
+                if label.startswith('Події'):
+                    raw = raw[heading.end():headings[i+1].start() if i+1<len(headings) else len(raw)]
+                    break
+            else:
+                raw = ''
             parser=Items(); parser.feed(raw)
             facts=[x for x in parser.items if re.match(r'^\d{3,4}\s*[—–-]',x) and len(x)<350]
             if facts:
-                lines += ['', '💡 <b>Цей день в історії</b>', html.escape(facts[now.day % len(facts)])]
+                lines += ['', '💡 <b>Цей день в історії</b>', '\n'.join('• '+html.escape(fact) for fact in list(dict.fromkeys(facts))[:5])]
                 buttons.append([InlineKeyboardButton(text='Історичне джерело',url='https://uk.wikipedia.org/wiki/'+title)])
                 history_added = True
         except Exception:
@@ -107,7 +119,8 @@ def install(dp, db, bot, owner):
                 buttons.append([InlineKeyboardButton(text='Історичне джерело',url=source)])
         if not buttons:
             return None
-        lines += ['', '<i>Гарного дня, тепла та спокою! 💜</i>']
+        # Keep the greeting and date visible, with all informational sections in one expandable quote.
+        lines = lines[:3] + ['', '<blockquote expandable>'+ '\n'.join(lines[3:]).strip() + '</blockquote>', '', '<i>Гарного дня, тепла та спокою! 💜</i>']
         result = ('\n'.join(lines), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
         return result
 
