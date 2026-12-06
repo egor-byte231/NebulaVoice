@@ -8420,7 +8420,13 @@ async def main():
         await cloud_restore_reservations()
         tasks.append(asyncio.create_task(cloud_reconcile()))
     logging.info('INLINE startup: supported=%s updates=%s',(await bot.get_me()).supports_inline_queries,dp.resolve_used_update_types())
-    try: await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
+    try:
+        if os.getenv('NEBULA_UPDATE_MODE', 'polling').lower() == 'webhook':
+            from nebulla_webhook import run_webhook
+            await run_webhook(dp, bot)
+        else:
+            await bot.delete_webhook(drop_pending_updates=False)
+            await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
     finally:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
