@@ -5928,10 +5928,14 @@ async def social_group_money(m:Message):
 @dp.message(Command('social'))
 async def social_webapp_command(m: Message):
     from aiogram.types import WebAppInfo
-    if not m.from_user or m.chat.type != 'private':
+    if not m.from_user:
         return
     if not miniapp.url or not miniapp.username:
         return await m.answer('Nebulla Social ще не налаштовано.')
+    if m.chat.type in ('group','supergroup'):
+        return await m.answer('🌌 Nebulla Social', reply_markup=social_group_keyboard())
+    if m.chat.type != 'private':
+        return
     url = os.getenv('NEBULA_SOCIAL_URL') or miniapp.url + '/social'
     button = InlineKeyboardButton(text='🌌 Відкрити Nebulla Social', web_app=WebAppInfo(url=url))
     await m.answer('🌌 Nebulla Social', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
