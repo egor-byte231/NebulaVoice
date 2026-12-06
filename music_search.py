@@ -689,13 +689,32 @@ def archive_match(db, bot_id, query):
     if not q: return None
     variants={'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka','bass','boosted'}
     def score(title, performer):
-        t=music_tokens(title or '')
+        short=re.sub(r'\s*[\[(](?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]', '', title or '', flags=re.I)
+        t=music_tokens(short)
         a=music_tokens(performer or '')
-        if not t or (set(t)&variants)!=(set(q)&variants): return 0
+        if not t or (set(music_tokens(title or ''))&variants)!=(set(q)&variants): return 0
         forms=[t,a+t]
         if any(sorted(q)==sorted(f) for f in forms): return 100
-        if len(''.join(q))<6: return 0
-        return max((round(100*SequenceMatcher(None,' '.join(sorted(q)),' '.join(sorted(f)),autojunk=False).ratio()) for f in forms if len(q)==len(f)),default=0)
+        def sim(x,y):
+            if x==y: return 1.0
+            if min(len(x),len(y))<5: return 0.0
+            return SequenceMatcher(None,x,y,autojunk=False).ratio()
+        # Require every title word, allowing a subset of credited artists.
+        remaining=list(q)
+        scores=[]
+        for word in t:
+            if not remaining: return 0
+            i=max(range(len(remaining)),key=lambda i:sim(word,remaining[i]))
+            n=sim(word,remaining.pop(i))
+            if n<0.80: return 0
+            scores.append(n)
+        if remaining:
+            for word in remaining:
+                n=max((sim(word,v) for v in a),default=0)
+                if n<0.85: return 0
+                scores.append(n)
+        elif len(t)==1 and scores[0]<1: return 0
+        return round(100*sum(scores)/len(scores))
     ranked=[]
     for ident,title,performer in db.execute('SELECT track_id,title,performer FROM music_track_identity WHERE bot_id=?',(bot_id,)):
         n=score(title,performer)
