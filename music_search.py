@@ -657,6 +657,7 @@ async def send_identity(message, db, key, query, track_id, reply_markup):
     link_music_cache(key,canonical)
     path=next((music_cache_path(canonical,e) for e in ('.mp3','.m4a') if music_cache_path(canonical,e).is_file()),None)
     if path is None:
+        if not row[0]: return None
         # Keep the VPS copy as a required part of the cache.
         try:
             sent=await message.reply_audio(row[0],caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
@@ -667,7 +668,11 @@ async def send_identity(message, db, key, query, track_id, reply_markup):
             return None
     else:
         try:
-            sent=await message.reply_audio(row[0],caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
+            if not row[0]:
+                cover=music_cache_path(canonical,'.jpg')
+                sent=await message.reply_audio(FSInputFile(path,filename='track'+path.suffix),title=row[3],performer=row[4],thumbnail=FSInputFile(cover) if cover.is_file() else None,caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
+            else:
+                sent=await message.reply_audio(row[0],caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
         except TelegramBadRequest:
             cover=music_cache_path(canonical,'.jpg')
             sent=await message.reply_audio(FSInputFile(path,filename='track'+path.suffix),title=row[3],performer=row[4],thumbnail=FSInputFile(cover) if cover.is_file() else None,caption=row[1],parse_mode='HTML',reply_markup=reply_markup)
@@ -675,6 +680,52 @@ async def send_identity(message, db, key, query, track_id, reply_markup):
     logging.info('Music identity cache hit id=%s message=%s',track_id,message.message_id)
     return 'sent',row[2]
 
+
+ARCHIVE_INDEXED = set()
+
+def archive_match(db, bot_id, query):
+    from difflib import SequenceMatcher
+    q=music_tokens(query)
+    if not q: return None
+    variants={'remix','cover','karaoke','instrumental','sped','slowed','live','minus','remiks','kaver','minusovka','bass','boosted'}
+    def score(title, performer):
+        t=music_tokens(title or '')
+        a=music_tokens(performer or '')
+        if not t or (set(t)&variants)!=(set(q)&variants): return 0
+        forms=[t,a+t]
+        if any(sorted(q)==sorted(f) for f in forms): return 100
+        if len(''.join(q))<6: return 0
+        return max((round(100*SequenceMatcher(None,' '.join(sorted(q)),' '.join(sorted(f)),autojunk=False).ratio()) for f in forms if len(q)==len(f)),default=0)
+    ranked=[]
+    for ident,title,performer in db.execute('SELECT track_id,title,performer FROM music_track_identity WHERE bot_id=?',(bot_id,)):
+        n=score(title,performer)
+        if n>=90: ranked.append((n,ident))
+    ranked.sort(reverse=True)
+    if ranked and (len(ranked)==1 or ranked[0][0]-ranked[1][0]>=5): return ranked[0][1]
+    return None
+
+def index_archive(db, bot_id):
+    if bot_id in ARCHIVE_INDEXED: return
+    folder=music_cache_folder(bot_id)
+    known=set()
+    for (ident,) in db.execute('SELECT track_id FROM music_track_identity WHERE bot_id=?',(bot_id,)):
+        known.add(identity_key(bot_id,ident)[1])
+    for meta in folder.glob('*.json'):
+        key=(bot_id,meta.stem)
+        if key[1] in known: continue
+        if not any(music_cache_path(key,e).is_file() for e in ('.mp3','.m4a')): continue
+        data=read_music_metadata(db,key)
+        if not data or not data.get('title'): continue
+        title=data['title']; performer=data.get('performer') or ''
+        # Avoid creating a second identity for a known title/performer.
+        existing=db.execute('SELECT track_id FROM music_track_identity WHERE bot_id=? AND title=? AND performer=?',(bot_id,title,performer)).fetchall()
+        if existing: continue
+        ident='archive:'+key[1]
+        link_music_cache(key,identity_key(bot_id,ident))
+        with db:
+            db.execute('INSERT OR IGNORE INTO music_track_identity VALUES (?,?,?,?,?,?,?)',(bot_id,ident,'',data.get('caption') or BOT_CREDIT,data.get('provider') or 'Archive',title,performer))
+    ARCHIVE_INDEXED.add(bot_id)
+    logging.info('Music archive indexed bot=%s',bot_id)
 
 async def search_music(message: Message, query: str, db=None, owner_id=None, reply_markup=None, queue_status=None):
     if reply_markup is None and isinstance(message, Message):
@@ -688,6 +739,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
     key = (message.bot.id, hashlib.sha256(('music-match-v4:' + normalized_query).encode()).hexdigest())
     if db is not None:
         music_identity_schema(db)
+        index_archive(db,key[0])
         alias=db.execute('SELECT track_id FROM music_track_alias WHERE bot_id=? AND alias=?',(key[0],identity_alias(query))).fetchone()
         if not alias:
             matches=[]
@@ -710,6 +762,9 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                         matches.add(ident)
                 if len(matches)==1:
                     alias=(next(iter(matches)),)
+        if not alias:
+            match=archive_match(db,key[0],query)
+            if match: alias=(match,)
         if alias:
             async with QUERY_LOCKS.setdefault(identity_key(key[0],alias[0]),asyncio.Lock()):
                 result=await send_identity(message,db,key,query,alias[0],reply_markup)
@@ -724,8 +779,7 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                 continue
             metadata = read_music_metadata(db, key)
             if metadata is None:
-                cache_reason = 'audio exists but metadata is missing'
-                continue
+                metadata = {'caption': BOT_CREDIT, 'provider': 'Archive', 'title': query}
             logging.info('Music cache hit (local audio) key=%s message=%s', key[1][:12], message.message_id)
             cover = music_cache_path(key, '.jpg')
             title, performer = metadata.get('title'), metadata.get('performer')
@@ -752,6 +806,12 @@ async def search_music(message: Message, query: str, db=None, owner_id=None, rep
                 track_id='legacy:'+await asyncio.to_thread(lambda: hashlib.sha256(path.read_bytes()).hexdigest())
                 remember_music(db,key,query,track_id,sent,metadata['caption'],metadata['provider'])
             return 'sent', metadata['provider']
+        if db is not None:
+            alias=db.execute('SELECT track_id FROM music_track_alias WHERE bot_id=? AND alias=?',(key[0],identity_alias(query))).fetchone()
+            if alias:
+                async with QUERY_LOCKS.setdefault(identity_key(key[0],alias[0]),asyncio.Lock()):
+                    result=await send_identity(message,db,key,query,alias[0],reply_markup)
+                    if result: return result
         logging.info('Music cache miss key=%s message=%s: %s', key[1][:12], message.message_id, cache_reason)
         return await download_music(message, query, key, owner_id, reply_markup, queue_status, db=db)
 
