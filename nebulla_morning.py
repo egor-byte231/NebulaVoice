@@ -164,12 +164,47 @@ def install(dp, db, bot, owner):
         im.save(out,format='JPEG',quality=90)
         return out.getvalue()
 
+    def speech_dates(text):
+        units = ['', 'один', 'два', 'три', 'чотири', 'п’ять', 'шість', 'сім', 'вісім', 'дев’ять']
+        teens = ['десять','одинадцять','дванадцять','тринадцять','чотирнадцять','п’ятнадцять','шістнадцять','сімнадцять','вісімнадцять','дев’ятнадцять']
+        tens = ['', '', 'двадцять','тридцять','сорок','п’ятдесят','шістдесят','сімдесят','вісімдесят','дев’яносто']
+        hundreds = ['', 'сто','двісті','триста','чотириста','п’ятсот','шістсот','сімсот','вісімсот','дев’ятсот']
+        ords = ['', 'перш','друг','трет','четверт','п’ят','шост','сьом','восьм','дев’ят','десят','одинадцят','дванадцят','тринадцят','чотирнадцят','п’ятнадцят','шістнадцят','сімнадцят','вісімнадцят','дев’ятнадцят']
+        def ordinal(n, case):
+            parts=[]
+            k,n=divmod(n,1000)
+            if k:
+                if not n:
+                    stem={1:'тисячн',2:'двохтисячн',3:'трьохтисячн'}.get(k)
+                    if stem: return stem+case
+                parts.append({1:'тисяча',2:'дві тисячі',3:'три тисячі'}.get(k,str(k)+' тисяч'))
+            h,n=divmod(n,100)
+            if h:
+                if not n:
+                    parts.append(['','сот','двохсот','трьохсот','чотирьохсот','п’ятисот','шестисот','семисот','восьмисот','дев’ятисот'][h]+case)
+                    return ' '.join(parts)
+                parts.append(hundreds[h])
+            if n>=20:
+                t,n=divmod(n,10)
+                if not n:
+                    parts.append(['','','двадцят','тридцят','сороков','п’ятдесят','шістдесят','сімдесят','вісімдесят','дев’яност'][t]+case)
+                    return ' '.join(parts)
+                parts.append(tens[t])
+            if n:
+                parts.append(ords[n]+({'ого':'ього','ому':'ьому','ий':'ій','е':'є'}.get(case,case) if n==3 else case))
+            return ' '.join(parts)
+        text=re.sub(r'(?m)^\s*[•]?\s*(\d{3,4})\s*[—–-]\s*',lambda m:'У '+ordinal(int(m[1]),'ому')+' році — ',text)
+        text=re.sub(r'\b(\d{3,4})\s+(року|році|рік)\b',lambda m:ordinal(int(m[1]),{'року':'ого','році':'ому','рік':'ий'}[m[2]])+' '+m[2],text)
+        text=re.sub(r'\b([1-9]|[12]\d|3[01])\s+('+'|'.join(MONTHS)+r')\b',lambda m:ordinal(int(m[1]),'е')+' '+m[2],text)
+        return text
+
     async def prepare_media(now, text):
         media_dir.mkdir(parents=True, exist_ok=True)
         day = now.date().isoformat()
         photo = media_dir / (day+'.jpg')
         plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
+        plain = speech_dates(plain)
         voice = media_dir / (day+'-daily.mp3')
         marker = media_dir / (day+'-eleven-attempt')
         script = media_dir / (day+'-daily.html')
