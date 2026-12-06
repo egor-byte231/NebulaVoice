@@ -204,6 +204,7 @@ def install(dp, db, bot, owner):
         photo = media_dir / (day+'.jpg')
         plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
+        plain = plain.replace('Доброго ранку, чате!', 'Добрий ранок, друзі!', 1)
         plain = speech_dates(plain)
         voice = media_dir / (day+'-daily.mp3')
         marker = media_dir / (day+'-eleven-attempt')
