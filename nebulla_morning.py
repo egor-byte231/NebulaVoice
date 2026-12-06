@@ -318,7 +318,7 @@ def install(dp, db, bot, owner):
                 with Image.open(tmp) as im:
                     im.verify()
                 tmp.replace(target)
-                await message.answer('Фото святого Миколая збережено для розсилки о 08:00.')
+                await message.answer('Фото святого Миколая збережено для розсилки о 08:10.')
             except Exception:
                 logging.exception('Nicholas photo upload failed')
                 await message.answer('Не вдалося зберегти фото.')
@@ -375,7 +375,7 @@ def install(dp, db, bot, owner):
                 db.execute('DELETE FROM morning_disabled WHERE chat=?',(message.chat.id,))
             db.commit()
         disabled=db.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(message.chat.id,)).fetchone()
-        await message.answer(('Ранкові привітання: вимкнено' if disabled else 'Ранкові привітання: увімкнено')+'\n08:00 за Києвом\n/morning_on — увімкнути\n/morning_off — вимкнути')
+        await message.answer(('Ранкові привітання: вимкнено' if disabled else 'Ранкові привітання: увімкнено')+'\n08:10 за Києвом\n/morning_on — увімкнути\n/morning_off — вимкнути')
 
     def candidates():
         chats={r[0] for r in db.execute('SELECT chat FROM publication_membership WHERE present=1 AND chat<0')}
@@ -426,7 +426,7 @@ def install(dp, db, bot, owner):
             try:
                 now=datetime.now(TZ)
                 day=now.date().isoformat()
-                if (now.hour==7 and now.minute>=55) or now.hour==8:
+                if now.hour==8 and now.minute>=5:
                     async with lock:
                         if prepared_day!=day or payload is None:
                             payload=await prepare(session,now)
@@ -435,10 +435,10 @@ def install(dp, db, bot, owner):
                                 special_payload=await prepare_nicholas(now)
                             prepared_day=day
                         now=datetime.now(TZ)
-                        if now.hour==7:
-                            await asyncio.sleep(max(0,min(5,(now.replace(hour=8,minute=0,second=0,microsecond=0)-now).total_seconds())))
+                        if now.hour==8 and now.minute<10:
+                            await asyncio.sleep(max(0,min(5,(now.replace(hour=8,minute=10,second=0,microsecond=0)-now).total_seconds())))
                             continue
-                        if now.hour==8 and payload:
+                        if now.hour==8 and now.minute>=10 and payload:
                             all_chats=candidates()
                             disabled={r[0] for r in db.execute('SELECT chat FROM morning_disabled')}
                             done={r[0] for r in db.execute('SELECT chat FROM morning_delivery WHERE day=?',(day,))}
@@ -492,5 +492,5 @@ def install(dp, db, bot, owner):
                                         logging.exception('Morning report failed')
             except Exception:
                 logging.exception('Morning monitor failed')
-            await asyncio.sleep(5 if datetime.now(TZ).hour==7 and datetime.now(TZ).minute>=54 else 30)
+            await asyncio.sleep(5 if datetime.now(TZ).hour==8 and 4<=datetime.now(TZ).minute<10 else 30)
     return monitor
