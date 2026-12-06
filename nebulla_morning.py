@@ -130,7 +130,7 @@ def install(dp, db, bot, owner):
             logging.warning('Morning greeting skipped: no sourced content')
             return False
         text, keyboard = result
-        await bot.send_message(CHAT,text,parse_mode='HTML',reply_markup=keyboard)
+        await bot.send_message(CHAT,text,parse_mode='HTML')
         return True
 
     @dp.message(Command('morning','morning_on','morning_off','morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,CHAT}))
