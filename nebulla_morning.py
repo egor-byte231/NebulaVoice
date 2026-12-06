@@ -253,6 +253,22 @@ def install(dp, db, bot, owner):
             await bot.send_voice(chat, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'))
         await bot.send_message(chat,text,parse_mode='HTML')
 
+    @dp.message(Command('morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,-1003926014033}))
+    async def test_command(message):
+        import aiohttp
+        try:
+            async with lock:
+                async with aiohttp.ClientSession() as session:
+                    payload=await prepare(session,datetime.now(TZ))
+                if not payload:
+                    await message.answer('Немає доступних даних із джерел.')
+                    return
+                await deliver(-1003926014033,*payload)
+            await message.answer('Тест надіслано в тестову групу.')
+        except Exception:
+            logging.exception('Morning test failed')
+            await message.answer('Не вдалося надіслати тест. Перевірте логи.')
+
     @dp.message(Command('morning','morning_on','morning_off'), F.chat.type.in_({'group','supergroup'}))
     async def command(message):
         cmd=message.text.split()[0].split('@')[0]
