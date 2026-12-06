@@ -4700,7 +4700,13 @@ async def slots_action(c):
 async def owner_action(c:CallbackQuery):
     if c.from_user.id!=OWNER or c.message is None or c.message.chat.type!='private':
         return await c.answer('Тільки власник',show_alert=True)
-    await c.answer()
+    try:
+        await c.answer()
+    except TelegramBadRequest as error:
+        detail=str(error).lower()
+        if 'query is too old' not in detail and 'query id is invalid' not in detail:
+            raise
+        logging.warning('Owner callback acknowledgement expired; continuing action')
     if c.data=='owner:broadcast':
         global broadcast_draft
         if broadcast_running: return await c.message.answer('Розсилка вже триває.')
