@@ -8424,6 +8424,8 @@ async def main():
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
     tasks.append(asyncio.create_task(morning_monitor(session)))
+    from nebulla_social import social_task_monitor
+    tasks.append(asyncio.create_task(social_task_monitor(miniapp.query)))
     if False:
         await cloud_restore_reservations()
         tasks.append(asyncio.create_task(cloud_reconcile()))
