@@ -64,7 +64,7 @@ if(tab===4){
  const results=add(root,'div');
  function renderInventory(){results.replaceChildren();const groups=new Map();
  const term=inventorySearch.trim().toLocaleLowerCase('uk');
- for(const i of photos.filter(i=>(term||i.rp_category===inventoryTab)&&(!term||[i.name,i.action,i.subcategory].some(v=>String(v||'').toLocaleLowerCase('uk').includes(term))))){const key=i.action||i.name;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(i);}
+ for(const i of photos.filter(i=>(term||(inventoryTab==='positive'?['positive','friendly','romantic'].includes(i.rp_category):i.rp_category===inventoryTab))&&(!term||[i.name,i.action,i.subcategory].some(v=>String(v||'').toLocaleLowerCase('uk').includes(term))))){const key=i.action||i.name;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(i);}
  if(!groups.size)add(results,'p',term?'Нічого не знайдено.':'У цьому розділі ще немає фотографій.');
  const grid=add(results,'div','','inventory-grid');
  for(const i of [...groups.values()].flat().sort((a,b)=>Number(b.id.startsWith('legend:'))-Number(a.id.startsWith('legend:')))){const tile=card(grid,i.name,'inventory-photo');rpArt(tile,i);add(tile,'p',i.subcategory==='Легендарні'?'👑 Легендарне':'Звичайне');const b=button(tile,i.selected?'✓ Активне':'Зробити активним',()=>request('select_rp',i.id));b.disabled=i.selected;}
