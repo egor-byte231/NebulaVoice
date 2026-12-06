@@ -8374,6 +8374,9 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
         try: await m.reply('Не вдалося обробити запит.')
         except Exception: pass
 
+from nebulla_morning import install as install_morning
+morning_monitor = install_morning(dp, db, bot, OWNER)
+
 async def main():
     global history_session
     session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -8416,6 +8419,7 @@ async def main():
     tasks.append(asyncio.create_task(advertising_monitor()))
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
+    tasks.append(asyncio.create_task(morning_monitor(session)))
     if False:
         await cloud_restore_reservations()
         tasks.append(asyncio.create_task(cloud_reconcile()))
