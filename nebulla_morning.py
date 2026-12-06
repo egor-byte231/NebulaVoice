@@ -204,7 +204,6 @@ def install(dp, db, bot, owner):
         photo = media_dir / (day+'.jpg')
         plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
-        plain = plain.replace('Доброго ранку, чате!', 'Добрий ранок, друзі!', 1)
         plain = speech_dates(plain)
         voice = media_dir / (day+'-daily.mp3')
         marker = media_dir / (day+'-eleven-attempt')
@@ -231,7 +230,7 @@ def install(dp, db, bot, owner):
                             params={'output_format':'mp3_44100_128'},
                             headers={'xi-api-key':key,'Accept':'audio/mpeg'},
                             json={'text':plain,'model_id':'eleven_v3',
-                                  'voice_settings':{'stability':0.5}}
+                                  'voice_settings':{'stability':1.0}}
                         ) as response:
                             response.raise_for_status()
                             audio = await response.read()
