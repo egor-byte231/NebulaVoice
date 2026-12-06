@@ -706,7 +706,7 @@ def archive_match(db, bot_id, query):
             if not remaining: return 0
             i=max(range(len(remaining)),key=lambda i:sim(word,remaining[i]))
             n=sim(word,remaining.pop(i))
-            if n<0.80: return 0
+            if n<0.70: return 0
             scores.append(n)
         if remaining:
             for word in remaining:
@@ -714,6 +714,8 @@ def archive_match(db, bot_id, query):
                 if n<0.85: return 0
                 scores.append(n)
         elif len(t)==1 and scores[0]<1: return 0
+        if remaining and all(word in a for word in remaining) and min(scores)>=0.70:
+            return max(90,round(100*sum(scores)/len(scores)))
         return round(100*sum(scores)/len(scores))
     ranked=[]
     for ident,title,performer in db.execute('SELECT track_id,title,performer FROM music_track_identity WHERE bot_id=?',(bot_id,)):
