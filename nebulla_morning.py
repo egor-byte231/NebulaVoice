@@ -325,6 +325,26 @@ def install(dp, db, bot, owner):
             finally:
                 tmp.unlink(missing_ok=True)
 
+    async def prepare_nicholas(now):
+        special_text="🎁 <b>Вітаю всіх із Днем святого Миколая!</b>\n\nНехай це чудове свято наповнить ваші серця теплом, радістю та вірою в дива. Бажаю кожному міцного здоров'я, щирої любові, щастя та здійснення найзаповітніших мрій!\n\nНехай Святий Миколай принесе у ваші домівки затишок і добробут, а Україні — мир та спокій. 🇺🇦\n\nБережіть себе та своїх близьких, даруйте добро й ніколи не переставайте вірити в дива! ✨\n\nЗ любов'ю та найтеплішими побажаннями,\nваша Nebulla 💜"
+        special_photo, special_voice=await prepare_media(now,special_text,special=True)
+        return special_text,special_photo,special_voice
+
+    @dp.message(Command('nicholas_test'), F.from_user.id==owner, F.chat.id.in_({owner,-1003926014033}))
+    async def nicholas_test(message):
+        try:
+            async with lock:
+                now=datetime.now(TZ)
+                if now.date().isoformat() != '2026-12-06':
+                    await message.answer('Тест доступний лише 6 грудня 2026 року.')
+                    return
+                payload=await prepare_nicholas(now)
+                await deliver(-1003926014033,*payload)
+            await message.answer('Тест святкового привітання надіслано в тестову групу.')
+        except Exception:
+            logging.exception('Nicholas test failed')
+            await message.answer('Не вдалося надіслати тест. Перевірте логи.')
+
     @dp.message(Command('morning_test'), F.from_user.id==owner, F.chat.id.in_({owner,-1003926014033}))
     async def test_command(message):
         import aiohttp
@@ -412,9 +432,7 @@ def install(dp, db, bot, owner):
                             payload=await prepare(session,now)
                             special_payload=None
                             if day=='2026-12-06':
-                                special_text="🎁 <b>Вітаю всіх із Днем святого Миколая!</b>\n\nНехай це чудове свято наповнить ваші серця теплом, радістю та вірою в дива. Бажаю кожному міцного здоров'я, щирої любові, щастя та здійснення найзаповітніших мрій!\n\nНехай Святий Миколай принесе у ваші домівки затишок і добробут, а Україні — мир та спокій. 🇺🇦\n\nБережіть себе та своїх близьких, даруйте добро й ніколи не переставайте вірити в дива! ✨\n\nЗ любов'ю та найтеплішими побажаннями,\nваша Nebulla 💜"
-                                special_photo, special_voice=await prepare_media(now,special_text,special=True)
-                                special_payload=(special_text,special_photo,special_voice)
+                                special_payload=await prepare_nicholas(now)
                             prepared_day=day
                         now=datetime.now(TZ)
                         if now.hour==7:
