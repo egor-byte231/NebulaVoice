@@ -5,6 +5,11 @@ import logging
 import re
 import json
 import time
+import io
+import hashlib
+import random
+from pathlib import Path
+from aiogram.types import BufferedInputFile
 from email.utils import parsedate_to_datetime
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -124,12 +129,96 @@ def install(dp, db, bot, owner):
         result = ('\n'.join(lines), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
         return result
 
+    media_dir = Path.home() / '.cache' / 'nebulla-morning'
+
+    def render_card(now):
+        from PIL import Image, ImageDraw, ImageFont
+        rng = random.Random(now.date().isoformat())
+        w, h = 1000, 560
+        winter = now.month in (12, 1, 2)
+        top, bottom = ((24, 34, 73), (239, 157, 125)) if winter else ((32, 54, 91), (250, 188, 104))
+        im = Image.new('RGB', (w, h))
+        d = ImageDraw.Draw(im)
+        for y in range(h):
+            t = y / h
+            d.line((0,y,w,y), fill=tuple(int(a+(b-a)*t) for a,b in zip(top,bottom)))
+        d.ellipse((690,75,850,235), fill=(255,220,160))
+        for base, color in [(390,(88,99,132)),(460,(49,66,95)),(530,(24,39,65))]:
+            points = [(0,h),(0,base)] + [(x,base-rng.randint(10,110)) for x in range(0,w+100,100)] + [(w,h)]
+            d.polygon(points, fill=color)
+        if winter:
+            for _ in range(100):
+                x,y = rng.randrange(w),rng.randrange(h)
+                d.ellipse((x,y,x+2,y+2),fill=(230,235,245))
+        overlay = Image.new('RGBA', im.size)
+        od = ImageDraw.Draw(overlay)
+        od.rounded_rectangle((45,280,955,525),radius=30,fill=(10,18,40,180))
+        im = Image.alpha_composite(im.convert('RGBA'),overlay).convert('RGB')
+        d = ImageDraw.Draw(im)
+        font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+        bold = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+        d.text((80,305),DAYS[now.weekday()].capitalize(),font=ImageFont.truetype(bold,72),fill='white')
+        d.text((84,400),f'{now.day} {MONTHS[now.month-1]}',font=ImageFont.truetype(font,42),fill='white')
+        d.text((84,475),'NEBULLA',font=ImageFont.truetype(bold,20),fill=(195,183,255))
+        out = io.BytesIO()
+        im.save(out,format='JPEG',quality=90)
+        return out.getvalue()
+
+    async def prepare_media(now, text):
+        media_dir.mkdir(parents=True, exist_ok=True)
+        day = now.date().isoformat()
+        photo = media_dir / (day+'.jpg')
+        plain = html.unescape(re.sub(r'<[^>]+>', '', text))
+        plain = re.sub(r'[^\w\s.,!?;:—–’\u0027-]', '', plain)
+        digest = hashlib.sha256(plain.encode()).hexdigest()[:16]
+        voice = media_dir / (day+'-'+digest+'.mp3')
+        if not photo.exists():
+            try:
+                photo.write_bytes(await asyncio.to_thread(render_card, now))
+            except Exception:
+                logging.exception('Morning image generation failed')
+        if not voice.exists():
+            try:
+                import edge_tts
+                tmp = voice.with_suffix('.tmp')
+                try:
+                    await asyncio.wait_for(edge_tts.Communicate(plain, 'uk-UA-PolinaNeural').save(str(tmp)), timeout=45)
+                    if tmp.stat().st_size == 0:
+                        raise ValueError('Empty TTS audio')
+                    tmp.replace(voice)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            except Exception:
+                logging.exception('Morning voice generation failed')
+        for p in media_dir.iterdir():
+            if p.is_file() and time.time()-p.stat().st_mtime > 7*86400:
+                p.unlink(missing_ok=True)
+        return photo, voice
+
     async def send(session, now):
         result = await content(session, now)
         if result is None:
             logging.warning('Morning greeting skipped: no sourced content')
             return False
         text, keyboard = result
+        try:
+            photo, voice = await prepare_media(now, text)
+        except Exception:
+            logging.exception('Morning media preparation failed')
+            photo = voice = None
+        if photo and photo.exists():
+            try:
+                await bot.send_photo(CHAT, BufferedInputFile(photo.read_bytes(), filename='morning.jpg'))
+            except Exception:
+                logging.exception('Morning photo delivery failed')
+        if voice and voice.exists():
+            try:
+                if len(html.unescape(re.sub(r'<[^>]+>', '', text)).encode('utf-16-le')) // 2 <= 1024:
+                    await bot.send_voice(CHAT, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'), caption=text, parse_mode='HTML')
+                    return True
+                await bot.send_voice(CHAT, BufferedInputFile(voice.read_bytes(), filename='morning.mp3'))
+            except Exception:
+                logging.exception('Morning voice delivery failed')
         await bot.send_message(CHAT,text,parse_mode='HTML')
         return True
 
