@@ -5862,7 +5862,7 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
     return body,InlineKeyboardMarkup(inline_keyboard=([buttons] if pages>1 else [])+[[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
-@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t:t.strip().lower()=='топ'))
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
     if not top_enabled(m.chat.id): return
     ttl=top_ttl(m.chat.id)
@@ -5897,7 +5897,7 @@ def social_group_keyboard():
     username=(miniapp.username or 'Nebulavcbot').lstrip('@')
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Nebulla Social',url='https://t.me/'+username+'?start=social')]])
 
-@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: t.strip().lower() in ('зп','баланс')))
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower() in ('зп','баланс')))
 async def social_group_money(m:Message):
     if not m.from_user or m.from_user.is_bot or m.sender_chat: return
     uid=m.from_user.id
