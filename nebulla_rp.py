@@ -374,7 +374,7 @@ def put(key,value):
     with db() as c:
         c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,value))
 def remember(u):
-    if u and not u.is_bot:
+    if u:
         with db() as c:
             c.execute('INSERT OR REPLACE INTO users VALUES (?,?,?)',(u.id,(u.username or '').lower(),u.full_name))
 def link(uid,name):
@@ -453,10 +453,10 @@ def install(dp):
             if len(rows)==1:
                 try:
                     member=await m.bot.get_chat_member(m.chat.id,rows[0][0])
-                    if member.status not in ('left','kicked') and not member.user.is_bot and (member.user.username or '').lower()==match.group(2)[1:]:
+                    if member.status not in ('left','kicked') and (member.user.username or '').lower()==match.group(2)[1:]:
                         target=(member.user.id,member.user.full_name)
                 except Exception: pass
-        elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.from_user.is_bot and not m.reply_to_message.sender_chat:
+        elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.sender_chat:
             v=m.reply_to_message.from_user
             target=(v.id,v.full_name)
         if not target: return await m.reply('Вказаного користувача не знайдено.')
