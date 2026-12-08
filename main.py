@@ -2,7 +2,7 @@ import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, 
 from pathlib import Path
 import aiohttp
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 
 async def telegram_retry(make_request, bot, method):
     for attempt in range(4):
@@ -30,6 +30,11 @@ logging.basicConfig(level=logging.INFO)
 MODELS={'assemblyai':('assemblyai',1,'universal-3-pro'),'groq1':('groq',1,'whisper-large-v3'),'groq1t':('groq',1,'whisper-large-v3-turbo'),'groq2':('groq',2,'whisper-large-v3'),'groq2t':('groq',2,'whisper-large-v3-turbo'),'cf1':('cf',1,'@cf/openai/whisper-large-v3-turbo'),'cf2':('cf',2,'@cf/openai/whisper-large-v3-turbo'),'ovh':('ovh',1,'solaria-3')}
 NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini':'Gemini','ovh':'OVHcloud Gladia'}[p]} #{n} • {model.split('/')[-1]}" for k,(p,n,model) in MODELS.items()}
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
+import nebulla_join_protection as join_protection
+
+dp.chat_join_request.register(join_protection.keep_request, F.chat.id == join_protection.CHAT)
+dp.callback_query.register(join_protection.check_answer,
+                           F.message.chat.id == join_protection.CHAT, F.data.startswith('joincheck:'))
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
 from nebulla_rp import install as install_rp
@@ -4273,6 +4278,7 @@ dp.callback_query.outer_middleware(testing_gate)
 dp.pre_checkout_query.outer_middleware(testing_gate)
 dp.my_chat_member.outer_middleware(testing_gate)
 dp.chat_member.outer_middleware(testing_gate)
+dp.chat_join_request.outer_middleware(testing_gate)
 
 test_selection={'audio':'','text':''}
 def test_route(kind,m):
@@ -6522,7 +6528,14 @@ async def roster_membership(event):
     old,new=event.old_chat_member,event.new_chat_member
     if present(old)!=present(new):
         roster_update(event.chat.id,new.user,event.date.timestamp(),'join' if present(new) else 'leave')
+        if event.chat.id == join_protection.CHAT and not present(new) and not new.user.is_bot:
+            await join_protection.forget_challenge(new.user.id)
         if present(new) and not new.user.is_bot:
+            if event.chat.id == join_protection.CHAT:
+                try:
+                    await join_protection.handle_entry(event)
+                except TelegramAPIError:
+                    logging.exception('Join protection failed in chat %s', event.chat.id)
             actor = event.from_user
             invite = event.invite_link
             if invite:

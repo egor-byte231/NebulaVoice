@@ -428,6 +428,40 @@ class MiniApp:
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
+        import nebulla_join_protection as protection
+        pilot = chat == protection.CHAT
+        if action in ('approve_all', 'decline_all'):
+            if not pilot:
+                raise web.HTTPForbidden()
+            try:
+                result = await protection.process_requests(self.bot, approve=action == 'approve_all')
+            except PermissionError:
+                return web.json_response({'error': 'Надайте боту право запрошувати користувачів.'}, status=409)
+            return web.json_response(result)
+        if action == 'set' and key in protection.DEFAULTS:
+            if not pilot:
+                raise web.HTTPForbidden()
+            bot_member = await self.bot.get_chat_member(chat, self.bot.id)
+            rights = {
+                'quarantine': ('can_restrict_members',),
+                'restrict_approvals': ('can_invite_users', 'can_restrict_members'),
+            }.get(key, ())
+            if bot_member.status not in ('creator', 'administrator') or any(
+                not protection.permitted(bot_member, right) for right in rights
+            ):
+                return web.json_response({'error': 'Надайте боту необхідні права адміністратора.'}, status=409)
+            if key == 'approval_admins':
+                if not isinstance(value, list) or len(value) > 50 or any(type(i) is not int for i in value):
+                    raise web.HTTPBadRequest()
+                admins = await self.bot.get_chat_administrators(chat)
+                valid = {item.user.id for item in admins if protection.permitted(item, 'can_invite_users')}
+                if not set(value) <= valid:
+                    raise web.HTTPBadRequest()
+                value = ','.join(map(str, sorted(set(value))))
+            else:
+                lo, hi = protection.RANGES[key]
+                if type(value) is not int or not lo <= value <= hi:
+                    raise web.HTTPBadRequest()
         if action=='set' and key in ('antispam','antiads','ad_platforms','spam_rate','spam_seconds','spam_mute_minutes','ads_warn_limit','ads_mute_minutes'):
             me=await self.bot.get_me()
             bot_member=await self.bot.get_chat_member(chat,me.id)
@@ -464,9 +498,13 @@ class MiniApp:
             if 'actor' not in {row[1] for row in c.execute('PRAGMA table_info(chat_manager_log)')}:
                 c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
             defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
+            if pilot:
+                defaults.update(protection.DEFAULTS)
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
-                if key in ('ai_reply','ai_voice') and type(value) is bool:
+                if key in protection.DEFAULTS:
+                    c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
+                elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
                     if value: c.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,kind))
                     else: c.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,kind))
@@ -554,7 +592,17 @@ class MiniApp:
                 history.append({'day':day.isoformat(),'messages':metric('SELECT COUNT(*) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'active':metric('SELECT COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'audio':metric("SELECT COUNT(*) FROM mini_events WHERE chat=? AND at>=? AND at<? AND kind='audio'",(chat,start,end))})
         stats['active_today']=history[-1]['active']
         stats['active_yesterday']=history[-2]['active']
-        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status)},headers={'Cache-Control':'no-store'})
+        join_protection = None
+        if pilot:
+            admins = []
+            if member.status in ('creator', 'administrator'):
+                admins = [
+                    {'id': item.user.id, 'name': item.user.full_name}
+                    for item in await self.bot.get_chat_administrators(chat)
+                    if item.status == 'administrator' and protection.permitted(item, 'can_invite_users')
+                ]
+            join_protection = {'pending': protection.pending_count(), 'admins': admins}
+        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
