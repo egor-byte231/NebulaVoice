@@ -494,7 +494,7 @@ def install(dp):
             await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML')
             await q.answer()
 
-    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
     async def marriage_date(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
@@ -517,7 +517,7 @@ def install(dp):
         cooldown[u.id]=now
         await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
 
-    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
     async def marriage_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
