@@ -434,7 +434,7 @@ def install(dp):
         c.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
         c.execute('CREATE TABLE IF NOT EXISTS adoption_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,child INTEGER,name TEXT,a INTEGER,b INTEGER,created INTEGER,partner INTEGER,expires INTEGER,pc INTEGER DEFAULT 0,cc INTEGER DEFAULT 0)')
         c.execute('DELETE FROM marriage_children WHERE NOT EXISTS (SELECT 1 FROM marriages m WHERE m.a=marriage_children.a AND m.b=marriage_children.b AND m.created=marriage_children.created)')
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: bool(t) and t.strip().lower()=='!усиновити'))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower()=='!усиновити'))
     async def adopt(m):
         u=m.from_user
         child=m.reply_to_message.from_user if m.reply_to_message else None
@@ -451,7 +451,7 @@ def install(dp):
         await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
     @dp.callback_query(F.data.startswith('adopt:'))
     async def adoption_callback(q):
-        if not q.message or q.message.chat.id!=CHAT: return await q.answer()
+        if not q.message or q.message.chat.type not in ('group','supergroup'): return await q.answer()
         _,op,rid=q.data.split(':')
         async with lock:
             with db() as c:
@@ -485,7 +485,7 @@ def install(dp):
             await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML')
             await q.answer()
 
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower()=='!романтичне побачення'))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: t.strip().lower()=='!романтичне побачення'))
     async def marriage_date(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
@@ -508,7 +508,7 @@ def install(dp):
         cooldown[u.id]=now
         await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
 
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
     async def marriage_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
@@ -527,7 +527,8 @@ def install(dp):
             return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',reply_markup=keys)
         if raw in ('шлюби','браки'):
             with db() as conn:
-                rows=conn.execute('SELECT a,b,an,bn,created FROM marriages ORDER BY created').fetchall()
+                conn.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
+                rows=conn.execute('SELECT m.a,m.b,m.an,m.bn,m.created FROM marriages m LEFT JOIN marriage_chats g ON (m.a,m.b,m.created)=(g.a,g.b,g.created) WHERE COALESCE(g.chat_id,?)=? ORDER BY m.created',(CHAT,m.chat.id)).fetchall()
             if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
             for offset in range(0,len(rows),15):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
@@ -584,7 +585,7 @@ def install(dp):
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
-        if not c.message or c.message.chat.id!=CHAT: return await c.answer('Недоступно.',show_alert=True)
+        if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer('Недоступно.',show_alert=True)
         parts=c.data.split(':')
         action=parts[1]
         uid=c.from_user.id
@@ -633,6 +634,8 @@ def install(dp):
                     xp=CUPID_ARROWS[arrow][2]
                 created=int(time.time())
                 conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,created))
+                conn.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
+                conn.execute('INSERT OR REPLACE INTO marriage_chats VALUES (?,?,?,?)',(a,b,created,c.message.chat.id))
                 conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
                 conn.execute('INSERT INTO marriage_meta(a,b,created,xp) VALUES (?,?,?,?)',(a,b,created,xp))
                 result=f'💞 <b>Купідон об’єднав два серця!</b>\n\n{link(a,an)} та {link(b,bn)} офіційно уклали шлюб! 💍\nНехай ваше кохання триває вічно!'
