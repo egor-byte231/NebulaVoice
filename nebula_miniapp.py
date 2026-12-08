@@ -39,6 +39,7 @@ class MiniApp:
         self.detector_requests = {}
         self.marriage_lock = asyncio.Lock()
         self.rent_task = None
+        self.marriage_batches = {}
 
     async def start(self):
         if not self.url:
@@ -98,6 +99,12 @@ class MiniApp:
         self.rent_task = asyncio.create_task(self.rent_loop())
 
     async def close(self):
+        batches=list(self.marriage_batches.values())
+        self.marriage_batches.clear()
+        for batch in batches:
+            batch['task'].cancel()
+        for batch in batches:
+            await self.marriage_batch_send(batch)
         if self.rent_task:
             self.rent_task.cancel()
             await asyncio.gather(self.rent_task, return_exceptions=True)
@@ -437,28 +444,62 @@ class MiniApp:
         await q.answer(ok=ok,error_message=None if ok else 'Рахунок недійсний. Створи новий.')
 
     async def marriage_announce(self,a,b,an,bn,uid,detail,sku=None):
-        from nebulla_rp import CHAT, link
-        actor=link(uid,an if uid==a else bn)
-        caption=f'💍 {link(a,an)} та {link(b,bn)}\n\n{actor} {detail}'
+        from nebulla_rp import link
+        key=(a,b)
+        batch=self.marriage_batches.setdefault(key,{'lines':[],'photos':[],'task':None})
+        batch['header']=f'💍 {link(a,an)} та {link(b,bn)}'
+        batch['lines'].append(f'{link(uid,an if uid==a else bn)} {detail}')
+        if sku: batch['photos'].append(sku)
+        if batch['task']: batch['task'].cancel()
+        batch['task']=asyncio.create_task(self.marriage_batch_wait(key,batch))
+
+    async def marriage_batch_wait(self,key,batch):
+        await asyncio.sleep(15)
+        if self.marriage_batches.get(key) is batch:
+            self.marriage_batches.pop(key)
+            await self.marriage_batch_send(batch)
+
+    async def marriage_batch_send(self,batch):
+        from nebulla_rp import CHAT
+        from aiogram.types import BufferedInputFile, InputMediaPhoto
+        from zipfile import ZipFile
+        from PIL import Image
+        from io import BytesIO
+        header=batch['header']
+        chunks=[]
+        current=header
+        for line in batch['lines']:
+            if len(current)+len(line)+2>3500:
+                chunks.append(current)
+                current=header
+            current+='\n\n'+line
+        chunks.append(current)
+        photos=[]
+        for sku in dict.fromkeys(batch['photos']):
+            try:
+                with ZipFile(Path(__file__).with_name('family_shop_webp.zip')) as archive:
+                    data=archive.read(sku+'.webp')
+                out=BytesIO()
+                with Image.open(BytesIO(data)) as im:
+                    im.convert('RGB').save(out,format='JPEG',quality=90)
+                photos.append(BufferedInputFile(out.getvalue(),filename=sku+'.jpg'))
+            except Exception:
+                logging.exception('Marriage batch photo failed')
         try:
-            if sku:
-                from zipfile import ZipFile
-                from aiogram.types import BufferedInputFile
-                try:
-                    with ZipFile(Path(__file__).with_name('family_shop_webp.zip')) as archive:
-                        data=archive.read(sku+'.webp')
-                    from PIL import Image
-                    from io import BytesIO
-                    out=BytesIO()
-                    with Image.open(BytesIO(data)) as im:
-                        im.convert('RGB').save(out,format='JPEG',quality=90)
-                    await self.bot.send_photo(CHAT,BufferedInputFile(out.getvalue(),filename=sku+'.jpg'),caption=caption,parse_mode='HTML')
-                    return
-                except Exception:
-                    logging.exception('Marriage purchase photo failed')
-            await self.bot.send_message(CHAT,caption,parse_mode='HTML')
+            caption=chunks[0] if len(chunks)==1 and len(chunks[0])<=950 else None
+            if photos:
+                for i in range(0,len(photos),10):
+                    group=photos[i:i+10]
+                    cap=caption if i==0 else None
+                    if len(group)==1:
+                        await self.bot.send_photo(CHAT,group[0],caption=cap,parse_mode='HTML')
+                    else:
+                        await self.bot.send_media_group(CHAT,[InputMediaPhoto(media=p,caption=cap if j==0 else None,parse_mode='HTML') for j,p in enumerate(group)])
+            if not photos or caption is None:
+                for chunk in chunks:
+                    await self.bot.send_message(CHAT,chunk,parse_mode='HTML')
         except Exception:
-            logging.exception('Marriage announcement failed')
+            logging.exception('Marriage batch announcement failed')
 
     async def marriage_paid(self,m):
         from nebulla_rp import db
