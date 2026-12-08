@@ -156,6 +156,9 @@ async def record_daily_rp(uid,action):
         await daily_tasks(_rp_query,uid,day)
         await _rp_query('UPDATE social_daily_rp SET done=done+1 WHERE uid=? AND day=? AND action=? AND done<?',(uid,day,action,task_target(day)))
 
+CUPID_ARROWS={'cupid:romantic':('💘 Романтична стріла',250,3),'cupid:silver':('🥈 Срібна стріла',500,5),'cupid:gold':('🥇 Золота стріла',1000,10),'cupid:diamond':('💎 Діамантова стріла',2500,20),'cupid:legendary':('🌌 Легендарна стріла',5000,30)}
+SHOP.update({k:(v[0],v[1]) for k,v in CUPID_ARROWS.items()})
+
 async def social_api(app, uid, payload):
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
@@ -243,6 +246,12 @@ async def social_api(app, uid, payload):
                 WHERE uid=? AND day=? AND slot=? AND done<? AND swaps<3 AND swaps=? RETURNING slot""",(random.choice(pool),uid,task_day,slot,target,task['swaps']))
             notice='Завдання замінено.' if changed else 'Заміна недоступна.'
         tasks=await daily_tasks(q,uid,task_day)
+    elif op=='buy' and key in CUPID_ARROWS:
+        price=CUPID_ARROWS[key][1]
+        rows=await q("""INSERT INTO social_ledger(uid,ref,item,delta)
+            SELECT ?,?,? ,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+            RETURNING id""",(uid,'cupid:'+__import__('uuid').uuid4().hex,key,-price,uid,price))
+        notice='Стрілу придбано.' if rows else 'Недостатньо N-Coins.'
     elif op in ('buy','buy_bulk'):
         if key in RP_ROULETTES or key in LEGEND_ROULETTES:
             legendary=key in LEGEND_ROULETTES
@@ -347,4 +356,4 @@ async def social_api(app, uid, payload):
     for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
         goal=task_target(period_day)
         daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=task_reward(period_day),claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category='Стріли Купідона',description=f'+{v[2]} XP після укладення шлюбу') for k,v in CUPID_ARROWS.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
