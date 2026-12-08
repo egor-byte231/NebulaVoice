@@ -64,24 +64,29 @@ async def chat_manager_moderation(handler,event,data):
         now=time.monotonic()
         q=_chat_manager_flood.setdefault(uid,deque(maxlen=121))
         q.append(now)
-        while q and now-q[0]>=60: q.popleft()
-        if len(q)>option(chat,'spam_rate',45) and not reason: reason='Флуд'; kind='spam'
+        while q and now-q[0]>=option(chat,'spam_seconds',10): q.popleft()
+        if len(q)>option(chat,'spam_rate',5): reason='Флуд'; kind='spam'
         if len(_chat_manager_flood)>10000: _chat_manager_flood.pop(next(iter(_chat_manager_flood)))
     if not reason: return await handler(event,data)
     try:
         member=await event.bot.get_chat_member(chat,uid)
         if member.status in ('administrator','creator'): return await handler(event,data)
         await event.delete()
-        with db:
-            db.execute('CREATE TABLE IF NOT EXISTS chat_manager_warns_v2 (chat INTEGER,uid INTEGER,kind TEXT,n INTEGER,PRIMARY KEY(chat,uid,kind))')
-            db.execute('INSERT INTO chat_manager_warns_v2 VALUES (?,?,?,1) ON CONFLICT(chat,uid,kind) DO UPDATE SET n=n+1',(chat,uid,kind))
-            n=db.execute('SELECT n FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind)).fetchone()[0]
-        limit=option(chat,kind+'_warn_limit',3)
+        if kind=='spam':
+            n=limit=1
+        else:
+            with db:
+                db.execute('CREATE TABLE IF NOT EXISTS chat_manager_warns_v2 (chat INTEGER,uid INTEGER,kind TEXT,n INTEGER,PRIMARY KEY(chat,uid,kind))')
+                db.execute('INSERT INTO chat_manager_warns_v2 VALUES (?,?,?,1) ON CONFLICT(chat,uid,kind) DO UPDATE SET n=n+1',(chat,uid,kind))
+                n=db.execute('SELECT n FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind)).fetchone()[0]
+            limit=option(chat,kind+'_warn_limit',3)
         if n>=limit:
             from aiogram.types import ChatPermissions
             minutes=option(chat,kind+'_mute_minutes',10)
             await event.bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False),until_date=int(time.time())+minutes*60)
-            with db: db.execute('DELETE FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
+            if kind=='spam': _chat_manager_flood.pop(uid,None)
+            else:
+                with db: db.execute('DELETE FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
             await event.bot.send_message(chat,f'🔇 {event.from_user.full_name}: мут на {minutes} хв. Причина: {reason}',parse_mode=None)
         else:
             await event.bot.send_message(chat,f'⚠️ {event.from_user.full_name}: {reason}. Попередження {n}/{limit}',parse_mode=None)
