@@ -448,7 +448,7 @@ class MiniApp:
         key=(a,b)
         batch=self.marriage_batches.setdefault(key,{'lines':[],'photos':[],'task':None})
         batch['header']=f'💍 {link(a,an)} та {link(b,bn)}'
-        batch['lines'].append(f'{link(uid,an if uid==a else bn)} {detail}')
+        batch['lines'].append((link(uid,an if uid==a else bn),detail))
         if sku: batch['photos'].append(sku)
         if batch['task']: batch['task'].cancel()
         batch['task']=asyncio.create_task(self.marriage_batch_wait(key,batch))
@@ -467,12 +467,30 @@ class MiniApp:
         from io import BytesIO
         header=batch['header']
         chunks=[]
+        groups={}
+        for actor,detail in batch['lines']:
+            category='Інші дії'
+            for prefix,label in (('придбав(-ла) ','Придбано'),('поповнив(-ла) баланс шлюбу на ','Поповнення балансу'),('активував(-ла) ','Бусти')):
+                if detail.startswith(prefix):
+                    category=label
+                    detail=detail[len(prefix):]
+                    break
+            if detail.startswith(('Оренда:', 'Здано в оренду:', 'Оренду припинено:')):
+                category='Оренда'
+            groups.setdefault((actor,category),[]).append(detail.replace(' Вітаємо з покупкою! 🎉',''))
         current=header
-        for line in batch['lines']:
-            if len(current)+len(line)+2>3500:
-                chunks.append(current)
-                current=header
-            current+='\n\n'+line
+        for (actor,category),details in groups.items():
+            heading=f'\n\n{actor} — <b>{category}:</b>\n'
+            block=''
+            for detail in details:
+                line='• '+detail+'\n'
+                if len(current)+len(heading)+len(block)+len(line)>3400:
+                    if block: current+=heading+'<blockquote>'+block.rstrip()+'</blockquote>'
+                    chunks.append(current)
+                    current=header
+                    block=''
+                block+=line
+            if block: current+=heading+'<blockquote>'+block.rstrip()+'</blockquote>'
         chunks.append(current)
         photos=[]
         for sku in dict.fromkeys(batch['photos']):
