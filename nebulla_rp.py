@@ -395,12 +395,21 @@ def install(dp):
     @dp.message.outer_middleware()
     async def rp_observe(handler,event,data):
         if event.chat.type in ('group','supergroup'):
-            remember(event.from_user)
-            if event.reply_to_message:
-                remember(event.reply_to_message.from_user)
+            try:
+                remember(event.from_user)
+                if event.reply_to_message:
+                    remember(event.reply_to_message.from_user)
+            except Exception:
+                pass
         return await handler(event,data)
     def matches(m):
-        return bool(m.text and (('!'+m.text.strip().lower().removeprefix('!').strip()) in CONTROL or PATTERN.fullmatch(m.text.strip().removeprefix('!').strip())))
+        if not m.text or not m.from_user or m.from_user.is_bot or m.sender_chat:
+            return False
+        raw=m.text.strip().lower().removeprefix('!').strip()
+        if '!'+raw in CONTROL:
+            return True
+        match=PATTERN.fullmatch(raw)
+        return bool(match and (match.group(2) or m.reply_to_message))
     async def send(bot,chat_id,actor,target,i,history=()):
         row=ACTIONS[i]
         a,b=link(*actor),link(*target)
