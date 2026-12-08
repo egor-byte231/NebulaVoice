@@ -93,7 +93,7 @@ async def chat_manager_moderation(handler,event,data):
             limit=option(chat,kind+'_warn_limit',3)
         if n>=limit:
             from aiogram.types import ChatPermissions
-            minutes=option(chat,kind+'_mute_minutes',10)
+            minutes=option(chat,kind+'_mute_minutes',1 if kind=='spam' else 10)
             await event.bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False),until_date=int(time.time())+minutes*60)
             if kind=='spam': _chat_manager_flood.pop(uid,None)
             else:
