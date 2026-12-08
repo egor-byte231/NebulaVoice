@@ -457,8 +457,6 @@ def install(dp):
         c.execute('DELETE FROM marriage_children WHERE NOT EXISTS (SELECT 1 FROM marriages m WHERE m.a=marriage_children.a AND m.b=marriage_children.b AND m.created=marriage_children.created)')
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('усиновити','удочерити','усыновить','удочерить')))
     async def adopt(m):
-        from nebulla_chat_flags import allowed
-        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         child=m.reply_to_message.from_user if m.reply_to_message else None
         if not u or u.is_bot or m.sender_chat: return
@@ -474,8 +472,6 @@ def install(dp):
         await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
     @dp.callback_query(F.data.startswith('adopt:'))
     async def adoption_callback(q):
-        from nebulla_chat_flags import allowed
-        if q.message and not allowed(q.message.chat.id,'family'): return await q.answer('Сімейні функції вимкнено.',show_alert=True)
         if not q.message or q.message.chat.type not in ('group','supergroup'): return await q.answer()
         _,op,rid=q.data.split(':')
         async with lock:
@@ -512,8 +508,6 @@ def install(dp):
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
     async def marriage_date(m):
-        from nebulla_chat_flags import allowed
-        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         with db() as conn:
@@ -537,8 +531,6 @@ def install(dp):
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
     async def marriage_message(m):
-        from nebulla_chat_flags import allowed
-        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         raw=' '.join(m.text.strip().lower().removeprefix('!').split())
@@ -614,8 +606,6 @@ def install(dp):
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
-        from nebulla_chat_flags import allowed
-        if c.message and not allowed(c.message.chat.id,'family'): return await c.answer('Сімейні функції вимкнено.',show_alert=True)
         if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer('Недоступно.',show_alert=True)
         parts=c.data.split(':')
         action=parts[1]
