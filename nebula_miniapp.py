@@ -432,8 +432,19 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY,ttl INTEGER NOT NULL)')
             c.execute('CREATE TABLE IF NOT EXISTS icebreaker_settings (chat INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,next_at REAL NOT NULL,last_question TEXT)')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_log (id INTEGER PRIMARY KEY,chat INTEGER,uid INTEGER,key TEXT,value TEXT,at INTEGER)')
+            c.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
+            c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             if action=='set':
-                if key in ('ai','questions','top') and type(value) is bool:
+                if key in ('voice','circle','mafia','family') and type(value) is bool:
+                    if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
+                    else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
+                elif key=='morning' and type(value) is bool:
+                    if value: c.execute('DELETE FROM morning_disabled WHERE chat=?',(chat,))
+                    else: c.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(chat,))
+                elif key=='rp' and type(value) is bool:
+                    from nebulla_rp import put
+                    put('disabled:'+str(chat),int(not value))
+                elif key in ('ai','questions','top') and type(value) is bool:
                     if key=='ai':
                         if value:
                             c.execute('DELETE FROM text_disabled WHERE chat=?',(chat,))
@@ -454,6 +465,11 @@ class MiniApp:
             q=c.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
             ttl=c.execute('SELECT ttl FROM social_top_settings WHERE chat=?',(chat,)).fetchone()
             settings={'ai':not bool(c.execute('SELECT 1 FROM text_disabled WHERE chat=?',(chat,)).fetchone()),'questions':bool(q and q[0]),'top':not bool(c.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone()),'top_ttl':ttl[0] if ttl else 20}
+            from nebulla_rp import setting
+            settings['rp']=not bool(setting('disabled:'+str(chat)))
+            settings['morning']=not bool(c.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(chat,)).fetchone())
+            for k in ('voice','circle','mafia','family'):
+                settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
         group=await self.bot.get_chat(chat)
         return web.json_response({'title':group.title,'settings':settings,'logs':logs},headers={'Cache-Control':'no-store'})
