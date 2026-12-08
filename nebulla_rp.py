@@ -552,7 +552,7 @@ def install(dp):
                 return await m.answer('У когось із вас уже є активна пропозиція.')
             pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created) VALUES (?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now)).lastrowid
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
-        await m.answer(f'💍 {link(u.id,u.full_name)} пропонує шлюб {link(v.id,v.full_name)}!\nПропозиція діє 10 хвилин.',parse_mode='HTML',reply_markup=keys)
+        await m.answer(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n🏹 Звичайна стріла · 0 XP\n\nСтріла втратить силу через 10 хвилин.',parse_mode='HTML',reply_markup=keys)
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
@@ -583,7 +583,7 @@ def install(dp):
                 result='Хтось із вас уже перебуває у шлюбі.'
             else:
                 conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,int(time.time())))
-                result=f'💍 Вітаємо! {link(a,an)} та {link(b,bn)} тепер у шлюбі! ❤️'
+                result=f'💞 <b>Купідон об’єднав два серця!</b>\n\n{link(a,an)} та {link(b,bn)} офіційно уклали шлюб! 💍\nНехай ваше кохання триває вічно!'
         await c.answer()
         await c.message.edit_text(result,parse_mode='HTML')
 
