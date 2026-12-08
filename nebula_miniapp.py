@@ -421,11 +421,16 @@ class MiniApp:
             notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатньо N-Coins або буст уже оброблено.'
         totals=await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,))
         xp+=totals[0]['n']
+        level=min(10,xp//10)
+        if level>=1:
+            for partner in (a,b):
+                await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,50)",(partner,'marriage:level1:reward'))
+        limits=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
         last=ba if uid==a else bb
         if 0 <= last < 1000000:
             last *= 86400
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':min(100,xp),'level':level,'limits':dict(zip(('pets','children','cars','homes','yachts'),limits[level])),'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
