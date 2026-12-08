@@ -531,7 +531,7 @@ def install(dp):
             if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
             for offset in range(0,len(rows),15):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
-                await m.answer('💍 Шлюби групи\n\n'+'\n'.join(lines),parse_mode='HTML')
+                await m.answer('💍 <b>Шлюби групи</b>\n\n<blockquote>'+'\n'.join(lines)+'</blockquote>',parse_mode='HTML')
             return
         if raw=='!розвестись':
             with db() as conn:
