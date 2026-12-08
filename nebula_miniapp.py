@@ -383,7 +383,7 @@ class MiniApp:
         action=payload.get('action','get')
         catalog={'pets':('Домашня тварина',100),'children':('Віртуальна дитина',200),'cars':('Автомобіль',500),'homes':('Будинок',1000),'yachts':('Яхта',2500)}
         capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
-        if action not in ('get','show','hide','boost','paid_boost','divorce','buy'):
+        if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit'):
             raise web.HTTPBadRequest()
         now=int(time.time())
         cooldown=39600
@@ -405,6 +405,21 @@ class MiniApp:
             if action in ('show','hide'):
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
+        # A negative synthetic ledger owner isolates each marriage from personal balances.
+        import hashlib
+        wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
+        if action=='deposit':
+            amount=payload.get('amount')
+            nonce=payload.get('nonce','')
+            if type(amount) is not int or not 1<=amount<=1000000 or not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
+            ref=f'marriage-deposit:{wallet}:{uid}:{nonce}'
+            rows=await self.query("""WITH eligible AS MATERIALIZED (
+                SELECT 1 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+                AND NOT EXISTS (SELECT 1 FROM social_ledger WHERE uid=? AND ref=?)
+            ) INSERT INTO social_ledger(uid,ref,item,delta)
+            SELECT ?,?,'marriage-deposit',-? FROM eligible
+            UNION ALL SELECT ?,?,'marriage-deposit',? FROM eligible RETURNING id""",(uid,amount,uid,ref,uid,ref,amount,wallet,ref,amount))
+            notice='Баланс шлюбу поповнено.' if rows else 'Недостатній особистий баланс або переказ уже виконано.'
         item=f'marriage-boost:{a}:{b}:{created}'
         prefix=f'marriage-property:{a}:{b}:{created}:'
         paid=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,)))[0]['n']
@@ -424,9 +439,9 @@ class MiniApp:
                 nonce=payload.get('nonce','')
                 if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
                 rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                    SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100 RETURNING id""",(uid,item+':'+nonce,item,uid))
+                    SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100 RETURNING id""",(wallet,item+':'+nonce,item,wallet))
                 paid+=len(rows)
-                notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатньо N-Coins або буст уже оброблено.'
+                notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
         xp=min(100,xp+paid)
         level=xp//10
         limits=dict(zip(catalog,capacities[level]))
@@ -441,8 +456,8 @@ class MiniApp:
             prop=prefix+kind
             rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
                 SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-                AND (SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta<0)<? RETURNING id""",(uid,prop+':'+nonce,prop,-price,uid,price,prop,limits[kind]))
-            notice='Придбано: '+name if rows else 'Недостатньо монет або досягнуто ліміту.'
+                AND (SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,prop,limits[kind]))
+            notice='Придбано: '+name if rows else 'Недостатній баланс шлюбу або досягнуто ліміту.'
             if rows:
                 from nebulla_rp import CHAT, link
                 gifts={'pets':'новою домашньою твариною! 🐾','cars':'новим автомобілем! 🚗','homes':'новим будинком! 🏠','yachts':'новою яхтою! 🛥️'}
@@ -459,7 +474,9 @@ class MiniApp:
         inventory['children']=len(children)
         catalog['children']=('Усиновлення через !усиновити',0)
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
+        personal_balance=balance
+        balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(wallet,)))[0]['n']
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
