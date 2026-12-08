@@ -79,6 +79,7 @@ class MiniApp:
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
         app.router.add_get('/marriage', self.marriage_page)
+        app.router.add_get('/marriage/photos/{sku}.webp', self.marriage_photo)
         app.router.add_post('/marriage/api', self.marriage_api)
         app.router.add_get('/social', self.social_page)
         app.router.add_get('/social/rp-photo/{filename}', self.social_rp_photo)
@@ -361,6 +362,18 @@ class MiniApp:
         path=(RP_PHOTO_DIR / 'legendary' if legendary else RP_PHOTO_DIR) / filename
         if not path.is_file(): raise web.HTTPNotFound()
         return web.FileResponse(path)
+
+    async def marriage_photo(self, request):
+        from zipfile import ZipFile, BadZipFile
+        sku = request.match_info['sku']
+        if sku not in {'hamster','cat','dog','parrot','husky','horse','golf','bmw','mercedes','porsche','lamborghini','bugatti','flat','house','villa','mansion','palace','boat','motor','super','mega'}:
+            raise web.HTTPNotFound()
+        try:
+            with ZipFile(Path(__file__).with_name('family_shop_webp.zip')) as archive:
+                data = archive.read(sku + '.webp')
+        except (OSError, KeyError, BadZipFile):
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type='image/webp', headers={'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
