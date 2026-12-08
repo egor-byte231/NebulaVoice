@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>Nebulla Mini App</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>if(window.Telegram?.WebApp?.initDataUnsafe?.start_param==="marriage")location.replace("/marriage"+location.search+location.hash);</script>
 <script>if(/^d-?\d+_m\d+_u\d+_t\d+_/.test(window.Telegram?.WebApp?.initDataUnsafe?.start_param||""))location.replace("/detector"+location.search+location.hash);</script>
 <style>
 :root{color-scheme:dark;--bg:#0d0a14;--card:#191323;--ink:#f6efff;--muted:#bbadcd;--border:#38294c;--accent:#c58bff}
