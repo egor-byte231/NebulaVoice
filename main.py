@@ -49,7 +49,19 @@ async def chat_manager_welcome(m):
     if not template: return
     for user in m.new_chat_members:
         if not user.is_bot:
-            await m.answer(template.replace('{name}',user.full_name),parse_mode=None)
+            text=template.replace('{name}',user.full_name)
+            topic=option(m.chat.id,'welcome_topic',0)
+            photo=option(m.chat.id,'welcome_photo','')
+            label=option(m.chat.id,'welcome_button_text','')
+            url=option(m.chat.id,'welcome_button_url','')
+            kwargs={'parse_mode':None}
+            if topic: kwargs['message_thread_id']=topic
+            if label and url: kwargs['reply_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=url)]])
+            try:
+                if photo: await m.bot.send_photo(m.chat.id,photo,caption=text,**kwargs)
+                else: await m.bot.send_message(m.chat.id,text,**kwargs)
+            except Exception:
+                logging.exception('Chat Manager welcome failed')
 
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
@@ -6665,6 +6677,9 @@ async def icebreaker_monitor():
                 continue
             local_now=datetime.datetime.now(kyiv)
             start,end,night_limit,_,_=question_schedule()
+            from nebulla_chat_flags import option
+            custom=option(chat,'night_start',-1)
+            if custom>=0: start,end,night_limit=custom,option(chat,'night_end',420),option(chat,'night_limit',2)
             bounds=question_night_bounds(local_now,start,end)
             if bounds:
                 night_start,night_end=bounds
