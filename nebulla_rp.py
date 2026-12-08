@@ -365,6 +365,8 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER)')
     c.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS pending_actions_v2 (message_id TEXT PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS marriages (a INTEGER PRIMARY KEY, b INTEGER UNIQUE NOT NULL, an TEXT NOT NULL, bn TEXT NOT NULL, created INTEGER NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS marriage_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NOT NULL, b INTEGER NOT NULL, an TEXT NOT NULL, bn TEXT NOT NULL, created INTEGER NOT NULL)')
     return c
 def setting(key, default=0):
     with db() as c:
@@ -425,6 +427,74 @@ def install(dp):
         with db() as conn:
             conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
             conn.execute('INSERT OR REPLACE INTO pending_actions_v2 VALUES (?,?,?)',(str(chat_id)+':'+str(msg.message_id),now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
+
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower() in ('!запропонувати шлюб','!запропнувати шлюб','!розвестись','шлюби')))
+    async def marriage_message(m):
+        u=m.from_user
+        if not u or u.is_bot or m.sender_chat: return
+        raw=m.text.strip().lower()
+        if raw=='шлюби':
+            with db() as conn:
+                rows=conn.execute('SELECT a,b,an,bn,created FROM marriages ORDER BY created').fetchall()
+            if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
+            for offset in range(0,len(rows),15):
+                lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
+                await m.answer('💍 Шлюби групи\n\n'+'\n'.join(lines),parse_mode='HTML')
+            return
+        if raw=='!розвестись':
+            with db() as conn:
+                row=conn.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            if not row: return await m.answer('Ти не перебуваєш у шлюбі.')
+            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💔 Підтвердити',callback_data=f'mar:div:{u.id}:{row[2]}'),InlineKeyboardButton(text='Скасувати',callback_data=f'mar:cancel:{u.id}:{row[2]}')]])
+            return await m.answer('Ти справді хочеш розірвати шлюб?',reply_markup=keys)
+        v=m.reply_to_message.from_user if m.reply_to_message and not m.reply_to_message.sender_chat else None
+        if not v or v.is_bot or v.id==u.id: return await m.answer('Відповідай на повідомлення іншого учасника.')
+        if setting('ignore:'+str(v.id)): return await m.answer('Цей учасник вимкнув РП-дії щодо себе.')
+        now=int(time.time())
+        with db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('DELETE FROM marriage_proposals WHERE created<=?',(now-600,))
+            if conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
+                return await m.answer('Хтось із вас уже перебуває у шлюбі.')
+            if conn.execute('SELECT 1 FROM marriage_proposals WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
+                return await m.answer('У когось із вас уже є активна пропозиція.')
+            pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created) VALUES (?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now)).lastrowid
+        keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
+        await m.answer(f'💍 {link(u.id,u.full_name)} пропонує шлюб {link(v.id,v.full_name)}!\nПропозиція діє 10 хвилин.',parse_mode='HTML',reply_markup=keys)
+
+    @dp.callback_query(F.data.startswith('mar:'))
+    async def marriage_callback(c):
+        if not c.message or c.message.chat.id!=CHAT: return await c.answer('Недоступно.',show_alert=True)
+        parts=c.data.split(':')
+        action=parts[1]
+        uid=c.from_user.id
+        if action in ('div','cancel'):
+            if len(parts)!=4 or not all(x.isdigit() for x in parts[2:]) or int(parts[2])!=uid:
+                return await c.answer('Ця кнопка не для тебе.',show_alert=True)
+            if action=='cancel':
+                await c.answer()
+                return await c.message.edit_text('Розлучення скасовано.')
+            with db() as conn:
+                changed=conn.execute('DELETE FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,int(parts[3]))).rowcount
+            await c.answer()
+            return await c.message.edit_text('💔 Шлюб розірвано.' if changed else 'Шлюб уже не існує.')
+        if action not in ('yes','no') or len(parts)!=3 or not parts[2].isdigit(): return await c.answer()
+        with db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriage_proposals WHERE id=?',(int(parts[2]),)).fetchone()
+            if not row or time.time()-row[4]>=600: return await c.answer('Пропозиція вже недійсна.',show_alert=True)
+            a,b,an,bn,_=row
+            if uid!=b: return await c.answer('Ця пропозиція не для тебе.',show_alert=True)
+            conn.execute('DELETE FROM marriage_proposals WHERE id=?',(int(parts[2]),))
+            if action=='no': result='❌ Пропозицію відхилено.'
+            elif conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(a,b,a,b)).fetchone():
+                result='Хтось із вас уже перебуває у шлюбі.'
+            else:
+                conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,int(time.time())))
+                result=f'💍 Вітаємо! {link(a,an)} та {link(b,bn)} тепер у шлюбі! ❤️'
+        await c.answer()
+        await c.message.edit_text(result,parse_mode='HTML')
+
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text,matches)
     async def rp_message(m):
         u=m.from_user
