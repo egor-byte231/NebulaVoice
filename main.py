@@ -132,12 +132,18 @@ async def chat_manager_welcome(m):
     if not template: return
     for user in m.new_chat_members:
         if not user.is_bot:
-            text=template.replace('{name}',user.full_name)
+            name = html.escape(user.full_name, quote=False)
+            mention = f'<a href="tg://user?id={user.id}">{name}</a>'
+            text = re.sub(
+                r'\{name\}|(?<![\w@/])@(?![\w@])',
+                lambda match: mention if match[0] == '@' else name,
+                html.escape(template, quote=False),
+            )
             topic=option(m.chat.id,'welcome_topic',0)
             photo=option(m.chat.id,'welcome_photo','')
             label=option(m.chat.id,'welcome_button_text','')
             url=option(m.chat.id,'welcome_button_url','')
-            kwargs={'parse_mode':None}
+            kwargs={'parse_mode':'HTML'}
             if topic: kwargs['message_thread_id']=topic
             if label and url: kwargs['reply_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=url)]])
             try:
