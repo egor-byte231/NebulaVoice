@@ -643,7 +643,7 @@ class MiniApp:
             count=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE uid=? AND item=? AND delta<0',(wallet,prefix+kind+':'+sku)))[0]['n']
             if qty>count: raise web.HTTPBadRequest()
             await self.query('INSERT INTO marriage_rent(wallet,sku,qty,since) VALUES (?,?,?,?) ON CONFLICT(wallet,sku) DO UPDATE SET qty=excluded.qty,since=excluded.since',(wallet,sku,qty,now))
-            notice=f'Оренда: {name} × {qty} · {qty*self.RENT_RATES[sku]} N-Coins/день'
+            notice=(f'Здано в оренду: {name} × {qty} · {qty*self.RENT_RATES[sku]} N-Coins/день' if qty else f'Оренду припинено: {name}')
             await self.marriage_announce(a,b,an,bn,uid,html.escape(notice))
         rents=await self.query('SELECT sku,qty FROM marriage_rent WHERE wallet=?',(wallet,))
         inventory={}
@@ -655,7 +655,7 @@ class MiniApp:
         inventory['children']=len(children)
         catalog['children']=('Усиновлення через !усиновити',0)
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
-        owned=await self.query('SELECT item,COUNT(*) AS n FROM social_ledger WHERE item LIKE ? AND delta<0 GROUP BY item',(prefix+'%',))
+        owned=await self.query('SELECT item,COUNT(*) AS n FROM social_ledger WHERE uid=? AND item LIKE ? AND delta<0 GROUP BY item',(wallet,prefix+'%'))
         personal_balance=balance
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(wallet,)))[0]['n']
         return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'products':products,'rent_rates':self.RENT_RATES,'rents':{r['sku']:r['qty'] for r in rents},'owned':[{'sku':r['item'].split(':')[-1],'count':r['n']} for r in owned],'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
