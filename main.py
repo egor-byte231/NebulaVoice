@@ -5831,6 +5831,14 @@ def mini_daily_limit(chat):
 async def mini_query(sql,params=()):
     return await local_query(history_session,sql,params)
 
+# One-time owner grant; unique ledger reference prevents repeat credits on restart.
+with db:
+    db.execute("""CREATE TABLE IF NOT EXISTS social_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
+        ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))""")
+    db.execute("INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) VALUES (?,?,?,?)",
+               (OWNER,'owner-grant-20261208-200000','owner-grant',200000))
+
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 import nebulla_rp
 nebulla_rp.marriage_service=miniapp
