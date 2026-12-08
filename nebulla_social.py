@@ -173,7 +173,7 @@ async def social_api(app, uid, payload):
             SHOP[k]=(name.capitalize()+' · Легендарне',500)
             SHOP_CATEGORIES[k]='RP-команди'
     op, key = payload.get('op'), payload.get('id')
-    if op not in ('view','claim','claim_all','buy','buy_bulk','daily','daily_swap','activate','select_rp') or (op in ('claim','buy','buy_bulk','activate','select_rp') and not isinstance(key,str)):
+    if op not in ('view','claim','claim_all','buy','buy_bulk','daily','daily_swap','activate','select_rp','select_cupid') or (op in ('claim','buy','buy_bulk','activate','select_rp') and not isinstance(key,str)):
         raise web.HTTPBadRequest()
     q=app.query
     await q("""CREATE TABLE IF NOT EXISTS social_ledger (
@@ -294,6 +294,11 @@ async def social_api(app, uid, payload):
             for row in rows:
                 item=row['item']
                 await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,item.split(':',1)[1],item))
+    elif op=='select_cupid':
+        if key!='cupid:free' and (key not in CUPID_ARROWS or not await q('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 AND NOT EXISTS (SELECT 1 FROM social_activations WHERE purchase_id=social_ledger.id)',(uid,key))):
+            raise web.HTTPBadRequest()
+        await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,'cupid',key))
+        notice='Стрілу обрано.'
     elif op=='select_rp':
         if not key.startswith(('rp:','legend:')) or key not in SHOP or not await q('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0',(uid,key)):
             raise web.HTTPBadRequest()
@@ -356,4 +361,4 @@ async def social_api(app, uid, payload):
     for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
         goal=task_target(period_day)
         daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=task_reward(period_day),claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
-    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category='Стріли Купідона',description=f'+{v[2]} XP після укладення шлюбу') for k,v in CUPID_ARROWS.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category='Стріли Купідона',description=f'+{v[2]} XP після укладення шлюбу',selected=selections.get('cupid','cupid:free')==k) for k,v in {'cupid:free':('🏹 Звичайна стріла',0,0),**CUPID_ARROWS}.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
