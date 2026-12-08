@@ -367,6 +367,18 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS pending_actions_v2 (message_id TEXT PRIMARY KEY, created REAL NOT NULL, payload TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS marriages (a INTEGER PRIMARY KEY, b INTEGER UNIQUE NOT NULL, an TEXT NOT NULL, bn TEXT NOT NULL, created INTEGER NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS marriage_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NOT NULL, b INTEGER NOT NULL, an TEXT NOT NULL, bn TEXT NOT NULL, created INTEGER NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
+    if 'chat_id' not in [x[1] for x in c.execute('PRAGMA table_info(marriages)')]:
+        c.execute('BEGIN IMMEDIATE')
+        if 'chat_id' not in [x[1] for x in c.execute('PRAGMA table_info(marriages)')]:
+            c.execute('ALTER TABLE marriages RENAME TO marriages_legacy')
+            c.execute('CREATE TABLE marriages (a INTEGER NOT NULL,b INTEGER NOT NULL,an TEXT NOT NULL,bn TEXT NOT NULL,created INTEGER NOT NULL,chat_id INTEGER NOT NULL,PRIMARY KEY(chat_id,a),UNIQUE(chat_id,b),UNIQUE(a,b,created))')
+            c.execute('INSERT INTO marriages SELECT m.a,m.b,m.an,m.bn,m.created,COALESCE(g.chat_id,?) FROM marriages_legacy m LEFT JOIN marriage_chats g ON (m.a,m.b,m.created)=(g.a,g.b,g.created)',(CHAT,))
+            c.execute('DROP TABLE marriages_legacy')
+        c.commit()
+    if 'chat_id' not in [x[1] for x in c.execute('PRAGMA table_info(marriage_proposals)')]:
+        c.execute('ALTER TABLE marriage_proposals ADD COLUMN chat_id INTEGER NOT NULL DEFAULT '+str(CHAT))
+        c.commit()
     return c
 def setting(key, default=0):
     with db() as c:
@@ -451,7 +463,7 @@ def install(dp):
         if not child or child.is_bot or child.id==u.id: return await m.reply('Відповідай на повідомлення учасника, якого хочеш усиновити.')
         with db() as c:
             adoption_schema(c)
-            row=c.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            row=c.execute('SELECT a,b,created FROM marriages WHERE chat_id=? AND (a=? OR b=?)',(m.chat.id,u.id,u.id)).fetchone()
             if not row or child.id in row[:2]: return await m.reply('Потрібен шлюб та інший учасник.')
             if c.execute('SELECT 1 FROM marriage_children WHERE child=?',(child.id,)).fetchone(): return await m.reply('Учасник уже має RP-сім’ю.')
             a,b,created=row
@@ -499,7 +511,7 @@ def install(dp):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         with db() as conn:
-            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE chat_id=? AND (a=? OR b=?)',(m.chat.id,u.id,u.id)).fetchone()
             if not row: return await m.answer('Ця дія доступна лише подружжю.')
             a,b,an,bn,created=row
             meta=conn.execute('SELECT xp FROM marriage_meta WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone() if conn.execute("SELECT 1 FROM sqlite_master WHERE name='marriage_meta'").fetchone() else None
@@ -524,7 +536,7 @@ def install(dp):
         raw=' '.join(m.text.strip().lower().removeprefix('!').split())
         if raw in ('мій шлюб','мой брак'):
             with db() as conn:
-                row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+                row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE chat_id=? AND (a=? OR b=?)',(m.chat.id,u.id,u.id)).fetchone()
             if not row: return await m.answer('💍 Ти поки не перебуваєш у шлюбі.')
             a,b,an,bn,created=row
             days=max(0,int((time.time()-created)//86400))
@@ -532,12 +544,12 @@ def install(dp):
             import os
             username=(await m.bot.get_me()).username
             name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
-            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage')]])
+            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage_{m.chat.id}')]])
             return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',reply_markup=keys)
         if raw in ('шлюби','браки'):
             with db() as conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
-                rows=conn.execute('SELECT m.a,m.b,m.an,m.bn,m.created FROM marriages m LEFT JOIN marriage_chats g ON (m.a,m.b,m.created)=(g.a,g.b,g.created) WHERE COALESCE(g.chat_id,?)=? ORDER BY m.created',(CHAT,m.chat.id)).fetchall()
+                rows=conn.execute('SELECT m.a,m.b,m.an,m.bn,m.created FROM marriages m LEFT JOIN marriage_chats g ON (m.a,m.b,m.created)=(g.a,g.b,g.created) WHERE m.chat_id=? ORDER BY m.created',(m.chat.id,)).fetchall()
             if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
             for offset in range(0,len(rows),15):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
@@ -545,7 +557,7 @@ def install(dp):
             return
         if raw in ('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'):
             with db() as conn:
-                row=conn.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+                row=conn.execute('SELECT a,b,created FROM marriages WHERE chat_id=? AND (a=? OR b=?)',(m.chat.id,u.id,u.id)).fetchone()
             if not row: return await m.answer('Ти не перебуваєш у шлюбі.')
             keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💔 Підтвердити',callback_data=f'mar:div:{u.id}:{row[2]}'),InlineKeyboardButton(text='Скасувати',callback_data=f'mar:cancel:{u.id}:{row[2]}')]])
             return await m.answer('Ти справді хочеш розірвати шлюб?',reply_markup=keys)
@@ -570,11 +582,11 @@ def install(dp):
             conn.execute('BEGIN IMMEDIATE')
             conn.execute('DELETE FROM marriage_cupid_proposals WHERE pid IN (SELECT id FROM marriage_proposals WHERE created<=?)',(now-600,))
             conn.execute('DELETE FROM marriage_proposals WHERE created<=?',(now-600,))
-            if conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
+            if conn.execute('SELECT 1 FROM marriages WHERE chat_id=? AND (a IN (?,?) OR b IN (?,?))',(m.chat.id,u.id,v.id,u.id,v.id)).fetchone():
                 return await m.answer('Хтось із вас уже перебуває у шлюбі.')
-            if conn.execute('SELECT 1 FROM marriage_proposals WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
+            if conn.execute('SELECT 1 FROM marriage_proposals WHERE chat_id=? AND (a IN (?,?) OR b IN (?,?))',(m.chat.id,u.id,v.id,u.id,v.id)).fetchone():
                 return await m.answer('У когось із вас уже є активна пропозиція.')
-            pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created) VALUES (?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now)).lastrowid
+            pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created,chat_id) VALUES (?,?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now,m.chat.id)).lastrowid
             conn.execute('INSERT INTO marriage_cupid_proposals VALUES (?,?)',(pid,arrow))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
         caption=(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.')
@@ -605,13 +617,13 @@ def install(dp):
                 await c.answer()
                 return await c.message.edit_text('Розлучення скасовано.')
             if marriage_service is None: return await c.answer('Сервіс тимчасово недоступний.',show_alert=True)
-            changed=await marriage_service.marriage_divorce(uid,int(parts[3]),announce=False)
+            changed=await marriage_service.marriage_divorce(uid,int(parts[3]),announce=False,chat_id=c.message.chat.id)
             await c.answer()
             return await c.message.edit_text(changed if changed else 'Шлюб уже не існує.',parse_mode='HTML',reply_markup=None)
         if action not in ('yes','no') or len(parts)!=3 or not parts[2].isdigit(): return await c.answer()
         with db() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            row=conn.execute('SELECT a,b,an,bn,created FROM marriage_proposals WHERE id=?',(int(parts[2]),)).fetchone()
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriage_proposals WHERE id=? AND chat_id=?',(int(parts[2]),c.message.chat.id)).fetchone()
             if not row or time.time()-row[4]>=600: return await c.answer('Пропозиція вже недійсна.',show_alert=True)
             a,b,an,bn,_=row
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_cupid_proposals (pid INTEGER PRIMARY KEY, arrow TEXT NOT NULL)')
@@ -620,7 +632,7 @@ def install(dp):
             if uid!=b: return await c.answer('Ця пропозиція не для тебе.',show_alert=True)
             conn.execute('DELETE FROM marriage_proposals WHERE id=?',(int(parts[2]),))
             if action=='no': result='❌ Пропозицію відхилено.'
-            elif conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(a,b,a,b)).fetchone():
+            elif conn.execute('SELECT 1 FROM marriages WHERE chat_id=? AND (a IN (?,?) OR b IN (?,?))',(c.message.chat.id,a,b,a,b)).fetchone():
                 result='Хтось із вас уже перебуває у шлюбі.'
             else:
                 from nebulla_social import _rp_query, CUPID_ARROWS
@@ -642,7 +654,8 @@ def install(dp):
                         return await c.answer('Обрана стріла більше недоступна.',show_alert=True)
                     xp=CUPID_ARROWS[arrow][2]
                 created=int(time.time())
-                conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,created))
+                while conn.execute('SELECT 1 FROM marriage_chats WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone(): created+=1
+                conn.execute('INSERT INTO marriages(a,b,an,bn,created,chat_id) VALUES (?,?,?,?,?,?)',(a,b,an,bn,created,c.message.chat.id))
                 conn.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
                 conn.execute('INSERT OR REPLACE INTO marriage_chats VALUES (?,?,?,?)',(a,b,created,c.message.chat.id))
                 conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
