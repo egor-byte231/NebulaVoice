@@ -508,12 +508,12 @@ def install(dp):
         cooldown[u.id]=now
         await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
 
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб')))
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки')))
     async def marriage_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         raw=' '.join(m.text.strip().lower().removeprefix('!').split())
-        if raw=='мій шлюб':
+        if raw in ('мій шлюб','мой брак'):
             with db() as conn:
                 row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
             if not row: return await m.answer('💍 Ти поки не перебуваєш у шлюбі.')
@@ -525,7 +525,7 @@ def install(dp):
             name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
             keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage')]])
             return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',reply_markup=keys)
-        if raw=='шлюби':
+        if raw in ('шлюби','браки'):
             with db() as conn:
                 rows=conn.execute('SELECT a,b,an,bn,created FROM marriages ORDER BY created').fetchall()
             if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
@@ -533,7 +533,7 @@ def install(dp):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
                 await m.answer('💍 <b>Шлюби групи</b>\n\n<blockquote>'+'\n'.join(lines)+'</blockquote>',parse_mode='HTML')
             return
-        if raw in ('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб'):
+        if raw in ('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'):
             with db() as conn:
                 row=conn.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
             if not row: return await m.answer('Ти не перебуваєш у шлюбі.')
