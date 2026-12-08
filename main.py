@@ -42,6 +42,15 @@ async def chat_manager_command(m):
     await m.reply('⚙️ Nebulla Chat Manager — налаштування цієї групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager')]]))
 
 install_rp(dp)
+@dp.message(F.chat.id == -1003926014033, F.new_chat_members)
+async def chat_manager_welcome(m):
+    from nebulla_chat_flags import option
+    template=option(m.chat.id,'welcome_text','')
+    if not template: return
+    for user in m.new_chat_members:
+        if not user.is_bot:
+            await m.answer(template.replace('{name}',user.full_name),parse_mode=None)
+
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
@@ -3803,6 +3812,8 @@ async def voice(m:Message):
     if m.from_user and m.from_user.is_bot: return
     if not enabled(): return await m.reply(DISABLED)
     item=m.voice or m.video_note
+    from nebulla_chat_flags import option
+    if item.duration < option(m.chat.id,'audio_min',0): return
     if (item.file_size or 0)>10*1024*1024: return await m.reply('Файл завеликий (10 МБ).')
     if waiting.qsize()>=50: return await m.reply('Черга заповнена. Повтори пізніше.')
     from aiogram.types import ReplyParameters
@@ -6534,7 +6545,10 @@ async def question_input(m):
     body,keyboard=question_settings_view()
     await m.answer('✅ Збережено\n\n'+body,reply_markup=keyboard)
 
-def question_delay():
+def question_delay(chat=None):
+    from nebulla_chat_flags import option
+    fixed=option(chat,'question_interval',0)
+    if fixed: return fixed*60
     _,_,_,lo,hi=question_schedule()
     return random.randint(lo*60,hi*60)
 
@@ -6683,9 +6697,11 @@ async def icebreaker_monitor():
             if group_limit(chat)-group_used(chat)<2000:
                 continue
             try:
-                sent=await bot.send_message(chat,f'<a href="tg://user?id={uid}">{html.escape(name)}</a>, {html.escape(question)}',parse_mode='HTML')
+                from nebulla_chat_flags import option
+                topic=option(chat,'question_topic',0)
+                sent=await bot.send_message(chat,f'<a href="tg://user?id={uid}">{html.escape(name)}</a>, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
                 with db:
-                    db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(),question,chat))
+                    db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(chat),question,chat))
                     db.execute('INSERT INTO icebreaker_history(chat,question) VALUES (?,?)',(chat,question))
                     db.execute('INSERT INTO icebreaker_user_history(chat,user_id) VALUES (?,?)',(chat,uid))
                     db.execute('DELETE FROM icebreaker_user_history WHERE chat=? AND id NOT IN (SELECT id FROM icebreaker_user_history WHERE chat=? ORDER BY id DESC LIMIT 20)',(chat,chat))
