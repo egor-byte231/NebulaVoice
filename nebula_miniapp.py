@@ -427,6 +427,15 @@ class MiniApp:
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
+        if action=='set' and key in ('antispam','antiads','ad_platforms','spam_rate','spam_seconds','spam_mute_minutes','ads_warn_limit','ads_mute_minutes'):
+            me=await self.bot.get_me()
+            bot_member=await self.bot.get_chat_member(chat,me.id)
+            missing=[]
+            if bot_member.status!='creator':
+                if bot_member.status!='administrator' or not getattr(bot_member,'can_delete_messages',False): missing.append('видаляти повідомлення')
+                if bot_member.status!='administrator' or not getattr(bot_member,'can_restrict_members',False): missing.append('обмежувати учасників')
+            if missing:
+                return web.json_response({'error':'Надайте боту права адміністратора: '+', '.join(missing)+'. Після цього повторіть дію.'},status=409)
         with sqlite3.connect('state.db',timeout=10) as c:
             c.execute('CREATE TABLE IF NOT EXISTS social_top_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY,ttl INTEGER NOT NULL)')
@@ -438,7 +447,7 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
             if 'actor' not in {row[1] for row in c.execute('PRAGMA table_info(chat_manager_log)')}:
                 c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
-            defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':10,'ads_warn_limit':3,'ads_mute_minutes':10}
+            defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in ('ai_reply','ai_voice') and type(value) is bool:
