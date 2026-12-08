@@ -434,7 +434,7 @@ class MiniApp:
         if action=='buy':
             kind=payload.get('kind')
             nonce=payload.get('nonce','')
-            if kind not in catalog or not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
+            if kind=='children' or kind not in catalog or not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
             name,price=catalog[kind]
             prop=prefix+kind
             rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
@@ -444,8 +444,13 @@ class MiniApp:
         inventory={}
         for kind in catalog:
             inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta<0',(prefix+kind,)))[0]['n']
+        with db() as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
+            children=[{'id':i,'name':n} for i,n in conn.execute('SELECT child,name FROM marriage_children WHERE a=? AND b=? AND created=?',key)]
+        inventory['children']=len(children)
+        catalog['children']=('Усиновлення через !усиновити',0)
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
