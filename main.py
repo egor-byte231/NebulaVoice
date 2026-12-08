@@ -3791,6 +3791,8 @@ def validate_audio_result(j):
     return text.strip(), quality
 @dp.message(F.voice | F.video_note)
 async def voice(m:Message):
+    from nebulla_chat_flags import allowed
+    if not allowed(m.chat.id,'voice' if m.voice else 'circle'): return
     global audio_load_wait,load_task
     if testing_enabled() and m.from_user and m.from_user.id==OWNER and m.chat.type=='private' and audio_load_wait:
         if load_task and not load_task.done(): return await m.reply('Тест уже триває.')
