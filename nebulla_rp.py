@@ -508,11 +508,11 @@ def install(dp):
         cooldown[u.id]=now
         await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
 
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower() in ('!запропонувати шлюб','!запропнувати шлюб','!розвестись','шлюби','мій шлюб')))
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб')))
     async def marriage_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
-        raw=m.text.strip().lower()
+        raw=' '.join(m.text.strip().lower().removeprefix('!').split())
         if raw=='мій шлюб':
             with db() as conn:
                 row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
@@ -533,7 +533,7 @@ def install(dp):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
                 await m.answer('💍 <b>Шлюби групи</b>\n\n<blockquote>'+'\n'.join(lines)+'</blockquote>',parse_mode='HTML')
             return
-        if raw=='!розвестись':
+        if raw in ('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб'):
             with db() as conn:
                 row=conn.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
             if not row: return await m.answer('Ти не перебуваєш у шлюбі.')
