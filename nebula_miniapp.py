@@ -429,19 +429,16 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        pilot = chat == protection.CHAT
         if action in ('approve_all', 'decline_all'):
-            if not pilot:
-                raise web.HTTPForbidden()
             try:
-                result = await protection.process_requests(self.bot, approve=action == 'approve_all')
+                result = await protection.process_requests(self.bot, chat, approve=action == 'approve_all')
             except PermissionError:
                 return web.json_response({'error': 'Надайте боту право запрошувати користувачів.'}, status=409)
             return web.json_response(result)
         if action == 'set' and key in protection.DEFAULTS:
-            if not pilot:
-                raise web.HTTPForbidden()
             bot_member = await self.bot.get_chat_member(chat, self.bot.id)
+            if key == 'quarantine' and value and (await self.bot.get_chat(chat)).type != 'supergroup':
+                return web.json_response({'error': 'Карантин доступний у супергрупах Telegram.'}, status=409)
             rights = {
                 'quarantine': ('can_restrict_members',),
                 'raid_ban': ('can_restrict_members',),
@@ -503,8 +500,7 @@ class MiniApp:
             if 'actor' not in {row[1] for row in c.execute('PRAGMA table_info(chat_manager_log)')}:
                 c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
             defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
-            if pilot:
-                defaults.update(protection.DEFAULTS)
+            defaults.update(protection.DEFAULTS)
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in protection.DEFAULTS:
@@ -584,8 +580,7 @@ class MiniApp:
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
-            if pilot:
-                protection.normalize_modes(settings)
+            protection.normalize_modes(settings)
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3],actor=x[4]) for x in c.execute('SELECT uid,key,value,at,actor FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 300',(chat,))]
@@ -621,17 +616,18 @@ class MiniApp:
                 history.append({'day':day.isoformat(),'messages':metric('SELECT COUNT(*) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'active':metric('SELECT COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'audio':metric("SELECT COUNT(*) FROM mini_events WHERE chat=? AND at>=? AND at<? AND kind='audio'",(chat,start,end))})
         stats['active_today']=history[-1]['active']
         stats['active_yesterday']=history[-2]['active']
-        join_protection = None
-        if pilot:
-            admins = []
-            if member.status in ('creator', 'administrator'):
+        admins = []
+        if settings['restrict_approvals'] and permissions['can_invite_users'] and permissions['can_restrict_members']:
+            try:
                 admins = [
                     {'id': item.user.id, 'name': item.user.full_name}
                     for item in await self.bot.get_chat_administrators(chat)
                     if not item.user.is_bot and item.status == 'administrator'
                     and protection.permitted(item, 'can_invite_users')
                 ]
-            join_protection = {'pending': protection.pending_count(), 'admins': admins}
+            except TelegramAPIError:
+                logging.exception('Could not load approval administrators for chat %s', chat)
+        join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'quarantine_supported': group.type == 'supergroup'}
         return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):

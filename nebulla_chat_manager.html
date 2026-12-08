@@ -15,7 +15,7 @@
 <small>Потрібне право обмежувати учасників. Бот банить того, чий вступ досяг порога, і тих, хто вступив протягом наступного заданого періоду.</small>
 <label>CAPTCHA для нових учасників<input type="checkbox" data-int="1" data-key="captcha"></label>
 <label>Карантин до проходження CAPTCHA<input type="checkbox" data-int="1" data-key="quarantine"></label>
-<small>Карантин доступний, коли ввімкнено CAPTCHA.</small>
+<small>Карантин доступний у супергрупах, коли ввімкнено CAPTCHA.</small>
 <label>Схвалення тільки власником і обраними адмінами<input type="checkbox" data-int="1" data-key="restrict_approvals"></label>
 <small>Якщо заявку схвалить адміністратор без дозволу власника, бот заблокує учасника й повідомить причину. Учасники, чиї заявки схвалила Nebulla, проходять без цих перевірок і покарань.</small>
 <div id="approvalSelection" hidden><small>Адміністратори, яким дозволено схвалювати заявки</small><div id="approvalAdmins"></div></div>
@@ -57,7 +57,7 @@ function drawJoinProtection(data){
    const key=control.dataset.key;
    const raidField=key==='raid_count'||key==='raid_seconds'||key==='raid_ban';
    const available=admin&&(!raidField||Boolean(data.settings.antiraid))&&
-     (key!=='quarantine'||(restrict&&Boolean(data.settings.captcha)))&&
+     (key!=='quarantine'||(info.quarantine_supported&&restrict&&Boolean(data.settings.captcha)))&&
      (key!=='raid_ban'||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
    control.disabled=busy||!available;
    if(!available&&control.type==='checkbox')control.checked=false;

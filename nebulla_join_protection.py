@@ -1,7 +1,9 @@
-"""Join protection for the Chat Manager pilot group."""
+"""Per-group join protection for Chat Manager."""
 import asyncio
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
+from functools import lru_cache
+from weakref import WeakValueDictionary
 import html
 import logging
 import random
@@ -13,7 +15,7 @@ from aiogram.types import ChatPermissions, InlineKeyboardButton, InlineKeyboardM
 
 from nebulla_chat_flags import option
 
-CHAT = -1003926014033
+PILOT_CHAT = -1003926014033
 RANGES = {
     'antiraid': (0, 1),
     'raid_count': (2, 100),
@@ -27,36 +29,46 @@ DEFAULTS = dict.fromkeys(RANGES, 0) | {
     'raid_count': 5, 'raid_seconds': 10, 'approval_admins': '',
 }
 log = logging.getLogger(__name__)
-joins = deque(maxlen=100)
-raid_period = (0, 0)
-member_lock = asyncio.Lock()
-bulk_lock = asyncio.Lock()
+raid_activity = {}
+member_locks = WeakValueDictionary()
+bulk_locks = WeakValueDictionary()
+
+
+@lru_cache(maxsize=1)
+def initialize_database(path):
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        db.execute('''CREATE TABLE IF NOT EXISTS join_protection_requests_by_chat
+            (chat INTEGER NOT NULL, uid INTEGER NOT NULL, requested_at INTEGER NOT NULL,
+             PRIMARY KEY(chat,uid))''')
+        db.execute('''CREATE TABLE IF NOT EXISTS join_protection_challenges_by_chat
+            (chat INTEGER NOT NULL, uid INTEGER NOT NULL, token TEXT NOT NULL, answer INTEGER NOT NULL,
+             restricted INTEGER NOT NULL, PRIMARY KEY(chat,uid))''')
+        for old in ('join_protection_requests', 'join_protection_challenges'):
+            new = old + '_by_chat'
+            if old in tables and new not in tables:
+                db.execute(f'INSERT INTO {new} SELECT ?, * FROM {old}', (PILOT_CHAT,))
 
 
 @contextmanager
 def database():
-    connection = sqlite3.connect('state.db', timeout=5)
-    try:
-        with connection:
-            connection.execute('''CREATE TABLE IF NOT EXISTS join_protection_requests
-                (uid INTEGER PRIMARY KEY, requested_at INTEGER NOT NULL)''')
-            connection.execute('''CREATE TABLE IF NOT EXISTS join_protection_challenges
-                (uid INTEGER PRIMARY KEY, token TEXT NOT NULL, answer INTEGER NOT NULL,
-                 restricted INTEGER NOT NULL)''')
-            yield connection
-    finally:
-        connection.close()
+    path = 'state.db'
+    initialize_database(path)
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        yield db
 
 
-def pending_count():
+def pending_count(chat):
     with database() as db:
-        return db.execute('SELECT COUNT(*) FROM join_protection_requests').fetchone()[0]
+        return db.execute('SELECT COUNT(*) FROM join_protection_requests_by_chat WHERE chat=?',
+                          (chat,)).fetchone()[0]
 
 
-def clear_request(uid, timestamp):
+def clear_request(chat, uid, timestamp):
     with database() as db:
-        db.execute('DELETE FROM join_protection_requests WHERE uid=? AND requested_at<=?',
-                   (uid, timestamp))
+        db.execute('DELETE FROM join_protection_requests_by_chat WHERE chat=? AND uid=? AND requested_at<=?',
+                   (chat, uid, timestamp))
 
 
 def permitted(member, right):
@@ -67,23 +79,26 @@ def permitted(member, right):
 
 async def keep_request(event):
     with database() as db:
-        db.execute('''INSERT INTO join_protection_requests VALUES (?,?)
-            ON CONFLICT(uid) DO UPDATE SET requested_at=MAX(requested_at,excluded.requested_at)''',
-                   (event.from_user.id, int(event.date.timestamp())))
+        db.execute('''INSERT INTO join_protection_requests_by_chat VALUES (?,?,?)
+            ON CONFLICT(chat,uid) DO UPDATE SET requested_at=MAX(requested_at,excluded.requested_at)''',
+                   (event.chat.id, event.from_user.id, int(event.date.timestamp())))
 
 
-async def process_requests(bot, approve):
-    async with bulk_lock:
-        member = await bot.get_chat_member(CHAT, bot.id)
+async def process_requests(bot, chat, approve):
+    async with bulk_locks.setdefault(chat, asyncio.Lock()):
+        member = await bot.get_chat_member(chat, bot.id)
         if not permitted(member, 'can_invite_users'):
             raise PermissionError
         with database() as db:
-            requests = db.execute('SELECT uid,requested_at FROM join_protection_requests ORDER BY requested_at').fetchall()
+            requests = db.execute(
+                'SELECT uid,requested_at FROM join_protection_requests_by_chat WHERE chat=? ORDER BY requested_at',
+                (chat,),
+            ).fetchall()
         counts = dict(done=0, stale=0, failed=0)
         method = bot.approve_chat_join_request if approve else bot.decline_chat_join_request
         for uid, timestamp in requests:
             try:
-                await method(CHAT, uid)
+                await method(chat, uid)
             except TelegramBadRequest as exc:
                 message = exc.message.upper()
                 if not any(reason in message for reason in ('HIDE_REQUESTER_MISSING', 'USER_ALREADY_PARTICIPANT')):
@@ -95,7 +110,7 @@ async def process_requests(bot, approve):
                 continue
             else:
                 counts['done'] += 1
-            clear_request(uid, timestamp)
+            clear_request(chat, uid, timestamp)
         return counts
 
 
@@ -108,70 +123,70 @@ def normalize_modes(settings):
 
 
 async def handle_entry(event):
-    global raid_period
+    chat = event.chat.id
     uid = event.new_chat_member.user.id
     date = int(event.date.timestamp())
-    clear_request(uid, date)
+    clear_request(chat, uid, date)
     bot = event.bot
     actor = event.from_user
     if actor.id == bot.id:
         return
-    enabled = {key: option(CHAT, key, 0) for key in
+    enabled = {key: option(chat, key, 0) for key in
                ('antiraid', 'captcha', 'quarantine', 'restrict_approvals')}
     normalize_modes(enabled)
     if not any(enabled.values()):
-        joins.clear()
-        raid_period = (0, 0)
+        raid_activity.pop(chat, None)
         return
-    member = await bot.get_chat_member(CHAT, bot.id)
+    member = await bot.get_chat_member(chat, bot.id)
     if member.status not in ('administrator', 'creator'):
-        joins.clear()
-        raid_period = (0, 0)
+        raid_activity.pop(chat, None)
         return
     restricted = permitted(member, 'can_restrict_members')
     approved = event.via_join_request or getattr(event.invite_link, 'creates_join_request', False)
     if enabled['restrict_approvals'] and approved and restricted and permitted(member, 'can_invite_users'):
-        allowed = option(CHAT, 'approval_admins', '').split(',')
+        allowed = option(chat, 'approval_admins', '').split(',')
         if actor.id != uid:
-            approver = await bot.get_chat_member(CHAT, actor.id)
+            approver = await bot.get_chat_member(chat, actor.id)
             if approver.status != 'creator' and str(actor.id) not in allowed:
-                await bot.ban_chat_member(CHAT, uid)
+                await bot.ban_chat_member(chat, uid)
                 await bot.send_message(
-                    CHAT, f'🚫 Користувача {uid} заблоковано. Заявку схвалив адміністратор {actor.id} без дозволу власника.')
+                    chat, f'🚫 Користувача {uid} заблоковано. Заявку схвалив адміністратор {actor.id} без дозволу власника.')
                 return
     if enabled['antiraid']:
-        window = option(CHAT, 'raid_seconds', DEFAULTS['raid_seconds'])
-        threshold = option(CHAT, 'raid_count', DEFAULTS['raid_count'])
+        window = option(chat, 'raid_seconds', DEFAULTS['raid_seconds'])
+        threshold = option(chat, 'raid_count', DEFAULTS['raid_count'])
+        joins, raid_period = raid_activity.setdefault(chat, (deque(maxlen=100), (0, 0)))
         joins.append(date)
         count = sum(date - window < joined <= date for joined in joins)
         triggered = date >= raid_period[1] and count >= threshold
         if triggered:
             raid_period = (date, date + window)
+            raid_activity[chat] = (joins, raid_period)
         banned = False
-        if restricted and raid_period[0] <= date < raid_period[1] and option(CHAT, 'raid_ban', 0):
+        if restricted and raid_period[0] <= date < raid_period[1] and option(chat, 'raid_ban', 0):
             try:
-                banned = await bot.ban_chat_member(CHAT, uid)
+                banned = await bot.ban_chat_member(chat, uid)
             except TelegramAPIError:
                 log.exception('Antiraid could not ban member %s', uid)
         if triggered:
             try:
-                await bot.send_message(CHAT, f'⚠️ Антирейд: {count} вступів за {window} с.')
+                await bot.send_message(chat, f'⚠️ Антирейд: {count} вступів за {window} с.')
             except TelegramAPIError:
                 log.exception('Could not send raid warning')
         if banned:
             try:
-                await bot.send_message(CHAT, f'🚫 Антирейд: користувача {uid} заблоковано назавжди.')
+                await bot.send_message(chat, f'🚫 Антирейд: користувача {uid} заблоковано назавжди.')
             except TelegramAPIError:
                 log.exception('Could not send antiraid ban notice')
             return
     else:
-        joins.clear()
-        raid_period = (0, 0)
+        raid_activity.pop(chat, None)
     if enabled['captcha']:
-        await send_challenge(event, bool(enabled['quarantine'] and restricted))
+        await send_challenge(event, bool(enabled['quarantine'] and restricted and event.chat.type == 'supergroup'))
 
 
 async def send_challenge(event, quarantine):
+    chat = event.chat.id
     user = event.new_chat_member.user
     token = secrets.token_hex(8)
     left, right = secrets.randbelow(8) + 2, secrets.randbelow(8) + 2
@@ -182,36 +197,38 @@ async def send_challenge(event, quarantine):
         InlineKeyboardButton(text=str(choice), callback_data=f'joincheck:{token}:{choice}')
         for choice in choices
     ]])
-    async with member_lock:
+    async with member_locks.setdefault((chat, user.id), asyncio.Lock()):
         name = html.escape(user.full_name)
         await event.bot.send_message(
-            CHAT, f'🛡 <a href="tg://user?id={user.id}">{name}</a>, вибери правильну відповідь. Скільки буде {left} + {right}?',
+            chat, f'🛡 <a href="tg://user?id={user.id}">{name}</a>, вибери правильну відповідь. Скільки буде {left} + {right}?',
             parse_mode='HTML', reply_markup=keyboard)
         with database() as db:
-            db.execute('INSERT OR REPLACE INTO join_protection_challenges VALUES (?,?,?,?)',
-                       (user.id, token, answer, int(quarantine)))
+            db.execute('INSERT OR REPLACE INTO join_protection_challenges_by_chat VALUES (?,?,?,?,?)',
+                       (chat, user.id, token, answer, int(quarantine)))
         if quarantine:
             try:
-                await event.bot.restrict_chat_member(CHAT, user.id, ChatPermissions(can_send_messages=False))
+                await event.bot.restrict_chat_member(chat, user.id, ChatPermissions(can_send_messages=False))
             except TelegramBadRequest:
                 with database() as db:
-                    db.execute('UPDATE join_protection_challenges SET restricted=0 WHERE uid=?', (user.id,))
+                    db.execute('UPDATE join_protection_challenges_by_chat SET restricted=0 WHERE chat=? AND uid=?',
+                               (chat, user.id))
                 log.exception('Could not quarantine new member %s', user.id)
 
 
-async def forget_challenge(uid):
-    async with member_lock:
+async def forget_challenge(chat, uid):
+    async with member_locks.setdefault((chat, uid), asyncio.Lock()):
         with database() as db:
-            db.execute('DELETE FROM join_protection_challenges WHERE uid=?', (uid,))
+            db.execute('DELETE FROM join_protection_challenges_by_chat WHERE chat=? AND uid=?', (chat, uid))
 
 
 async def check_answer(query):
     _, token, choice = query.data.split(':')
+    chat = query.message.chat.id
     uid = query.from_user.id
-    async with member_lock:
+    async with member_locks.setdefault((chat, uid), asyncio.Lock()):
         with database() as db:
-            row = db.execute('SELECT answer,restricted FROM join_protection_challenges WHERE uid=? AND token=?',
-                             (uid, token)).fetchone()
+            row = db.execute('SELECT answer,restricted FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
+                             (chat, uid, token)).fetchone()
         if row is None:
             await query.answer('Ця перевірка видана іншому учаснику або вже завершена.', show_alert=True)
             return
@@ -223,12 +240,12 @@ async def check_answer(query):
             try:
                 # All True removes the per-user restriction. Group permissions still apply.
                 permissions = ChatPermissions(**dict.fromkeys(ChatPermissions.model_fields, True))
-                await query.bot.restrict_chat_member(CHAT, uid, permissions, use_independent_chat_permissions=True)
+                await query.bot.restrict_chat_member(chat, uid, permissions, use_independent_chat_permissions=True)
             except TelegramAPIError:
                 await query.answer('Не вдалося зняти карантин. Спробуй ще раз або звернись до адміністратора.', show_alert=True)
                 return
         with database() as db:
-            db.execute('DELETE FROM join_protection_challenges WHERE uid=?', (uid,))
+            db.execute('DELETE FROM join_protection_challenges_by_chat WHERE chat=? AND uid=?', (chat, uid))
         await query.answer('Перевірку пройдено!')
         with suppress(TelegramAPIError):
             await query.message.edit_text('✅ Перевірку пройдено.')

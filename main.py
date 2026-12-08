@@ -32,9 +32,9 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 
-dp.chat_join_request.register(join_protection.keep_request, F.chat.id == join_protection.CHAT)
+dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'group', 'supergroup'}))
 dp.callback_query.register(join_protection.check_answer,
-                           F.message.chat.id == join_protection.CHAT, F.data.startswith('joincheck:'))
+                           F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
 from nebulla_rp import install as install_rp
@@ -3972,7 +3972,7 @@ def testing_enabled():
 
 async def testing_gate(handler,event,data):
     # Join information is released publicly; handlers enforce group admin rights.
-    if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:')):
+    if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:','joincheck:')):
         return await handler(event,data)
     if isinstance(event,Message) and event.text and re.match(r'^/info(?:@[A-Za-z0-9_]+)?(?:\s|$)',event.text):
         return await handler(event,data)
@@ -4278,7 +4278,6 @@ dp.callback_query.outer_middleware(testing_gate)
 dp.pre_checkout_query.outer_middleware(testing_gate)
 dp.my_chat_member.outer_middleware(testing_gate)
 dp.chat_member.outer_middleware(testing_gate)
-dp.chat_join_request.outer_middleware(testing_gate)
 
 test_selection={'audio':'','text':''}
 def test_route(kind,m):
@@ -6528,14 +6527,13 @@ async def roster_membership(event):
     old,new=event.old_chat_member,event.new_chat_member
     if present(old)!=present(new):
         roster_update(event.chat.id,new.user,event.date.timestamp(),'join' if present(new) else 'leave')
-        if event.chat.id == join_protection.CHAT and not present(new) and not new.user.is_bot:
-            await join_protection.forget_challenge(new.user.id)
+        if not present(new) and not new.user.is_bot:
+            await join_protection.forget_challenge(event.chat.id, new.user.id)
         if present(new) and not new.user.is_bot:
-            if event.chat.id == join_protection.CHAT:
-                try:
-                    await join_protection.handle_entry(event)
-                except TelegramAPIError:
-                    logging.exception('Join protection failed in chat %s', event.chat.id)
+            try:
+                await join_protection.handle_entry(event)
+            except TelegramAPIError:
+                logging.exception('Join protection failed in chat %s', event.chat.id)
             actor = event.from_user
             invite = event.invite_link
             if invite:
