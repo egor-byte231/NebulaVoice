@@ -434,8 +434,19 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_log (id INTEGER PRIMARY KEY,chat INTEGER,uid INTEGER,key TEXT,value TEXT,at INTEGER)')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
+            c.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER,kind TEXT,PRIMARY KEY(chat,kind))')
+            c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
+            defaults={'audio_min':0,'question_interval':0,'question_topic':0,'welcome_text':''}
             if action=='set':
-                if key in ('voice','circle','mafia') and type(value) is bool:
+                if key in ('ai_reply','ai_voice') and type(value) is bool:
+                    kind=key.removeprefix('ai_')
+                    if value: c.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,kind))
+                    else: c.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,kind))
+                elif (key=='audio_min' and type(value) is int and 0<=value<=60) or (key=='question_interval' and type(value) is int and 0<=value<=1440) or (key=='question_topic' and type(value) is int and 0<=value<=2147483647) or (key=='welcome_text' and isinstance(value,str) and len(value)<=1000):
+                    c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
+                    if key=='question_interval' and value:
+                        c.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+value*60,chat))
+                elif key in ('voice','circle','mafia') and type(value) is bool:
                     if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
                     else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
                 elif key=='morning' and type(value) is bool:
@@ -470,6 +481,11 @@ class MiniApp:
             settings['morning']=not bool(c.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(chat,)).fetchone())
             for k in ('voice','circle','mafia'):
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
+            for k,v in defaults.items():
+                row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
+                settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
+            for k in ('reply','voice'):
+                settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
         group=await self.bot.get_chat(chat)
         count=await self.bot.get_chat_member_count(chat)
