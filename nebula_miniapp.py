@@ -378,7 +378,9 @@ class MiniApp:
         if action not in ('get','show','hide','boost','divorce'):
             raise web.HTTPBadRequest()
         now = int(time.time())
-        day = now // 86400
+        cooldown = 11 * 3600
+        notice = ''
+        paid = False
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
             conn.execute('BEGIN IMMEDIATE')
@@ -396,10 +398,34 @@ class MiniApp:
                 return web.json_response({'message':'Шлюб розірвано.'})
             if action in ('show','hide'):
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
+            last=conn.execute('SELECT '+bcol+' FROM marriage_meta'+where,key).fetchone()[0]
+            # Older versions stored UTC day numbers rather than Unix timestamps.
+            if 0 <= last < 1000000:
+                last *= 86400
             if action=='boost':
-                conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where+' AND '+bcol+'<?',(day,*key,day))
+                if now >= last+cooldown:
+                    conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where,(now,*key))
+                    notice='Отримано +1 XP.'
+                else:
+                    paid=True
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
-        return web.json_response({'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'canBoost':(ba if uid==a else bb)<day}},headers={'Cache-Control':'no-store'})
+        await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))')
+        item=f'marriage-boost:{a}:{b}:{created}'
+        if paid:
+            nonce=payload.get('nonce','')
+            if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce):
+                raise web.HTTPBadRequest()
+            rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100
+                RETURNING id""",(uid,item+':'+nonce,item,uid))
+            notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатньо N-Coins або буст уже оброблено.'
+        totals=await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,))
+        xp+=totals[0]['n']
+        balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
+        last=ba if uid==a else bb
+        if 0 <= last < 1000000:
+            last *= 86400
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
