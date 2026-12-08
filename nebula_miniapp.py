@@ -444,6 +444,7 @@ class MiniApp:
             bot_member = await self.bot.get_chat_member(chat, self.bot.id)
             rights = {
                 'quarantine': ('can_restrict_members',),
+                'raid_ban': ('can_restrict_members',),
                 'restrict_approvals': ('can_invite_users', 'can_restrict_members'),
             }.get(key, ())
             if bot_member.status not in ('creator', 'administrator') or any(
@@ -508,7 +509,7 @@ class MiniApp:
             if action=='set':
                 if key in protection.DEFAULTS:
                     toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
-                              'approval_admins': 'restrict_approvals'}.get(key)
+                              'raid_ban': 'antiraid', 'approval_admins': 'restrict_approvals'}.get(key)
                     if toggle and not c.execute(
                         "SELECT 1 FROM chat_manager_options WHERE chat=? AND key=? AND value='1'",
                         (chat, toggle),

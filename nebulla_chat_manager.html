@@ -11,6 +11,8 @@
 <small>Бот повідомить у групі, якщо за вказаний час вступить стільки учасників.</small>
 <label>Кількість вступів<input type="number" min="2" max="100" data-key="raid_count"></label>
 <label>Період (секунди)<input type="number" min="1" max="600" data-key="raid_seconds"></label>
+<label>Бан назавжди під час рейду<input type="checkbox" data-int="1" data-key="raid_ban"></label>
+<small>Потрібне право обмежувати учасників. Бот банить того, чий вступ досяг порога, і тих, хто вступив протягом наступного заданого періоду.</small>
 <label>CAPTCHA для нових учасників<input type="checkbox" data-int="1" data-key="captcha"></label>
 <label>Карантин до проходження CAPTCHA<input type="checkbox" data-int="1" data-key="quarantine"></label>
 <label>Схвалення тільки власником і обраними адмінами<input type="checkbox" data-int="1" data-key="restrict_approvals"></label>
@@ -35,7 +37,7 @@ const adNames={all:'Усі зовнішні посилання',telegram:'Telegr
 function renderLogs(logs){
  const root=el('logs');root.replaceChildren();
  if(!logs.length){root.textContent='Змін ще немає.';return}
- const labels={antiraid:'Антирейд',captcha:'CAPTCHA',quarantine:'Карантин',restrict_approvals:'Обмеження схвалення заявок',ai:'Штучний інтелект',ai_reply:'Відповіді на повідомлення бота',ai_voice:'Відповіді на голосові повідомлення',questions:'Випадкові запитання',top:'Топ учасників',voice:'Розшифрування голосових',circle:'Розшифрування кружечків',rp:'Рольові команди',mafia:'Мафія',antispam:'Захист від флуду',antiads:'Антиреклама',morning:'Ранкові новини',morning_voice:'Озвучування новин',morning_photo:'Фото новин'};
+ const labels={antiraid:'Антирейд',raid_ban:'Безстроковий бан під час рейду',captcha:'CAPTCHA',quarantine:'Карантин',restrict_approvals:'Обмеження схвалення заявок',ai:'Штучний інтелект',ai_reply:'Відповіді на повідомлення бота',ai_voice:'Відповіді на голосові повідомлення',questions:'Випадкові запитання',top:'Топ учасників',voice:'Розшифрування голосових',circle:'Розшифрування кружечків',rp:'Рольові команди',mafia:'Мафія',antispam:'Захист від флуду',antiads:'Антиреклама',morning:'Ранкові новини',morning_voice:'Озвучування новин',morning_photo:'Фото новин'};
  const fields={raid_count:['Поріг антирейду',' вступів'],raid_seconds:['Період антирейду',' сек'],approval_admins:['Адміни, яким дозволено схвалювати заявки',''],spam_rate:['Ліміт флуду',' повідомлень'],spam_seconds:['Період підрахунку флуду',' сек'],spam_mute_minutes:['Мут за флуд',' хв'],ads_warn_limit:['Попереджень за рекламу до муту',''],ads_mute_minutes:['Мут за рекламу',' хв'],warn_limit:['Ліміт попереджень',''],mute_minutes:['Тривалість муту',' хв'],spam_warn_limit:['Попереджень за флуд',''],top_ttl:['Видалення топу через',' сек'],audio_min:['Мінімальна тривалість запису',' сек'],welcome_text:['Текст привітання',''],welcome_photo:['Фото привітання',''],welcome_button_text:['Назва кнопки привітання',''],welcome_button_url:['Посилання кнопки привітання',''],welcome_topic:['Тема привітання',''],question_topic:['Тема запитань',''],morning_topic:['Тема новин',''],question_interval:['Інтервал запитань',' хв'],night_limit:['Запитань за ніч','']};
  const dateFmt=new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',year:'numeric'}),timeFmt=new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
  function describe(x){const v=String(x.value);if(labels[x.key])return labels[x.key]+': '+(['True','1','true'].includes(v)?'увімкнено':'вимкнено');if(x.key==='ad_platforms')return 'Заборонені посилання: '+(v.split(',').filter(Boolean).map(k=>adNames[k]||'Інша платформа').join(', ')||'жодних');if(['morning_time','night_start','night_end'].includes(x.key)){const n=Number(v);return ({morning_time:'Час новин',night_start:'Початок ночі',night_end:'Кінець ночі'}[x.key])+': '+(n<0?'загальний графік':String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'))}if(fields[x.key]){const [label,unit]=fields[x.key];return label+': '+(v===''?'видалено':x.key==='top_ttl'&&v==='0'?'не видаляти':v+unit)}return 'Змінено налаштування: '+(names[x.key]||'інша функція')+' — '+v}
@@ -52,9 +54,9 @@ function drawJoinProtection(data){
  el('joinPermissions').hidden=admin&&invite&&restrict;
  for(const control of panel.querySelectorAll('[data-key]')){
    const key=control.dataset.key;
-   const raidField=key==='raid_count'||key==='raid_seconds';
+   const raidField=key==='raid_count'||key==='raid_seconds'||key==='raid_ban';
    const available=admin&&(!raidField||Boolean(data.settings.antiraid))&&
-     (key!=='quarantine'||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
+     (!['quarantine','raid_ban'].includes(key)||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
    control.disabled=busy||!available;
    if(!available&&control.type==='checkbox')control.checked=false;
  }

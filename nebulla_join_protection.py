@@ -18,6 +18,7 @@ RANGES = {
     'antiraid': (0, 1),
     'raid_count': (2, 100),
     'raid_seconds': (1, 600),
+    'raid_ban': (0, 1),
     'captcha': (0, 1),
     'quarantine': (0, 1),
     'restrict_approvals': (0, 1),
@@ -27,7 +28,7 @@ DEFAULTS = dict.fromkeys(RANGES, 0) | {
 }
 log = logging.getLogger(__name__)
 joins = deque(maxlen=100)
-raid_until = 0
+raid_period = (0, 0)
 member_lock = asyncio.Lock()
 bulk_lock = asyncio.Lock()
 
@@ -99,7 +100,7 @@ async def process_requests(bot, approve):
 
 
 async def handle_entry(event):
-    global raid_until
+    global raid_period
     uid = event.new_chat_member.user.id
     date = int(event.date.timestamp())
     clear_request(uid, date)
@@ -107,13 +108,13 @@ async def handle_entry(event):
                ('antiraid', 'captcha', 'quarantine', 'restrict_approvals')}
     if not any(enabled.values()):
         joins.clear()
-        raid_until = 0
+        raid_period = (0, 0)
         return
     bot = event.bot
     member = await bot.get_chat_member(CHAT, bot.id)
     if member.status not in ('administrator', 'creator'):
         joins.clear()
-        raid_until = 0
+        raid_period = (0, 0)
         return
     restricted = permitted(member, 'can_restrict_members')
     actor = event.from_user
@@ -132,15 +133,29 @@ async def handle_entry(event):
         threshold = option(CHAT, 'raid_count', DEFAULTS['raid_count'])
         joins.append(date)
         count = sum(date - window < joined <= date for joined in joins)
-        if date >= raid_until and count >= threshold:
-            raid_until = date + window
+        triggered = date >= raid_period[1] and count >= threshold
+        if triggered:
+            raid_period = (date, date + window)
+        banned = False
+        if restricted and raid_period[0] <= date < raid_period[1] and option(CHAT, 'raid_ban', 0):
+            try:
+                banned = await bot.ban_chat_member(CHAT, uid)
+            except TelegramAPIError:
+                log.exception('Antiraid could not ban member %s', uid)
+        if triggered:
             try:
                 await bot.send_message(CHAT, f'⚠️ Антирейд: {count} вступів за {window} с.')
             except TelegramAPIError:
                 log.exception('Could not send raid warning')
+        if banned:
+            try:
+                await bot.send_message(CHAT, f'🚫 Антирейд: користувача {uid} заблоковано назавжди.')
+            except TelegramAPIError:
+                log.exception('Could not send antiraid ban notice')
+            return
     else:
         joins.clear()
-        raid_until = 0
+        raid_period = (0, 0)
     if enabled['quarantine'] and not restricted and not enabled['captcha']:
         return
     if enabled['captcha'] or enabled['quarantine']:
