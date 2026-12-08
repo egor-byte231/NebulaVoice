@@ -628,8 +628,9 @@ class MiniApp:
             prop=prefix+kind+':'+sku
             rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
                 SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-                AND (SELECT COUNT(*) FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,prefix+kind,prefix+kind+':%',limits[kind]))
-            notice='Придбано: '+name if rows else 'Недостатній баланс шлюбу або досягнуто ліміту.'
+                AND (SELECT COUNT(*) FROM social_ledger WHERE uid=? AND (item=? OR item LIKE ?) AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,wallet,prefix+kind,prefix+kind+':%',limits[kind]))
+            used=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE uid=? AND (item=? OR item LIKE ?) AND delta<0',(wallet,prefix+kind,prefix+kind+':%')))[0]['n']
+            notice='Придбано: '+name if rows else (f'Спільний ліміт категорії вичерпано: {used}/{limits[kind]}.' if used>=limits[kind] else 'Недостатній баланс шлюбу або покупку вже оброблено.')
             if rows:
                 await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) <b>{html.escape(name)}</b> за <b>{price} N-Coins</b>. Вітаємо з покупкою! 🎉',sku)
         await self.rent_schema()
@@ -647,7 +648,7 @@ class MiniApp:
         rents=await self.query('SELECT sku,qty FROM marriage_rent WHERE wallet=?',(wallet,))
         inventory={}
         for kind in catalog:
-            inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0',(prefix+kind,prefix+kind+':%')))[0]['n']
+            inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE uid=? AND (item=? OR item LIKE ?) AND delta<0',(wallet,prefix+kind,prefix+kind+':%')))[0]['n']
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
             children=[{'id':i,'name':n} for i,n in conn.execute('SELECT child,name FROM marriage_children WHERE a=? AND b=? AND created=?',key)]
