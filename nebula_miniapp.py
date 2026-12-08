@@ -383,7 +383,7 @@ class MiniApp:
         action=payload.get('action','get')
         catalog={'pets':('Домашня тварина',100),'children':('Віртуальна дитина',200),'cars':('Автомобіль',500),'homes':('Будинок',1000),'yachts':('Яхта',2500)}
         capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
-        if action not in ('get','show','hide','boost','divorce','buy'):
+        if action not in ('get','show','hide','boost','paid_boost','divorce','buy'):
             raise web.HTTPBadRequest()
         now=int(time.time())
         cooldown=39600
@@ -410,14 +410,16 @@ class MiniApp:
         paid=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,)))[0]['n']
         last=ba if uid==a else bb
         if 0<=last<1000000: last*=86400
-        if action=='boost':
+        if action in ('boost','paid_boost'):
             if xp+paid>=100: notice='Максимальний рівень уже досягнуто.'
-            elif now>=last+cooldown:
+            elif action=='boost' and now>=last+cooldown:
                 with db() as conn:
                     conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where,(now,*key))
                 xp+=1
                 last=now
                 notice='Отримано +1 XP.'
+            elif action=='boost':
+                notice='Безкоштовний буст ще недоступний.'
             else:
                 nonce=payload.get('nonce','')
                 if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
