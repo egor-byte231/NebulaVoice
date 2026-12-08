@@ -77,6 +77,8 @@ class MiniApp:
         install_music_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
+        app.router.add_get('/marriage', self.marriage_page)
+        app.router.add_post('/marriage/api', self.marriage_api)
         app.router.add_get('/social', self.social_page)
         app.router.add_get('/social/rp-photo/{filename}', self.social_rp_photo)
         app.router.add_post('/social/api', self.social_api)
@@ -358,6 +360,46 @@ class MiniApp:
         path=(RP_PHOTO_DIR / 'legendary' if legendary else RP_PHOTO_DIR) / filename
         if not path.is_file(): raise web.HTTPNotFound()
         return web.FileResponse(path)
+
+    async def marriage_page(self, request):
+        return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+    async def marriage_api(self, request):
+        from nebulla_rp import CHAT, db
+        try:
+            payload = await request.json()
+            user, fields = self.authenticate(payload['initData'])
+        except Exception:
+            raise web.HTTPUnauthorized() from None
+        uid = user['id']
+        if fields.get('start_param') != 'marriage' or not await self.is_group_member(CHAT, uid):
+            raise web.HTTPForbidden()
+        action = payload.get('action','get')
+        if action not in ('get','show','hide','boost','divorce'):
+            raise web.HTTPBadRequest()
+        now = int(time.time())
+        day = now // 86400
+        with db() as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(uid,uid)).fetchone()
+            if not row:
+                return web.json_response({'message':'Ти не перебуваєш у шлюбі.'})
+            a,b,an,bn,created = row
+            key = (a,b,created)
+            conn.execute('INSERT OR IGNORE INTO marriage_meta(a,b,created) VALUES (?,?,?)',key)
+            where = ' WHERE a=? AND b=? AND created=?'
+            vcol,bcol = ('va','ba') if uid==a else ('vb','bb')
+            if action=='divorce':
+                conn.execute('DELETE FROM marriages'+where,key)
+                conn.execute('DELETE FROM marriage_meta'+where,key)
+                return web.json_response({'message':'Шлюб розірвано.'})
+            if action in ('show','hide'):
+                conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
+            if action=='boost':
+                conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where+' AND '+bcol+'<?',(day,*key,day))
+            xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
+        return web.json_response({'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'canBoost':(ba if uid==a else bb)<day}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
