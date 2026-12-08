@@ -412,7 +412,7 @@ class MiniApp:
         except Exception:
             raise web.HTTPUnauthorized() from None
         uid = user['id']
-        if fields.get('start_param') != 'marriage' or not await self.is_group_member(CHAT, uid):
+        if fields.get('start_param') != 'marriage':
             raise web.HTTPForbidden()
         async with self.marriage_lock:
             return await self.marriage_action(uid, payload)
@@ -429,6 +429,16 @@ class MiniApp:
         SELECT ?,?,'marriage-split',-n FROM eligible
         UNION ALL SELECT ?,?,'marriage-split',n/2 FROM eligible
         UNION ALL SELECT ?,?,'marriage-split',n-n/2 FROM eligible""",(wallet,wallet,ref,wallet,ref,a,ref,b,ref))
+
+    def marriage_chat(self,a,b,created=None):
+        from nebulla_rp import db, CHAT
+        with db() as c:
+            c.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
+            if created is None:
+                row=c.execute('SELECT g.chat_id FROM marriage_chats g JOIN marriages m ON (g.a,g.b,g.created)=(m.a,m.b,m.created) WHERE g.a=? AND g.b=?',(a,b)).fetchone()
+            else:
+                row=c.execute('SELECT chat_id FROM marriage_chats WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone()
+        return row[0] if row else CHAT
 
     async def marriage_divorce(self,uid,created,announce=True):
         from nebulla_rp import db, link, CHAT
@@ -448,7 +458,7 @@ class MiniApp:
             message=f'💔 <b>Історія кохання добігла кінця...</b>\n\nНа жаль, {actor} вирішив(-ла) подати на розлучення з {partner}.\n\n💍 Їхній шлюб офіційно розірвано.\n🪐 Спільний баланс розподілено навпіл.\n\nНехай кожен знайде своє щастя.'
         if announce:
             try:
-                await self.bot.send_message(CHAT,message,parse_mode='HTML')
+                await self.bot.send_message(self.marriage_chat(a,b,created),message,parse_mode='HTML')
             except Exception:
                 import logging
                 logging.exception('Marriage divorce announcement failed')
@@ -473,6 +483,7 @@ class MiniApp:
         from nebulla_rp import link
         key=(a,b)
         batch=self.marriage_batches.setdefault(key,{'lines':[],'photos':[],'task':None})
+        batch['chat_id']=self.marriage_chat(a,b)
         batch['header']=f'💍 {link(a,an)} та {link(b,bn)}'
         batch['lines'].append((link(uid,an if uid==a else bn),detail))
         if sku: batch['photos'].append(sku)
@@ -537,12 +548,12 @@ class MiniApp:
                     group=photos[i:i+10]
                     cap=caption if i==0 else None
                     if len(group)==1:
-                        await self.bot.send_photo(CHAT,group[0],caption=cap,parse_mode='HTML')
+                        await self.bot.send_photo(batch['chat_id'],group[0],caption=cap,parse_mode='HTML')
                     else:
-                        await self.bot.send_media_group(CHAT,[InputMediaPhoto(media=p,caption=cap if j==0 else None,parse_mode='HTML') for j,p in enumerate(group)])
+                        await self.bot.send_media_group(batch['chat_id'],[InputMediaPhoto(media=p,caption=cap if j==0 else None,parse_mode='HTML') for j,p in enumerate(group)])
             if not photos or caption is None:
                 for chunk in chunks:
-                    await self.bot.send_message(CHAT,chunk,parse_mode='HTML')
+                    await self.bot.send_message(batch['chat_id'],chunk,parse_mode='HTML')
         except Exception:
             logging.exception('Marriage batch announcement failed')
 
@@ -592,7 +603,7 @@ class MiniApp:
                             rows=await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) VALUES (?,?,'marriage-rent',?) RETURNING id",(wallet,'rent:'+now.date().isoformat(),total))
                             if rows:
                                 try:
-                                    await self.bot.send_message(CHAT,f'🏠 {link(a,an)} та {link(b,bn)} отримали <b>{total} N-Coins</b> від оренди майна на баланс шлюбу.',parse_mode='HTML')
+                                    await self.bot.send_message(self.marriage_chat(a,b,created),f'🏠 {link(a,an)} та {link(b,bn)} отримали <b>{total} N-Coins</b> від оренди майна на баланс шлюбу.',parse_mode='HTML')
                                 except Exception:
                                     logging.exception('Rent notification failed')
             except Exception:
