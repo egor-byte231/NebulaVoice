@@ -412,10 +412,14 @@ class MiniApp:
         except Exception:
             raise web.HTTPUnauthorized() from None
         uid = user['id']
-        if fields.get('start_param') != 'marriage':
+        param=fields.get('start_param','')
+        try:
+            chat_id=CHAT if param=='marriage' else int(param.removeprefix('marriage_')) if param.startswith('marriage_') else 0
+        except ValueError:
             raise web.HTTPForbidden()
-        async with self.marriage_lock:
-            return await self.marriage_action(uid, payload)
+        if chat_id>=0 or not await self.is_group_member(chat_id,uid):
+            raise web.HTTPForbidden()
+        return await self.marriage_action(uid, payload, chat_id)
 
     async def marriage_split(self,a,b,created):
         await self.marriage_order_schema()
@@ -440,11 +444,11 @@ class MiniApp:
                 row=c.execute('SELECT chat_id FROM marriage_chats WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone()
         return row[0] if row else CHAT
 
-    async def marriage_divorce(self,uid,created,announce=True):
+    async def marriage_divorce(self,uid,created,announce=True,chat_id=None):
         from nebulla_rp import db, link, CHAT
         async with self.marriage_lock:
             with db() as c:
-                row=c.execute('SELECT a,b,an,bn,created FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,created)).fetchone()
+                row=c.execute('SELECT a,b,an,bn,created FROM marriages WHERE (a=? OR b=?) AND created=? AND chat_id=?',(uid,uid,created,chat_id)).fetchone()
             if not row: return False
             a,b,an,bn,created=row
             key=(a,b,created)
@@ -479,11 +483,11 @@ class MiniApp:
                 ok=bool(c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone())
         await q.answer(ok=ok,error_message=None if ok else 'Рахунок недійсний. Створи новий.')
 
-    async def marriage_announce(self,a,b,an,bn,uid,detail,sku=None):
+    async def marriage_announce(self,a,b,an,bn,uid,detail,sku=None,*,created):
         from nebulla_rp import link
-        key=(a,b)
+        key=(a,b,created)
         batch=self.marriage_batches.setdefault(key,{'lines':[],'photos':[],'task':None})
-        batch['chat_id']=self.marriage_chat(a,b)
+        batch['chat_id']=self.marriage_chat(a,b,created)
         batch['header']=f'💍 {link(a,an)} та {link(b,bn)}'
         batch['lines'].append((link(uid,an if uid==a else bn),detail))
         if sku: batch['photos'].append(sku)
@@ -573,7 +577,7 @@ class MiniApp:
             rows=await self.query("""INSERT INTO social_ledger(uid,ref,item,delta)
                 SELECT ?,?,'marriage-stars',? WHERE NOT EXISTS (SELECT 1 FROM social_ledger WHERE ref=?) RETURNING id""",(target,'stars:'+p.telegram_payment_charge_id,o['coins'],'stars:'+p.telegram_payment_charge_id))
         if rows and active:
-            await self.marriage_announce(o['a'],o['b'],pair[0],pair[1],o['buyer'],f"поповнив(-ла) баланс шлюбу на <b>{o['coins']} N-Coins</b> за {o['stars']} ⭐.")
+            await self.marriage_announce(o['a'],o['b'],pair[0],pair[1],o['buyer'],f"поповнив(-ла) баланс шлюбу на <b>{o['coins']} N-Coins</b> за {o['stars']} ⭐.",created=o['married'])
         if rows: await m.answer(f'⭐ Зараховано {o["coins"]} N-Coins '+('на баланс шлюбу.' if active else 'на особистий баланс: шлюб уже розірвано.'))
 
     RENT_RATES = {"golf":15,"bmw":45,"mercedes":80,"porsche":140,"lamborghini":300,"bugatti":600,"flat":35,"house":90,"villa":240,"mansion":500,"palace":1100,"boat":90,"motor":200,"super":650,"mega":1400}
@@ -610,7 +614,7 @@ class MiniApp:
                 logging.exception('Marriage rent payout failed')
             await asyncio.sleep(20)
 
-    async def marriage_action(self, uid, payload):
+    async def marriage_action(self, uid, payload, chat_id):
         from nebulla_rp import db
         action=payload.get('action','get')
         catalog={'pets':('Домашня тварина',100),'children':('Віртуальна дитина',200),'cars':('Автомобіль',500),'homes':('Будинок',1000),'yachts':('Яхта',2500)}
@@ -628,7 +632,7 @@ class MiniApp:
         await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))')
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
-            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(uid,uid)).fetchone()
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE chat_id=? AND (a=? OR b=?)',(chat_id,uid,uid)).fetchone()
             if not row: return web.json_response({'message':'Ти не перебуваєш у шлюбі.'})
             a,b,an,bn,created=row
             key=(a,b,created)
@@ -640,7 +644,7 @@ class MiniApp:
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
         if action=='divorce':
-            changed=await self.marriage_divorce(uid,created)
+            changed=await self.marriage_divorce(uid,created,chat_id=chat_id)
             return web.json_response({'message':'Шлюб розірвано. Баланс розподілено навпіл.' if changed else 'Шлюб уже не існує.'})
         # A negative synthetic ledger owner isolates each marriage from personal balances.
         import hashlib
@@ -668,7 +672,7 @@ class MiniApp:
             SELECT ?,?,'marriage-deposit',-? FROM eligible
             UNION ALL SELECT ?,?,'marriage-deposit',? FROM eligible RETURNING id""",(uid,amount,uid,ref,uid,ref,amount,wallet,ref,amount))
             notice='Баланс шлюбу поповнено.' if rows else 'Недостатній особистий баланс або переказ уже виконано.'
-            if rows: await self.marriage_announce(a,b,an,bn,uid,f'поповнив(-ла) баланс шлюбу на <b>{amount} N-Coins</b>.')
+            if rows: await self.marriage_announce(a,b,an,bn,uid,f'поповнив(-ла) баланс шлюбу на <b>{amount} N-Coins</b>.',created=created)
         item=f'marriage-boost:{a}:{b}:{created}'
         prefix=f'marriage-property:{a}:{b}:{created}:'
         paid=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,)))[0]['n']
@@ -682,7 +686,7 @@ class MiniApp:
                 xp+=1
                 last=now
                 notice='Отримано +1 XP.'
-                await self.marriage_announce(a,b,an,bn,uid,'безкоштовно підвищив(-ла) досвід стосунків на <b>1 XP</b>.')
+                await self.marriage_announce(a,b,an,bn,uid,'безкоштовно підвищив(-ла) досвід стосунків на <b>1 XP</b>.',created=created)
             elif action=='boost':
                 notice='Безкоштовний буст ще недоступний.'
             else:
@@ -705,7 +709,7 @@ class MiniApp:
                     (count,wallet,cost,wallet,item+':'+nonce+':1',wallet,item+':'+nonce,item))
                     paid+=len(rows)
                     notice=f'Отримано +{count} XP за {cost} N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
-                    if rows: await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) {count} бустів шлюбу за <b>{cost} N-Coins</b> та підвищив(-ла) досвід стосунків на <b>{count} XP</b>.')
+                    if rows: await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) {count} бустів шлюбу за <b>{cost} N-Coins</b> та підвищив(-ла) досвід стосунків на <b>{count} XP</b>.',created=created)
         xp=min(100,xp+paid)
         level=xp//10
         limits=dict(zip(catalog,capacities[level]))
@@ -726,7 +730,7 @@ class MiniApp:
             used=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE uid=? AND (item=? OR item LIKE ?) AND delta<0',(wallet,prefix+kind,prefix+kind+':%')))[0]['n']
             notice='Придбано: '+name if rows else (f'Спільний ліміт категорії вичерпано: {used}/{limits[kind]}.' if used>=limits[kind] else 'Недостатній баланс шлюбу або покупку вже оброблено.')
             if rows:
-                await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) <b>{html.escape(name)}</b> за <b>{price} N-Coins</b>. Вітаємо з покупкою! 🎉',sku)
+                await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) <b>{html.escape(name)}</b> за <b>{price} N-Coins</b>. Вітаємо з покупкою! 🎉',sku,created=created)
         await self.rent_schema()
         if action=='rent':
             sku=payload.get('kind')
@@ -738,7 +742,7 @@ class MiniApp:
             if qty>count: raise web.HTTPBadRequest()
             await self.query('INSERT INTO marriage_rent(wallet,sku,qty,since) VALUES (?,?,?,?) ON CONFLICT(wallet,sku) DO UPDATE SET qty=excluded.qty,since=excluded.since',(wallet,sku,qty,now))
             notice=(f'Здано в оренду: {name} × {qty} · {qty*self.RENT_RATES[sku]} N-Coins/день' if qty else f'Оренду припинено: {name}')
-            await self.marriage_announce(a,b,an,bn,uid,html.escape(notice))
+            await self.marriage_announce(a,b,an,bn,uid,html.escape(notice),created=created)
         rents=await self.query('SELECT sku,qty FROM marriage_rent WHERE wallet=?',(wallet,))
         inventory={}
         for kind in catalog:
