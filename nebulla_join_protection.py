@@ -51,7 +51,7 @@ def initialize_database(path):
             if old in tables and new not in tables:
                 db.execute(f'INSERT INTO {new} SELECT ?, * FROM {old}', (PILOT_CHAT,))
         columns = {row[1] for row in db.execute('PRAGMA table_info(join_protection_challenges_by_chat)')}
-        for name, kind in (('deadline', 'REAL'), ('next_attempt', 'REAL'), ('message_id', 'INTEGER')):
+        for name, kind in (('deadline', 'REAL'), ('next_attempt', 'REAL'), ('message_id', 'INTEGER'), ('display_name', 'TEXT')):
             if name not in columns:
                 db.execute(f'ALTER TABLE join_protection_challenges_by_chat ADD COLUMN {name} {kind}')
         db.execute('''CREATE INDEX IF NOT EXISTS join_protection_expiry
@@ -213,8 +213,8 @@ async def send_challenge(event, seconds):
         deadline = time.time() + seconds
         with database() as db:
             db.execute('''INSERT OR REPLACE INTO join_protection_challenges_by_chat
-                (chat,uid,token,answer,restricted,deadline,next_attempt,message_id) VALUES (?,?,?,?,1,?,?,?)''',
-                       (chat, user.id, token, answer, deadline, deadline, prompt.message_id))
+                (chat,uid,token,answer,restricted,deadline,next_attempt,message_id,display_name) VALUES (?,?,?,?,1,?,?,?,?)''',
+                       (chat, user.id, token, answer, deadline, deadline, prompt.message_id, user.full_name))
         try:
             await event.bot.restrict_chat_member(chat, user.id, ChatPermissions(can_send_messages=False))
         except (TelegramBadRequest, TelegramForbiddenError):
@@ -229,11 +229,15 @@ async def send_challenge(event, seconds):
 async def expire_challenge(bot, chat, uid, token):
     async with member_locks.setdefault((chat, uid), asyncio.Lock()):
         with database() as db:
-            row = db.execute('''SELECT message_id FROM join_protection_challenges_by_chat
+            row = db.execute('''SELECT message_id,display_name FROM join_protection_challenges_by_chat
                 WHERE chat=? AND uid=? AND token=? AND next_attempt<=?''',
                              (chat, uid, token, time.time())).fetchone()
         if row is None:
             return
+        message_id, display_name = row
+        if not display_name:
+            with suppress(TelegramAPIError):
+                display_name = (await bot.get_chat_member(chat, uid)).user.full_name
         try:
             await bot.ban_chat_member(chat, uid)
         except TelegramAPIError as error:
@@ -246,10 +250,16 @@ async def expire_challenge(bot, chat, uid, token):
         with database() as db:
             db.execute('DELETE FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
                        (chat, uid, token))
-        if row[0] is not None:
+        name = html.escape(display_name or str(uid))
+        try:
+            await bot.send_message(
+                chat, f'🚫 <a href="tg://user?id={uid}">{name}</a> заблоковано. Причина: не пройшов CAPTCHA.',
+                parse_mode='HTML')
+        except TelegramAPIError:
+            log.exception('Could not send CAPTCHA ban notice for member %s in %s', uid, chat)
+        if message_id is not None:
             with suppress(TelegramAPIError):
-                await bot.edit_message_text('🚫 Час на CAPTCHA сплив. Учасника заблоковано.',
-                                            chat_id=chat, message_id=row[0])
+                await bot.edit_message_reply_markup(chat_id=chat, message_id=message_id, reply_markup=None)
 
 
 async def captcha_expiry_monitor(bot):
