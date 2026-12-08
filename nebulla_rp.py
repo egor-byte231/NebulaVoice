@@ -457,6 +457,8 @@ def install(dp):
         c.execute('DELETE FROM marriage_children WHERE NOT EXISTS (SELECT 1 FROM marriages m WHERE m.a=marriage_children.a AND m.b=marriage_children.b AND m.created=marriage_children.created)')
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('усиновити','удочерити','усыновить','удочерить')))
     async def adopt(m):
+        from nebulla_chat_flags import allowed
+        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         child=m.reply_to_message.from_user if m.reply_to_message else None
         if not u or u.is_bot or m.sender_chat: return
@@ -508,6 +510,8 @@ def install(dp):
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
     async def marriage_date(m):
+        from nebulla_chat_flags import allowed
+        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         with db() as conn:
@@ -531,6 +535,8 @@ def install(dp):
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
     async def marriage_message(m):
+        from nebulla_chat_flags import allowed
+        if not allowed(m.chat.id,'family'): return await m.answer('Сімейні функції вимкнено в цій групі.')
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         raw=' '.join(m.text.strip().lower().removeprefix('!').split())
