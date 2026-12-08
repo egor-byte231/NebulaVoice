@@ -283,6 +283,8 @@ def install(dp,owner):
             await asyncio.sleep(.25)
     @multi.message(Command('mafiagame','game'), F.chat.type.in_({'group','supergroup'}))
     async def multi_open(m):
+        from nebulla_chat_flags import allowed
+        if not allowed(m.chat.id,'mafia'): return await m.answer('Мафію вимкнено в цій групі.')
         if m.chat.id in rooms:
             await mafia_answer(m,'Партія або набір уже відкриті.'); return
         token=secrets.token_hex(5)
