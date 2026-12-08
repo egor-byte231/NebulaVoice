@@ -436,12 +436,16 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER,kind TEXT,PRIMARY KEY(chat,kind))')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
-            defaults={'audio_min':0,'question_interval':0,'question_topic':0,'welcome_text':'','morning_time':490,'morning_voice':1,'morning_photo':1,'morning_topic':0,'night_start':-1,'night_end':420,'night_limit':2,'welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'warn_limit':3,'mute_minutes':10}
+            defaults={'audio_min':0,'question_interval':0,'question_topic':0,'welcome_text':'','morning_time':490,'morning_voice':1,'morning_photo':1,'morning_topic':0,'night_start':-1,'night_end':420,'night_limit':2,'welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','warn_limit':3,'mute_minutes':10}
             if action=='set':
                 if key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
                     if value: c.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,kind))
                     else: c.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,kind))
+                elif key=='ad_platforms':
+                    from nebulla_chat_flags import AD_DOMAINS
+                    if not isinstance(value,str) or len(value)>512 or any(k not in AD_DOMAINS and k!='all' for k in value.split(',') if k): raise web.HTTPBadRequest()
+                    c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,value))
                 elif key in ('morning_time','morning_voice','morning_photo','morning_topic','night_start','night_end','night_limit','welcome_topic','antispam','antiads','warn_limit','mute_minutes','welcome_photo','welcome_button_text','welcome_button_url'):
                     ranges={'morning_time':(0,1439),'morning_voice':(0,1),'morning_photo':(0,1),'morning_topic':(0,2147483647),'night_start':(-1,1439),'night_end':(0,1439),'night_limit':(0,100),'welcome_topic':(0,2147483647),'antispam':(0,1),'antiads':(0,1),'warn_limit':(1,20),'mute_minutes':(1,1440)}
                     if key in ranges:
