@@ -444,6 +444,11 @@ def install(dp, db, bot, owner):
 
     async def scheduled_delivery(day, chat, payload):
         text, photo, voice = payload
+        from nebulla_chat_flags import option
+        topic=option(chat,'morning_topic',0)
+        thread={'message_thread_id':topic} if topic else {}
+        if not option(chat,'morning_photo',1): photo=None
+        if not option(chat,'morning_voice',1): voice=None
         async def step(kind, file=None, caption=None):
             if db.execute('SELECT 1 FROM morning_progress WHERE day=? AND chat=? AND step=?',(day,chat,kind)).fetchone():
                 return
@@ -451,6 +456,7 @@ def install(dp, db, bot, owner):
                 row=db.execute('SELECT file_id FROM morning_files WHERE day=? AND kind=?',(day,kind)).fetchone()
                 fn=bot.send_photo if kind=='photo' else bot.send_voice
                 kwargs={'caption':caption,'parse_mode':'HTML'} if caption else {}
+                kwargs.update(thread)
                 if row:
                     return await paced(fn,chat,row[0],**kwargs)
                 async with upload_lock:
@@ -465,7 +471,7 @@ def install(dp, db, bot, owner):
             if file:
                 await send_media()
             else:
-                await paced(bot.send_message,chat,text,parse_mode='HTML')
+                await paced(bot.send_message,chat,text,parse_mode='HTML',**thread)
             db.execute('INSERT OR IGNORE INTO morning_progress VALUES (?,?,?)',(day,chat,kind))
             db.commit()
         if photo and photo.exists():
@@ -484,7 +490,10 @@ def install(dp, db, bot, owner):
             try:
                 now=datetime.now(TZ)
                 day=now.date().isoformat()
-                if now.hour==8 and now.minute>=5:
+                from nebulla_chat_flags import option
+                custom=option(-1003926014033,'morning_time',490)
+                minute=now.hour*60+now.minute
+                if (now.hour==8 and now.minute>=5) or custom<=minute<custom+50:
                     async with lock:
                         if prepared_day!=day or payload is None:
                             payload=await prepare(session,now)
@@ -496,12 +505,12 @@ def install(dp, db, bot, owner):
                         if now.hour==8 and now.minute<10:
                             await asyncio.sleep(max(0,min(5,(now.replace(hour=8,minute=10,second=0,microsecond=0)-now).total_seconds())))
                             continue
-                        if now.hour==8 and now.minute>=10 and payload:
+                        if payload:
                             all_chats=candidates()
                             disabled={r[0] for r in db.execute('SELECT chat FROM morning_disabled')}
                             done={r[0] for r in db.execute('SELECT chat FROM morning_delivery WHERE day=?',(day,))}
                             failed={r[0] for r in db.execute('SELECT chat FROM morning_attempts WHERE day=? AND count>=4',(day,))}
-                            pending=all_chats-disabled-done-failed
+                            pending={chat for chat in all_chats-disabled-done-failed if (lambda t: t<=now.hour*60+now.minute<min(1440,t+50))(option(chat,'morning_time',490))}
                             if pending:
                                 started=time.time()
                                 sem=asyncio.Semaphore(4)
