@@ -80,6 +80,8 @@ class MiniApp:
         install_music_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
+        app.router.add_get('/chat-manager', self.chat_manager_page)
+        app.router.add_post('/chat-manager/api', self.chat_manager_api)
         app.router.add_get('/marriage', self.marriage_page)
         app.router.add_get('/marriage/photos/{sku}.webp', self.marriage_photo)
         app.router.add_post('/marriage/api', self.marriage_api)
@@ -400,6 +402,61 @@ class MiniApp:
         except (OSError, KeyError, BadZipFile):
             raise web.HTTPNotFound()
         return web.Response(body=data, content_type='image/webp', headers={'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff'})
+
+    async def chat_manager_allowed(self, uid):
+        if uid == self.owner_id: return True
+        try:
+            member=await self.bot.get_chat_member(-1003926014033,uid)
+            return member.status in ('administrator','creator')
+        except Exception:
+            return False
+
+    async def chat_manager_page(self, request):
+        return web.FileResponse(Path(__file__).with_name('nebulla_chat_manager.html'),headers={'Cache-Control':'no-store'})
+
+    async def chat_manager_api(self, request):
+        import sqlite3
+        try:
+            payload=await request.json()
+            user,_=self.authenticate(payload['initData'])
+        except Exception:
+            raise web.HTTPUnauthorized() from None
+        uid=user['id']
+        if not await self.chat_manager_allowed(uid): raise web.HTTPForbidden()
+        chat=-1003926014033
+        action=payload.get('action','get')
+        key=payload.get('key')
+        value=payload.get('value')
+        with sqlite3.connect('state.db',timeout=10) as c:
+            c.execute('CREATE TABLE IF NOT EXISTS social_top_disabled (chat INTEGER PRIMARY KEY)')
+            c.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY,ttl INTEGER NOT NULL)')
+            c.execute('CREATE TABLE IF NOT EXISTS icebreaker_settings (chat INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,next_at REAL NOT NULL,last_question TEXT)')
+            c.execute('CREATE TABLE IF NOT EXISTS chat_manager_log (id INTEGER PRIMARY KEY,chat INTEGER,uid INTEGER,key TEXT,value TEXT,at INTEGER)')
+            if action=='set':
+                if key in ('ai','questions','top') and type(value) is bool:
+                    if key=='ai':
+                        if value:
+                            c.execute('DELETE FROM text_disabled WHERE chat=?',(chat,))
+                            c.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
+                            c.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
+                        else:
+                            c.execute('INSERT OR IGNORE INTO text_disabled VALUES (?)',(chat,))
+                            c.execute('DELETE FROM text_groups WHERE chat=?',(chat,))
+                    elif key=='questions':
+                        c.execute('INSERT INTO icebreaker_settings VALUES (?,?,?,NULL) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,next_at=CASE WHEN icebreaker_settings.enabled=excluded.enabled THEN icebreaker_settings.next_at ELSE excluded.next_at END',(chat,int(value),time.time()+300))
+                    elif value: c.execute('DELETE FROM social_top_disabled WHERE chat=?',(chat,))
+                    else: c.execute('INSERT OR IGNORE INTO social_top_disabled VALUES (?)',(chat,))
+                elif key=='top_ttl' and type(value) is int and (value==0 or 5<=value<=3600):
+                    c.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(chat,value))
+                else: raise web.HTTPBadRequest()
+                c.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at) VALUES (?,?,?,?,?)',(chat,uid,key,str(value),int(time.time())))
+            elif action!='get': raise web.HTTPBadRequest()
+            q=c.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
+            ttl=c.execute('SELECT ttl FROM social_top_settings WHERE chat=?',(chat,)).fetchone()
+            settings={'ai':not bool(c.execute('SELECT 1 FROM text_disabled WHERE chat=?',(chat,)).fetchone()),'questions':bool(q and q[0]),'top':not bool(c.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone()),'top_ttl':ttl[0] if ttl else 20}
+            logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
+        group=await self.bot.get_chat(chat)
+        return web.json_response({'title':group.title,'settings':settings,'logs':logs},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
