@@ -378,6 +378,37 @@ class MiniApp:
         async with self.marriage_lock:
             return await self.marriage_action(uid, payload)
 
+    async def marriage_order_schema(self):
+        await self.query('CREATE TABLE IF NOT EXISTS marriage_orders (payload TEXT PRIMARY KEY, buyer INTEGER, wallet INTEGER, stars INTEGER, coins INTEGER, created INTEGER, a INTEGER,b INTEGER,married INTEGER)')
+        await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ref TEXT,item TEXT,delta INTEGER NOT NULL,UNIQUE(uid,ref))')
+
+    async def marriage_checkout(self,q):
+        from nebulla_rp import db
+        await self.marriage_order_schema()
+        rows=await self.query('SELECT * FROM marriage_orders WHERE payload=?',(q.invoice_payload,))
+        o=rows[0] if rows else None
+        ok=bool(o and o['buyer']==q.from_user.id and q.currency=='XTR' and q.total_amount==o['stars'] and time.time()-o['created']<86400)
+        if ok:
+            with db() as c:
+                ok=bool(c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone())
+        await q.answer(ok=ok,error_message=None if ok else 'Рахунок недійсний. Створи новий.')
+
+    async def marriage_paid(self,m):
+        from nebulla_rp import db
+        p=m.successful_payment
+        async with self.marriage_lock:
+            await self.marriage_order_schema()
+            rows=await self.query('SELECT * FROM marriage_orders WHERE payload=?',(p.invoice_payload,))
+            o=rows[0] if rows else None
+            if not o or not m.from_user or o['buyer']!=m.from_user.id or p.currency!='XTR' or p.total_amount!=o['stars']:
+                return await m.answer('Не вдалося зіставити платіж. /paysupport')
+            with db() as c:
+                active=bool(c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone())
+            target=o['wallet'] if active else o['buyer']
+            rows=await self.query("""INSERT INTO social_ledger(uid,ref,item,delta)
+                SELECT ?,?,'marriage-stars',? WHERE NOT EXISTS (SELECT 1 FROM social_ledger WHERE ref=?) RETURNING id""",(target,'stars:'+p.telegram_payment_charge_id,o['coins'],'stars:'+p.telegram_payment_charge_id))
+        if rows: await m.answer(f'⭐ Зараховано {o["coins"]} N-Coins '+('на баланс шлюбу.' if active else 'на особистий баланс: шлюб уже розірвано.'))
+
     async def marriage_action(self, uid, payload):
         from nebulla_rp import db
         action=payload.get('action','get')
@@ -388,7 +419,7 @@ class MiniApp:
             'flat':('homes','🏢 Квартира',1000,1),'house':('homes','🏠 Будинок',2500,3),'villa':('homes','🏡 Вілла',6000,5),'mansion':('homes','🏰 Особняк',12000,8),'palace':('homes','🏰 Палац',25000,10),
             'boat':('yachts','⛵ Вітрильна яхта',2500,5),'motor':('yachts','🛥️ Моторна яхта',5000,7),'super':('yachts','🛳️ Суперяхта',15000,9),'mega':('yachts','🛳️ Мегаяхта',30000,10)}
         capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
-        if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit'):
+        if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit','invoice'):
             raise web.HTTPBadRequest()
         now=int(time.time())
         cooldown=39600
@@ -413,6 +444,17 @@ class MiniApp:
         # A negative synthetic ledger owner isolates each marriage from personal balances.
         import hashlib
         wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
+        if action=='invoice':
+            from aiogram.types import LabeledPrice
+            import secrets
+            packages={10:100,45:500,80:1000,175:2500,320:5000,600:10000}
+            stars=payload.get('amount')
+            if type(stars) is not int or stars not in packages: raise web.HTTPBadRequest()
+            token='marriage:'+secrets.token_hex(16)
+            await self.marriage_order_schema()
+            await self.query('INSERT INTO marriage_orders VALUES (?,?,?,?,?,?,?,?,?)',(token,uid,wallet,stars,packages[stars],now,a,b,created))
+            url=await self.bot.create_invoice_link(title='Nebulla Family',description=f'{packages[stars]} N-Coins для шлюбу',payload=token,currency='XTR',prices=[LabeledPrice(label='N-Coins',amount=stars)],provider_token='')
+            return web.json_response({'invoice':url})
         if action=='deposit':
             amount=payload.get('amount')
             nonce=payload.get('nonce','')
