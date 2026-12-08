@@ -492,6 +492,8 @@ class MiniApp:
             raise web.HTTPForbidden()
         if chat_id>=0 or not await self.is_group_member(chat_id,uid):
             raise web.HTTPForbidden()
+        from nebulla_chat_flags import allowed
+        if not allowed(chat_id,'family'): raise web.HTTPForbidden()
         return await self.marriage_action(uid, payload, chat_id)
 
     async def marriage_split(self,a,b,created):
