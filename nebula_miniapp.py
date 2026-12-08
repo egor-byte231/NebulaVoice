@@ -403,11 +403,11 @@ class MiniApp:
             raise web.HTTPNotFound()
         return web.Response(body=data, content_type='image/webp', headers={'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff'})
 
-    async def chat_manager_allowed(self, uid):
-        if uid == self.owner_id: return True
+    async def chat_manager_allowed(self, uid, chat):
+        if chat>=0: return False
         try:
-            member=await self.bot.get_chat_member(-1003926014033,uid)
-            return member.status in ('administrator','creator')
+            member=await self.bot.get_chat_member(chat,uid)
+            return member.status=='creator'
         except Exception:
             return False
 
@@ -422,8 +422,9 @@ class MiniApp:
         except Exception:
             raise web.HTTPUnauthorized() from None
         uid=user['id']
-        if not await self.chat_manager_allowed(uid): raise web.HTTPForbidden()
-        chat=-1003926014033
+        try: chat=int(payload['chat'])
+        except (ValueError,TypeError,KeyError): raise web.HTTPBadRequest()
+        if not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
@@ -436,6 +437,21 @@ class MiniApp:
                 if bot_member.status!='administrator' or not getattr(bot_member,'can_restrict_members',False): missing.append('обмежувати учасників')
             if missing:
                 return web.json_response({'error':'Надайте боту права адміністратора: '+', '.join(missing)+'. Після цього повторіть дію.'},status=409)
+        if action=='set' and key=='welcome_photo' and value:
+            import base64, io
+            from PIL import Image
+            try:
+                raw=base64.b64decode(value,validate=True)
+                if len(raw)>600000: raise ValueError()
+                with Image.open(io.BytesIO(raw)) as im:
+                    if im.width*im.height>20000000: raise ValueError()
+                    im.thumbnail((1280,1280))
+                    folder=Path('chat_manager_photos')
+                    folder.mkdir(exist_ok=True)
+                    im.convert('RGB').save(folder/(str(chat)+'.jpg'),format='JPEG',quality=85)
+                value='local:photo'
+            except Exception:
+                raise web.HTTPBadRequest() from None
         with sqlite3.connect('state.db',timeout=10) as c:
             c.execute('CREATE TABLE IF NOT EXISTS social_top_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY,ttl INTEGER NOT NULL)')
