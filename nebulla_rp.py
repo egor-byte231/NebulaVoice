@@ -595,9 +595,9 @@ def install(dp):
                 await c.answer()
                 return await c.message.edit_text('Розлучення скасовано.')
             if marriage_service is None: return await c.answer('Сервіс тимчасово недоступний.',show_alert=True)
-            changed=await marriage_service.marriage_divorce(uid,int(parts[3]))
+            changed=await marriage_service.marriage_divorce(uid,int(parts[3]),announce=False)
             await c.answer()
-            return await c.message.edit_text('💔 Шлюб розірвано. Спільний баланс розподілено навпіл.' if changed else 'Шлюб уже не існує.')
+            return await c.message.edit_text(changed if changed else 'Шлюб уже не існує.',parse_mode='HTML',reply_markup=None)
         if action not in ('yes','no') or len(parts)!=3 or not parts[2].isdigit(): return await c.answer()
         with db() as conn:
             conn.execute('BEGIN IMMEDIATE')
