@@ -33,6 +33,14 @@ OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatch
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
 from nebulla_rp import install as install_rp
+@dp.message(F.chat.id == -1003926014033, F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
+async def chat_manager_command(m):
+    if not m.from_user or m.sender_chat: return
+    if not await miniapp.chat_manager_allowed(m.from_user.id):
+        return await m.reply('Доступ лише адміністраторам.')
+    username=(await m.bot.get_me()).username
+    await m.reply('⚙️ Nebulla Chat Manager — налаштування цієї групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager')]]))
+
 install_rp(dp)
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
@@ -800,6 +808,12 @@ async def start(m:Message):
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and parts[1]=='chatmanager':
+        if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id):
+            return await m.answer('Доступ заборонено.')
+        from aiogram.types import WebAppInfo
+        if not miniapp.url: return await m.answer('Mini App недоступний.')
+        return await m.answer('⚙️ Налаштування тестової групи',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити Chat Manager',web_app=WebAppInfo(url=miniapp.url+'/chat-manager'))]]))
     if m.chat.type=='private' and len(parts)==2 and parts[1]=='social':
         return await social_webapp_command(m)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'nm_(?:home|(?:add|edit|play)_[a-f0-9]{32})',parts[1]):
