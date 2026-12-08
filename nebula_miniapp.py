@@ -454,7 +454,11 @@ class MiniApp:
                 if not isinstance(value, list) or len(value) > 50 or any(type(i) is not int for i in value):
                     raise web.HTTPBadRequest()
                 admins = await self.bot.get_chat_administrators(chat)
-                valid = {item.user.id for item in admins if protection.permitted(item, 'can_invite_users')}
+                valid = {
+                    item.user.id for item in admins
+                    if not item.user.is_bot and item.status == 'administrator'
+                    and protection.permitted(item, 'can_invite_users')
+                }
                 if not set(value) <= valid:
                     raise web.HTTPBadRequest()
                 value = ','.join(map(str, sorted(set(value))))
@@ -503,6 +507,13 @@ class MiniApp:
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in protection.DEFAULTS:
+                    toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
+                              'approval_admins': 'restrict_approvals'}.get(key)
+                    if toggle and not c.execute(
+                        "SELECT 1 FROM chat_manager_options WHERE chat=? AND key=? AND value='1'",
+                        (chat, toggle),
+                    ).fetchone():
+                        return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
@@ -599,7 +610,8 @@ class MiniApp:
                 admins = [
                     {'id': item.user.id, 'name': item.user.full_name}
                     for item in await self.bot.get_chat_administrators(chat)
-                    if item.status == 'administrator' and protection.permitted(item, 'can_invite_users')
+                    if not item.user.is_bot and item.status == 'administrator'
+                    and protection.permitted(item, 'can_invite_users')
                 ]
             join_protection = {'pending': protection.pending_count(), 'admins': admins}
         return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection},headers={'Cache-Control':'no-store'})
