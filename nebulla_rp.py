@@ -400,7 +400,7 @@ def install(dp):
                 remember(event.reply_to_message.from_user)
         return await handler(event,data)
     def matches(m):
-        return bool(m.text and (m.text.strip().lower() in CONTROL or PATTERN.fullmatch(m.text.strip())))
+        return bool(m.text and (('!'+m.text.strip().lower().removeprefix('!').strip()) in CONTROL or PATTERN.fullmatch(m.text.strip().removeprefix('!').strip())))
     async def send(bot,chat_id,actor,target,i,history=()):
         row=ACTIONS[i]
         a,b=link(*actor),link(*target)
@@ -434,7 +434,7 @@ def install(dp):
         c.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
         c.execute('CREATE TABLE IF NOT EXISTS adoption_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,child INTEGER,name TEXT,a INTEGER,b INTEGER,created INTEGER,partner INTEGER,expires INTEGER,pc INTEGER DEFAULT 0,cc INTEGER DEFAULT 0)')
         c.execute('DELETE FROM marriage_children WHERE NOT EXISTS (SELECT 1 FROM marriages m WHERE m.a=marriage_children.a AND m.b=marriage_children.b AND m.created=marriage_children.created)')
-    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower()=='!усиновити'))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('усиновити','удочерити','усыновить','удочерить')))
     async def adopt(m):
         u=m.from_user
         child=m.reply_to_message.from_user if m.reply_to_message else None
@@ -485,7 +485,7 @@ def install(dp):
             await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML')
             await q.answer()
 
-    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: t.strip().lower()=='!романтичне побачення'))
+    @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
     async def marriage_date(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
@@ -657,8 +657,9 @@ def install(dp):
     async def rp_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
-        raw=m.text.strip().lower()
-        if raw in CONTROL:
+        raw=m.text.strip().lower().removeprefix('!').strip()
+        if '!'+raw in CONTROL:
+            raw='!'+raw
             if raw in ('!рп','!rp'):
                 return await m.answer('🎭 Nebulla RP — '+str(len(ACTIONS))+' дій\n\n'+'\n'.join(x[2]+' '+x[0]+' / '+x[1] for x in ACTIONS)+'\n\nВідповідай на повідомлення або додай @username.')
             if raw in ('!ігнор рп','!зняти ігнор рп'):
