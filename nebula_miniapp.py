@@ -484,7 +484,14 @@ class MiniApp:
                 try: return c.execute(sql,params).fetchone()[0]
                 except sqlite3.OperationalError: return None
             stats={'members':count,'messages':metric('SELECT COUNT(*) FROM social_messages WHERE chat=? AND at>=?',(chat,midnight)),'audio':metric("SELECT COUNT(*) FROM mini_events WHERE chat=? AND at>=? AND kind='audio'",(chat,midnight))}
-        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'permissions':permissions,'bot_status':str(member.status)},headers={'Cache-Control':'no-store'})
+            today=datetime.datetime.now(ZoneInfo('Europe/Kyiv')).date()
+            history=[]
+            for offset in range(29,-1,-1):
+                day=today-datetime.timedelta(days=offset)
+                start=int(datetime.datetime.combine(day,datetime.time.min,ZoneInfo('Europe/Kyiv')).timestamp())
+                end=int(datetime.datetime.combine(day+datetime.timedelta(days=1),datetime.time.min,ZoneInfo('Europe/Kyiv')).timestamp())
+                history.append({'day':day.isoformat(),'messages':metric('SELECT COUNT(*) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'active':metric('SELECT COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<?',(chat,start,end)),'audio':metric("SELECT COUNT(*) FROM mini_events WHERE chat=? AND at>=? AND at<? AND kind='audio'",(chat,start,end))})
+        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status)},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
