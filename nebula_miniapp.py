@@ -441,6 +441,13 @@ class MiniApp:
                 SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
                 AND (SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta<0)<? RETURNING id""",(uid,prop+':'+nonce,prop,-price,uid,price,prop,limits[kind]))
             notice='Придбано: '+name if rows else 'Недостатньо монет або досягнуто ліміту.'
+            if rows:
+                from nebulla_rp import CHAT, link
+                gifts={'pets':'новою домашньою твариною! 🐾','cars':'новим автомобілем! 🚗','homes':'новим будинком! 🏠','yachts':'новою яхтою! 🛥️'}
+                try:
+                    await self.bot.send_message(CHAT,f'💍 {link(a,an)} та {link(b,bn)}, вітаємо з {gifts[kind]}',parse_mode='HTML')
+                except TelegramAPIError:
+                    logging.exception('Marriage purchase announcement failed')
         inventory={}
         for kind in catalog:
             inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta<0',(prefix+kind,)))[0]['n']
