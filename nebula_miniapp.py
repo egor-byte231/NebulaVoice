@@ -472,7 +472,19 @@ class MiniApp:
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
         group=await self.bot.get_chat(chat)
-        return web.json_response({'title':group.title,'settings':settings,'logs':logs},headers={'Cache-Control':'no-store'})
+        count=await self.bot.get_chat_member_count(chat)
+        me=await self.bot.get_me()
+        member=await self.bot.get_chat_member(chat,me.id)
+        permissions={k:bool(getattr(member,k,False)) or member.status=='creator' for k in ('can_delete_messages','can_restrict_members','can_manage_topics','can_pin_messages','can_invite_users')}
+        from zoneinfo import ZoneInfo
+        import datetime
+        midnight=int(datetime.datetime.now(ZoneInfo('Europe/Kyiv')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        with sqlite3.connect('state.db',timeout=5) as c:
+            def metric(sql,params):
+                try: return c.execute(sql,params).fetchone()[0]
+                except sqlite3.OperationalError: return None
+            stats={'members':count,'messages':metric('SELECT COUNT(*) FROM social_messages WHERE chat=? AND at>=?',(chat,midnight)),'audio':metric("SELECT COUNT(*) FROM mini_events WHERE chat=? AND at>=? AND kind='audio'",(chat,midnight))}
+        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'permissions':permissions,'bot_status':str(member.status)},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
