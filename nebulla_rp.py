@@ -428,6 +428,61 @@ def install(dp):
             conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
             conn.execute('INSERT OR REPLACE INTO pending_actions_v2 VALUES (?,?,?)',(str(chat_id)+':'+str(msg.message_id),now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
 
+    def adoption_schema(c):
+        c.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
+        c.execute('CREATE TABLE IF NOT EXISTS adoption_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,child INTEGER,name TEXT,a INTEGER,b INTEGER,created INTEGER,partner INTEGER,expires INTEGER,pc INTEGER DEFAULT 0,cc INTEGER DEFAULT 0)')
+        c.execute('DELETE FROM marriage_children WHERE NOT EXISTS (SELECT 1 FROM marriages m WHERE m.a=marriage_children.a AND m.b=marriage_children.b AND m.created=marriage_children.created)')
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: bool(t) and t.strip().lower()=='!усиновити'))
+    async def adopt(m):
+        u=m.from_user
+        child=m.reply_to_message.from_user if m.reply_to_message else None
+        if not u or u.is_bot or m.sender_chat: return
+        if not child or child.is_bot or child.id==u.id: return await m.reply('Відповідай на повідомлення учасника, якого хочеш усиновити.')
+        with db() as c:
+            adoption_schema(c)
+            row=c.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            if not row or child.id in row[:2]: return await m.reply('Потрібен шлюб та інший учасник.')
+            if c.execute('SELECT 1 FROM marriage_children WHERE child=?',(child.id,)).fetchone(): return await m.reply('Учасник уже має RP-сім’ю.')
+            a,b,created=row
+            partner=b if u.id==a else a
+            rid=c.execute('INSERT INTO adoption_requests(child,name,a,b,created,partner,expires) VALUES (?,?,?,?,?,?,?)',(child.id,child.full_name,a,b,created,partner,int(time.time())+600)).lastrowid
+        await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
+    @dp.callback_query(F.data.startswith('adopt:'))
+    async def adoption_callback(q):
+        if not q.message or q.message.chat.id!=CHAT: return await q.answer()
+        _,op,rid=q.data.split(':')
+        async with lock:
+            with db() as c:
+                adoption_schema(c)
+                row=c.execute('SELECT child,name,a,b,created,partner,expires,pc,cc FROM adoption_requests WHERE id=?',(rid,)).fetchone()
+                if not row or row[6]<time.time(): return await q.answer('Запрошення недійсне.',show_alert=True)
+                child,name,a,b,created,partner,expires,pc,cc=row
+                if q.from_user.id not in (child,partner): return await q.answer('Це не твоє запрошення.',show_alert=True)
+                if op=='n':
+                    c.execute('DELETE FROM adoption_requests WHERE id=?',(rid,))
+                    await q.message.edit_text('Усиновлення відхилено.')
+                    return await q.answer()
+                col='cc' if q.from_user.id==child else 'pc'
+                c.execute('UPDATE adoption_requests SET '+col+'=1 WHERE id=?',(rid,))
+                if not (pc or col=='pc') or not (cc or col=='cc'): return await q.answer('Згоду збережено.')
+            from nebulla_social import _rp_query
+            paid=0
+            if _rp_query:
+                await _rp_query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ref TEXT,item TEXT,delta INTEGER NOT NULL,UNIQUE(uid,ref))')
+                paid=(await _rp_query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(f'marriage-boost:{a}:{b}:{created}',)))[0]['n']
+            with db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                if not c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone(): return await q.answer('Шлюб більше не існує.',show_alert=True)
+                meta=c.execute('SELECT xp FROM marriage_meta WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone() if c.execute("SELECT 1 FROM sqlite_master WHERE name='marriage_meta'").fetchone() else None
+                level=min(10,((meta[0] if meta else 0)+paid)//10)
+                limit=(0,1,2,2,3,3,4,4,5,6,8)[level]
+                count=c.execute('SELECT COUNT(*) FROM marriage_children WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone()[0]
+                if count>=limit: return await q.answer('Досягнуто ліміту дітей.',show_alert=True)
+                if not c.execute('INSERT OR IGNORE INTO marriage_children VALUES (?,?,?,?,?)',(child,name,a,b,created)).rowcount: return await q.answer('Учасник уже має сім’ю.',show_alert=True)
+                c.execute('DELETE FROM adoption_requests WHERE id=?',(rid,))
+            await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML')
+            await q.answer()
+
     @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower()=='!романтичне побачення'))
     async def marriage_date(m):
         u=m.from_user
