@@ -430,16 +430,29 @@ class MiniApp:
         UNION ALL SELECT ?,?,'marriage-split',n/2 FROM eligible
         UNION ALL SELECT ?,?,'marriage-split',n-n/2 FROM eligible""",(wallet,wallet,ref,wallet,ref,a,ref,b,ref))
 
-    async def marriage_divorce(self,uid,created):
-        from nebulla_rp import db
+    async def marriage_divorce(self,uid,created,announce=True):
+        from nebulla_rp import db, link, CHAT
         async with self.marriage_lock:
             with db() as c:
-                row=c.execute('SELECT a,b,created FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,created)).fetchone()
+                row=c.execute('SELECT a,b,an,bn,created FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,created)).fetchone()
             if not row: return False
-            await self.marriage_split(*row)
+            a,b,an,bn,created=row
+            key=(a,b,created)
+            await self.marriage_split(*key)
             with db() as c:
-                c.execute('DELETE FROM marriages WHERE a=? AND b=? AND created=?',row)
-            return True
+                c.execute('DELETE FROM marriages WHERE a=? AND b=? AND created=?',key)
+                c.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
+                c.execute('DELETE FROM marriage_meta WHERE a=? AND b=? AND created=?',key)
+            actor=link(uid,an if uid==a else bn)
+            partner=link(b,bn) if uid==a else link(a,an)
+            message=f'💔 <b>Історія кохання добігла кінця...</b>\n\nНа жаль, {actor} вирішив(-ла) подати на розлучення з {partner}.\n\n💍 Їхній шлюб офіційно розірвано.\n🪐 Спільний баланс розподілено навпіл.\n\nНехай кожен знайде своє щастя.'
+        if announce:
+            try:
+                await self.bot.send_message(CHAT,message,parse_mode='HTML')
+            except Exception:
+                import logging
+                logging.exception('Marriage divorce announcement failed')
+        return message
 
     async def marriage_order_schema(self):
         await self.query('CREATE TABLE IF NOT EXISTS marriage_orders (payload TEXT PRIMARY KEY, buyer INTEGER, wallet INTEGER, stars INTEGER, coins INTEGER, created INTEGER, a INTEGER,b INTEGER,married INTEGER)')
@@ -616,11 +629,8 @@ class MiniApp:
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
         if action=='divorce':
-            await self.marriage_split(*key)
-            with db() as conn:
-                conn.execute('DELETE FROM marriages'+where,key)
-                conn.execute('DELETE FROM marriage_meta'+where,key)
-            return web.json_response({'message':'Шлюб розірвано. Баланс розподілено навпіл.'})
+            changed=await self.marriage_divorce(uid,created)
+            return web.json_response({'message':'Шлюб розірвано. Баланс розподілено навпіл.' if changed else 'Шлюб уже не існує.'})
         # A negative synthetic ledger owner isolates each marriage from personal balances.
         import hashlib
         wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
