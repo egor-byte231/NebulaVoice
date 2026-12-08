@@ -7521,12 +7521,14 @@ async def quota_premium_callback(c:CallbackQuery):
         await c.answer('Відкрий @Nebulavcbot, натисни /start і повтори.',show_alert=True)
 @dp.pre_checkout_query()
 async def premium_checkout(q:PreCheckoutQuery):
+    if q.invoice_payload.startswith('marriage:'): return await miniapp.marriage_checkout(q)
     row=db.execute('SELECT chat,buyer,created FROM text_orders WHERE payload=?',(q.invoice_payload,)).fetchone()
     ok=bool(row and row[1]==q.from_user.id and time.time()-row[2]<86400 and q.currency=='XTR' and q.total_amount==premium_price(row[0]))
     await q.answer(ok=ok,error_message=None if ok else 'Рахунок недійсний. Створи новий через /premium.')
 @dp.message(F.successful_payment)
 async def premium_paid(m:Message):
     p=m.successful_payment
+    if p.invoice_payload.startswith('marriage:'): return await miniapp.marriage_paid(m)
     row=db.execute('SELECT chat,buyer FROM text_orders WHERE payload=?',(p.invoice_payload,)).fetchone()
     if not row or not m.from_user or row[1]!=m.from_user.id or p.currency!='XTR' or p.total_amount!=premium_price(row[0]):
         return await m.answer('Не вдалося зіставити платіж. Звернись через /paysupport.')
