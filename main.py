@@ -61,6 +61,12 @@ async def chat_manager_moderation(handler,event,data):
     from nebulla_chat_flags import advertising_link
     if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
         reason='Рекламне посилання'; kind='ads'
+    if spam:
+        try:
+            member=await event.bot.get_chat_member(chat,uid)
+            if member.status in ('administrator','creator'): spam=False
+        except Exception:
+            spam=False
     if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker or event.animation or event.video_note or event.audio or event.document or event.poll or event.contact or event.location or event.venue or event.dice):
         now=time.monotonic()
         album=event.media_group_id
@@ -81,8 +87,14 @@ async def chat_manager_moderation(handler,event,data):
     if not reason: return await handler(event,data)
     try:
         member=await event.bot.get_chat_member(chat,uid)
-        if member.status in ('administrator','creator'): return await handler(event,data)
+        if member.status in ('administrator','creator'):
+            if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
+                await event.delete()
+                return
+            return await handler(event,data)
         await event.delete()
+        import html as moderation_html
+        mention=f'<a href="tg://user?id={uid}">{moderation_html.escape(event.from_user.full_name)}</a>'
         if kind=='spam':
             n=limit=1
         else:
@@ -98,9 +110,9 @@ async def chat_manager_moderation(handler,event,data):
             if kind=='spam': _chat_manager_flood.pop(uid,None)
             else:
                 with db: db.execute('DELETE FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
-            await event.bot.send_message(chat,f'🔇 {event.from_user.full_name}: мут на {minutes} хв. Причина: {reason}',parse_mode=None)
+            await event.bot.send_message(chat,f'🔇 {mention}: мут на {minutes} хв. Причина: {reason}',parse_mode='HTML')
         else:
-            await event.bot.send_message(chat,f'⚠️ {event.from_user.full_name}: {reason}. Попередження {n}/{limit}',parse_mode=None)
+            await event.bot.send_message(chat,f'⚠️ {mention}: {reason}. Попередження {n}/{limit}',parse_mode='HTML')
     except Exception:
         logging.exception('Chat Manager moderation failed')
     return
