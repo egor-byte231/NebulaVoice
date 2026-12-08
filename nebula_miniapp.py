@@ -554,11 +554,24 @@ class MiniApp:
             else:
                 nonce=payload.get('nonce','')
                 if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
-                rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                    SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100 RETURNING id""",(wallet,item+':'+nonce,item,wallet))
-                paid+=len(rows)
-                if rows: await self.marriage_announce(a,b,an,bn,uid,'активував(-ла) буст: <b>+1 XP</b> за 100 N-Coins.')
-                notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
+                count=payload.get('amount')
+                if count is None: count=1
+                if type(count) is not int or not 1<=count<=100: raise web.HTTPBadRequest()
+                if count>100-xp-paid:
+                    notice='Кількість бустів перевищує максимальний рівень.'
+                else:
+                    cost=count*100
+                    rows=await self.query("""WITH RECURSIVE seq(n) AS (
+                        SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?
+                    ), eligible AS MATERIALIZED (
+                        SELECT 1 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+                        AND NOT EXISTS (SELECT 1 FROM social_ledger WHERE uid=? AND ref=?)
+                    ) INSERT INTO social_ledger(uid,ref,item,delta)
+                    SELECT ?,?||':'||n,?,-100 FROM seq CROSS JOIN eligible RETURNING id""",
+                    (count,wallet,cost,wallet,item+':'+nonce+':1',wallet,item+':'+nonce,item))
+                    paid+=len(rows)
+                    notice=f'Отримано +{count} XP за {cost} N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
+                    if rows: await self.marriage_announce(a,b,an,bn,uid,f'активував(-ла) {count} бустів: <b>+{count} XP</b> за {cost} N-Coins.')
         xp=min(100,xp+paid)
         level=xp//10
         limits=dict(zip(catalog,capacities[level]))
