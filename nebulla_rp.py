@@ -381,6 +381,8 @@ def remember(u):
             c.execute('INSERT OR REPLACE INTO users VALUES (?,?,?)',(u.id,(u.username or '').lower(),u.full_name))
 def link(uid,name):
     return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
+marriage_service=None
+
 def install(dp):
     cooldown={}
     async def owned_photo(uid,name):
@@ -564,10 +566,10 @@ def install(dp):
             if action=='cancel':
                 await c.answer()
                 return await c.message.edit_text('Розлучення скасовано.')
-            with db() as conn:
-                changed=conn.execute('DELETE FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,int(parts[3]))).rowcount
+            if marriage_service is None: return await c.answer('Сервіс тимчасово недоступний.',show_alert=True)
+            changed=await marriage_service.marriage_divorce(uid,int(parts[3]))
             await c.answer()
-            return await c.message.edit_text('💔 Шлюб розірвано.' if changed else 'Шлюб уже не існує.')
+            return await c.message.edit_text('💔 Шлюб розірвано. Спільний баланс розподілено навпіл.' if changed else 'Шлюб уже не існує.')
         if action not in ('yes','no') or len(parts)!=3 or not parts[2].isdigit(): return await c.answer()
         with db() as conn:
             conn.execute('BEGIN IMMEDIATE')
