@@ -55,6 +55,14 @@ async def chat_manager_moderation(handler,event,data):
     spam=option(chat,'antispam',0)
     ads=option(chat,'antiads',0)
     if not (spam or ads): return await handler(event,data)
+    try:
+        bot_member=await event.bot.get_chat_member(chat,event.bot.id)
+        if bot_member.status!='creator' and (bot_member.status!='administrator' or not getattr(bot_member,'can_delete_messages',False) or not getattr(bot_member,'can_restrict_members',False)):
+            _chat_manager_flood.clear()
+            _chat_manager_albums.clear()
+            return await handler(event,data)
+    except Exception:
+        return await handler(event,data)
     raw=event.text or event.caption or ''
     reason=None
     kind=None
