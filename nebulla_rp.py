@@ -428,11 +428,19 @@ def install(dp):
             conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
             conn.execute('INSERT OR REPLACE INTO pending_actions_v2 VALUES (?,?,?)',(str(chat_id)+':'+str(msg.message_id),now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
 
-    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower() in ('!запропонувати шлюб','!запропнувати шлюб','!розвестись','шлюби')))
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower() in ('!запропонувати шлюб','!запропнувати шлюб','!розвестись','шлюби','мій шлюб')))
     async def marriage_message(m):
         u=m.from_user
         if not u or u.is_bot or m.sender_chat: return
         raw=m.text.strip().lower()
+        if raw=='мій шлюб':
+            with db() as conn:
+                row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            if not row: return await m.answer('💍 Ти поки не перебуваєш у шлюбі.')
+            a,b,an,bn,created=row
+            days=max(0,int((time.time()-created)//86400))
+            date=time.strftime('%d.%m.%Y',time.gmtime(created))
+            return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML')
         if raw=='шлюби':
             with db() as conn:
                 rows=conn.execute('SELECT a,b,an,bn,created FROM marriages ORDER BY created').fetchall()
