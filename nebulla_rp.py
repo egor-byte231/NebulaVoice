@@ -639,10 +639,16 @@ def install(dp):
                 if xp: result+=f'\n🎁 Бонус стріли: +{xp} XP.'
             conn.execute('DELETE FROM marriage_cupid_proposals WHERE pid=?',(int(parts[2]),))
         await c.answer()
+        keys=None
+        if result.startswith('💞 <b>Купідон'):
+            import os
+            username=(await c.bot.get_me()).username
+            name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
+            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage')]])
         if c.message.photo:
-            await c.message.edit_caption(caption=result,parse_mode='HTML',reply_markup=None)
+            await c.message.edit_caption(caption=result,parse_mode='HTML',reply_markup=keys)
         else:
-            await c.message.edit_text(result,parse_mode='HTML',reply_markup=None)
+            await c.message.edit_text(result,parse_mode='HTML',reply_markup=keys)
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text,matches)
     async def rp_message(m):
