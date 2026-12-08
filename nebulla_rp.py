@@ -542,17 +542,32 @@ def install(dp):
         v=m.reply_to_message.from_user if m.reply_to_message and not m.reply_to_message.sender_chat else None
         if not v or v.is_bot or v.id==u.id: return await m.answer('Відповідай на повідомлення іншого учасника.')
         if setting('ignore:'+str(v.id)): return await m.answer('Цей учасник вимкнув РП-дії щодо себе.')
+        from nebulla_social import _rp_query, CUPID_ARROWS
+        arrow='cupid:free'
+        if _rp_query:
+            try:
+                picks=await _rp_query('SELECT item FROM social_rp_selection WHERE uid=? AND name=?',(u.id,'cupid'))
+                if picks and picks[0]['item'] in CUPID_ARROWS:
+                    candidate=picks[0]['item']
+                    if await _rp_query('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 AND NOT EXISTS (SELECT 1 FROM social_activations WHERE purchase_id=social_ledger.id)',(u.id,candidate)):
+                        arrow=candidate
+            except Exception:
+                pass
+        arrow_name,_,arrow_xp=CUPID_ARROWS.get(arrow,('🏹 Звичайна стріла',0,0))
         now=int(time.time())
         with db() as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS marriage_cupid_proposals (pid INTEGER PRIMARY KEY, arrow TEXT NOT NULL)')
             conn.execute('BEGIN IMMEDIATE')
+            conn.execute('DELETE FROM marriage_cupid_proposals WHERE pid IN (SELECT id FROM marriage_proposals WHERE created<=?)',(now-600,))
             conn.execute('DELETE FROM marriage_proposals WHERE created<=?',(now-600,))
             if conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
                 return await m.answer('Хтось із вас уже перебуває у шлюбі.')
             if conn.execute('SELECT 1 FROM marriage_proposals WHERE a IN (?,?) OR b IN (?,?)',(u.id,v.id,u.id,v.id)).fetchone():
                 return await m.answer('У когось із вас уже є активна пропозиція.')
             pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created) VALUES (?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now)).lastrowid
+            conn.execute('INSERT INTO marriage_cupid_proposals VALUES (?,?)',(pid,arrow))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
-        await m.answer(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n🏹 Звичайна стріла · 0 XP\n\nСтріла втратить силу через 10 хвилин.',parse_mode='HTML',reply_markup=keys)
+        await m.answer(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.',parse_mode='HTML',reply_markup=keys)
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
