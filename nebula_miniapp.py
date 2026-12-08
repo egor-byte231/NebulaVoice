@@ -430,6 +430,30 @@ class MiniApp:
                 ok=bool(c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone())
         await q.answer(ok=ok,error_message=None if ok else 'Рахунок недійсний. Створи новий.')
 
+    async def marriage_announce(self,a,b,an,bn,uid,detail,sku=None):
+        from nebulla_rp import CHAT, link
+        actor=link(uid,an if uid==a else bn)
+        caption=f'💍 {link(a,an)} та {link(b,bn)}\n\n{actor} {detail}'
+        try:
+            if sku:
+                from zipfile import ZipFile
+                from aiogram.types import BufferedInputFile
+                try:
+                    with ZipFile(Path(__file__).with_name('family_shop_webp.zip')) as archive:
+                        data=archive.read(sku+'.webp')
+                    from PIL import Image
+                    from io import BytesIO
+                    out=BytesIO()
+                    with Image.open(BytesIO(data)) as im:
+                        im.convert('RGB').save(out,format='JPEG',quality=90)
+                    await self.bot.send_photo(CHAT,BufferedInputFile(out.getvalue(),filename=sku+'.jpg'),caption=caption,parse_mode='HTML')
+                    return
+                except Exception:
+                    logging.exception('Marriage purchase photo failed')
+            await self.bot.send_message(CHAT,caption,parse_mode='HTML')
+        except Exception:
+            logging.exception('Marriage announcement failed')
+
     async def marriage_paid(self,m):
         from nebulla_rp import db
         p=m.successful_payment
@@ -440,10 +464,13 @@ class MiniApp:
             if not o or not m.from_user or o['buyer']!=m.from_user.id or p.currency!='XTR' or p.total_amount!=o['stars']:
                 return await m.answer('Не вдалося зіставити платіж. /paysupport')
             with db() as c:
-                active=bool(c.execute('SELECT 1 FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone())
+                pair=c.execute('SELECT an,bn FROM marriages WHERE a=? AND b=? AND created=?',(o['a'],o['b'],o['married'])).fetchone()
+                active=bool(pair)
             target=o['wallet'] if active else o['buyer']
             rows=await self.query("""INSERT INTO social_ledger(uid,ref,item,delta)
                 SELECT ?,?,'marriage-stars',? WHERE NOT EXISTS (SELECT 1 FROM social_ledger WHERE ref=?) RETURNING id""",(target,'stars:'+p.telegram_payment_charge_id,o['coins'],'stars:'+p.telegram_payment_charge_id))
+        if rows and active:
+            await self.marriage_announce(o['a'],o['b'],pair[0],pair[1],o['buyer'],f"поповнив(-ла) баланс шлюбу на <b>{o['coins']} N-Coins</b> за {o['stars']} ⭐.")
         if rows: await m.answer(f'⭐ Зараховано {o["coins"]} N-Coins '+('на баланс шлюбу.' if active else 'на особистий баланс: шлюб уже розірвано.'))
 
     async def marriage_action(self, uid, payload):
@@ -507,6 +534,7 @@ class MiniApp:
             SELECT ?,?,'marriage-deposit',-? FROM eligible
             UNION ALL SELECT ?,?,'marriage-deposit',? FROM eligible RETURNING id""",(uid,amount,uid,ref,uid,ref,amount,wallet,ref,amount))
             notice='Баланс шлюбу поповнено.' if rows else 'Недостатній особистий баланс або переказ уже виконано.'
+            if rows: await self.marriage_announce(a,b,an,bn,uid,f'поповнив(-ла) баланс шлюбу на <b>{amount} N-Coins</b>.')
         item=f'marriage-boost:{a}:{b}:{created}'
         prefix=f'marriage-property:{a}:{b}:{created}:'
         paid=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,)))[0]['n']
@@ -520,6 +548,7 @@ class MiniApp:
                 xp+=1
                 last=now
                 notice='Отримано +1 XP.'
+                await self.marriage_announce(a,b,an,bn,uid,'активував(-ла) безкоштовний буст: <b>+1 XP</b> · 0 N-Coins.')
             elif action=='boost':
                 notice='Безкоштовний буст ще недоступний.'
             else:
@@ -528,6 +557,7 @@ class MiniApp:
                 rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
                     SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100 RETURNING id""",(wallet,item+':'+nonce,item,wallet))
                 paid+=len(rows)
+                if rows: await self.marriage_announce(a,b,an,bn,uid,'активував(-ла) буст: <b>+1 XP</b> за 100 N-Coins.')
                 notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
         xp=min(100,xp+paid)
         level=xp//10
@@ -548,12 +578,7 @@ class MiniApp:
                 AND (SELECT COUNT(*) FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,prefix+kind,prefix+kind+':%',limits[kind]))
             notice='Придбано: '+name if rows else 'Недостатній баланс шлюбу або досягнуто ліміту.'
             if rows:
-                from nebulla_rp import CHAT, link
-                gifts={'pets':'новою домашньою твариною! 🐾','cars':'новим автомобілем! 🚗','homes':'новим будинком! 🏠','yachts':'новою яхтою! 🛥️'}
-                try:
-                    await self.bot.send_message(CHAT,f'💍 {link(a,an)} та {link(b,bn)}, вітаємо з {gifts[kind]}',parse_mode='HTML')
-                except TelegramAPIError:
-                    logging.exception('Marriage purchase announcement failed')
+                await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) <b>{html.escape(name)}</b> за <b>{price} N-Coins</b>. Вітаємо з покупкою! 🎉',sku)
         inventory={}
         for kind in catalog:
             inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0',(prefix+kind,prefix+kind+':%')))[0]['n']
