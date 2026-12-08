@@ -436,6 +436,8 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER,kind TEXT,PRIMARY KEY(chat,kind))')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
+            if 'actor' not in {row[1] for row in c.execute('PRAGMA table_info(chat_manager_log)')}:
+                c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
             defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':10,'ads_warn_limit':3,'ads_mute_minutes':10}
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
@@ -479,7 +481,8 @@ class MiniApp:
                 elif key=='top_ttl' and type(value) is int and (value==0 or 5<=value<=3600):
                     c.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(chat,value))
                 else: raise web.HTTPBadRequest()
-                c.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at) VALUES (?,?,?,?,?)',(chat,uid,key,str(value),int(time.time())))
+                actor=('@'+user['username']) if user.get('username') else ' '.join(filter(None,[user.get('first_name'),user.get('last_name')]))
+                c.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at,actor) VALUES (?,?,?,?,?,?)',(chat,uid,key,str(value),int(time.time()),actor))
             elif action!='get': raise web.HTTPBadRequest()
             q=c.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
             ttl=c.execute('SELECT ttl FROM social_top_settings WHERE chat=?',(chat,)).fetchone()
@@ -493,7 +496,18 @@ class MiniApp:
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
-            logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
+            logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3],actor=x[4]) for x in c.execute('SELECT uid,key,value,at,actor FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 300',(chat,))]
+        actors={}
+        for entry in logs:
+            if entry['actor']: continue
+            who=entry['uid']
+            if who not in actors:
+                try:
+                    u=(await self.bot.get_chat_member(chat,who)).user
+                    actors[who]='@'+u.username if u.username else u.full_name
+                except Exception:
+                    actors[who]='Невідомий адміністратор'
+            entry['actor']=actors[who]
         group=await self.bot.get_chat(chat)
         me=await self.bot.get_me()
         member=await self.bot.get_chat_member(chat,me.id)
