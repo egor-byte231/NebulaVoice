@@ -591,14 +591,40 @@ def install(dp):
             row=conn.execute('SELECT a,b,an,bn,created FROM marriage_proposals WHERE id=?',(int(parts[2]),)).fetchone()
             if not row or time.time()-row[4]>=600: return await c.answer('Пропозиція вже недійсна.',show_alert=True)
             a,b,an,bn,_=row
+            conn.execute('CREATE TABLE IF NOT EXISTS marriage_cupid_proposals (pid INTEGER PRIMARY KEY, arrow TEXT NOT NULL)')
+            arrow_row=conn.execute('SELECT arrow FROM marriage_cupid_proposals WHERE pid=?',(int(parts[2]),)).fetchone()
+            arrow=arrow_row[0] if arrow_row else 'cupid:free'
             if uid!=b: return await c.answer('Ця пропозиція не для тебе.',show_alert=True)
             conn.execute('DELETE FROM marriage_proposals WHERE id=?',(int(parts[2]),))
             if action=='no': result='❌ Пропозицію відхилено.'
             elif conn.execute('SELECT 1 FROM marriages WHERE a IN (?,?) OR b IN (?,?)',(a,b,a,b)).fetchone():
                 result='Хтось із вас уже перебуває у шлюбі.'
             else:
-                conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,int(time.time())))
+                from nebulla_social import _rp_query, CUPID_ARROWS
+                xp=0
+                if arrow in CUPID_ARROWS:
+                    if not _rp_query:
+                        conn.rollback()
+                        return await c.answer('Сервіс стріл тимчасово недоступний.',show_alert=True)
+                    try:
+                        used=await _rp_query("""INSERT OR IGNORE INTO social_activations(purchase_id,uid,item,expires)
+                            SELECT id,uid,item,0 FROM social_ledger WHERE uid=? AND item=? AND delta<0
+                            AND NOT EXISTS (SELECT 1 FROM social_activations WHERE purchase_id=social_ledger.id)
+                            ORDER BY id LIMIT 1 RETURNING purchase_id""",(a,arrow))
+                    except Exception:
+                        conn.rollback()
+                        return await c.answer('Не вдалося використати стрілу. Спробуй ще раз.',show_alert=True)
+                    if not used:
+                        conn.rollback()
+                        return await c.answer('Обрана стріла більше недоступна.',show_alert=True)
+                    xp=CUPID_ARROWS[arrow][2]
+                created=int(time.time())
+                conn.execute('INSERT INTO marriages VALUES (?,?,?,?,?)',(a,b,an,bn,created))
+                conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
+                conn.execute('INSERT INTO marriage_meta(a,b,created,xp) VALUES (?,?,?,?)',(a,b,created,xp))
                 result=f'💞 <b>Купідон об’єднав два серця!</b>\n\n{link(a,an)} та {link(b,bn)} офіційно уклали шлюб! 💍\nНехай ваше кохання триває вічно!'
+                if xp: result+=f'\n🎁 Бонус стріли: +{xp} XP.'
+            conn.execute('DELETE FROM marriage_cupid_proposals WHERE pid=?',(int(parts[2]),))
         await c.answer()
         await c.message.edit_text(result,parse_mode='HTML')
 
