@@ -38,6 +38,7 @@ class MiniApp:
         self.detector_upload = None
         self.detector_requests = {}
         self.marriage_lock = asyncio.Lock()
+        self.rent_task = None
 
     async def start(self):
         if not self.url:
@@ -94,8 +95,13 @@ class MiniApp:
             await self.close()
             raise
         self.username = username
+        self.rent_task = asyncio.create_task(self.rent_loop())
 
     async def close(self):
+        if self.rent_task:
+            self.rent_task.cancel()
+            await asyncio.gather(self.rent_task, return_exceptions=True)
+            self.rent_task = None
         self.username = None
         if self.runner:
             await self.runner.cleanup()
@@ -473,6 +479,40 @@ class MiniApp:
             await self.marriage_announce(o['a'],o['b'],pair[0],pair[1],o['buyer'],f"поповнив(-ла) баланс шлюбу на <b>{o['coins']} N-Coins</b> за {o['stars']} ⭐.")
         if rows: await m.answer(f'⭐ Зараховано {o["coins"]} N-Coins '+('на баланс шлюбу.' if active else 'на особистий баланс: шлюб уже розірвано.'))
 
+    RENT_RATES = {"golf":15,"bmw":45,"mercedes":80,"porsche":140,"lamborghini":300,"bugatti":600,"flat":35,"house":90,"villa":240,"mansion":500,"palace":1100,"boat":90,"motor":200,"super":650,"mega":1400}
+
+    async def rent_schema(self):
+        await self.query('CREATE TABLE IF NOT EXISTS marriage_rent (wallet INTEGER, sku TEXT, qty INTEGER NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(wallet,sku))')
+
+    async def rent_loop(self):
+        from datetime import datetime, time as dt_time, timedelta
+        from zoneinfo import ZoneInfo
+        from nebulla_rp import db, CHAT, link
+        zone=ZoneInfo('Europe/Kyiv')
+        while True:
+            try:
+                now=datetime.now(zone)
+                due=datetime.combine(now.date(),dt_time(12),zone)
+                if now>=due:
+                    async with self.marriage_lock:
+                        await self.rent_schema()
+                        with db() as conn:
+                            pairs=conn.execute('SELECT a,b,an,bn,created FROM marriages').fetchall()
+                        for a,b,an,bn,created in pairs:
+                            wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
+                            rents=await self.query('SELECT sku,qty FROM marriage_rent WHERE wallet=? AND since<=?',(wallet,int(due.timestamp())))
+                            total=sum(self.RENT_RATES.get(x['sku'],0)*x['qty'] for x in rents)
+                            if total<=0: continue
+                            rows=await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) VALUES (?,?,'marriage-rent',?) RETURNING id",(wallet,'rent:'+now.date().isoformat(),total))
+                            if rows:
+                                try:
+                                    await self.bot.send_message(CHAT,f'🏠 {link(a,an)} та {link(b,bn)} отримали <b>{total} N-Coins</b> від оренди майна на баланс шлюбу.',parse_mode='HTML')
+                                except Exception:
+                                    logging.exception('Rent notification failed')
+            except Exception:
+                logging.exception('Marriage rent payout failed')
+            await asyncio.sleep(20)
+
     async def marriage_action(self, uid, payload):
         from nebulla_rp import db
         action=payload.get('action','get')
@@ -483,7 +523,7 @@ class MiniApp:
             'flat':('homes','🏢 Квартира',1000,1),'house':('homes','🏠 Будинок',2500,3),'villa':('homes','🏡 Вілла',6000,5),'mansion':('homes','🏰 Особняк',12000,8),'palace':('homes','🏰 Палац',25000,10),
             'boat':('yachts','⛵ Вітрильна яхта',2500,5),'motor':('yachts','🛥️ Моторна яхта',5000,7),'super':('yachts','🛳️ Суперяхта',15000,9),'mega':('yachts','🛳️ Мегаяхта',30000,10)}
         capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
-        if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit','invoice'):
+        if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit','invoice','rent'):
             raise web.HTTPBadRequest()
         now=int(time.time())
         cooldown=39600
@@ -592,6 +632,19 @@ class MiniApp:
             notice='Придбано: '+name if rows else 'Недостатній баланс шлюбу або досягнуто ліміту.'
             if rows:
                 await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) <b>{html.escape(name)}</b> за <b>{price} N-Coins</b>. Вітаємо з покупкою! 🎉',sku)
+        await self.rent_schema()
+        if action=='rent':
+            sku=payload.get('kind')
+            qty=payload.get('amount')
+            if not isinstance(sku,str) or sku not in self.RENT_RATES or type(qty) is not int or qty<0:
+                raise web.HTTPBadRequest()
+            kind,name,price,required=products[sku]
+            count=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE uid=? AND item=? AND delta<0',(wallet,prefix+kind+':'+sku)))[0]['n']
+            if qty>count: raise web.HTTPBadRequest()
+            await self.query('INSERT INTO marriage_rent(wallet,sku,qty,since) VALUES (?,?,?,?) ON CONFLICT(wallet,sku) DO UPDATE SET qty=excluded.qty,since=excluded.since',(wallet,sku,qty,now))
+            notice=f'Оренда: {name} × {qty} · {qty*self.RENT_RATES[sku]} N-Coins/день'
+            await self.marriage_announce(a,b,an,bn,uid,html.escape(notice))
+        rents=await self.query('SELECT sku,qty FROM marriage_rent WHERE wallet=?',(wallet,))
         inventory={}
         for kind in catalog:
             inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0',(prefix+kind,prefix+kind+':%')))[0]['n']
@@ -604,7 +657,7 @@ class MiniApp:
         owned=await self.query('SELECT item,COUNT(*) AS n FROM social_ledger WHERE item LIKE ? AND delta<0 GROUP BY item',(prefix+'%',))
         personal_balance=balance
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(wallet,)))[0]['n']
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'products':products,'owned':[{'sku':r['item'].split(':')[-1],'count':r['n']} for r in owned],'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'products':products,'rent_rates':self.RENT_RATES,'rents':{r['sku']:r['qty'] for r in rents},'owned':[{'sku':r['item'].split(':')[-1],'count':r['n']} for r in owned],'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
