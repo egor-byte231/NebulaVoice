@@ -56,7 +56,8 @@ async def chat_manager_moderation(handler,event,data):
     if not (spam or ads): return await handler(event,data)
     raw=event.text or event.caption or ''
     reason=None
-    if ads and re.search(r'(?:https?://)?(?:t\.me|telegram\.me|discord\.gg)/[\w+/-]+',raw,re.I):
+    from nebulla_chat_flags import advertising_link
+    if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
         reason='Рекламне посилання'
     if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker):
         now=time.monotonic()
