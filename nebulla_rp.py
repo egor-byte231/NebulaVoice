@@ -474,6 +474,8 @@ def install(dp):
         await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
     @dp.callback_query(F.data.startswith('adopt:'))
     async def adoption_callback(q):
+        from nebulla_chat_flags import allowed
+        if q.message and not allowed(q.message.chat.id,'family'): return await q.answer('Сімейні функції вимкнено.',show_alert=True)
         if not q.message or q.message.chat.type not in ('group','supergroup'): return await q.answer()
         _,op,rid=q.data.split(':')
         async with lock:
@@ -612,6 +614,8 @@ def install(dp):
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
+        from nebulla_chat_flags import allowed
+        if c.message and not allowed(c.message.chat.id,'family'): return await c.answer('Сімейні функції вимкнено.',show_alert=True)
         if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer('Недоступно.',show_alert=True)
         parts=c.data.split(':')
         action=parts[1]
