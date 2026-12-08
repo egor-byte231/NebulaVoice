@@ -435,7 +435,7 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             if action=='set':
-                if key in ('voice','circle','mafia','family') and type(value) is bool:
+                if key in ('voice','circle','mafia') and type(value) is bool:
                     if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
                     else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
                 elif key=='morning' and type(value) is bool:
@@ -468,7 +468,7 @@ class MiniApp:
             from nebulla_rp import setting
             settings['rp']=not bool(setting('disabled:'+str(chat)))
             settings['morning']=not bool(c.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(chat,)).fetchone())
-            for k in ('voice','circle','mafia','family'):
+            for k in ('voice','circle','mafia'):
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3]) for x in c.execute('SELECT uid,key,value,at FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 30',(chat,))]
         group=await self.bot.get_chat(chat)
@@ -492,8 +492,6 @@ class MiniApp:
             raise web.HTTPForbidden()
         if chat_id>=0 or not await self.is_group_member(chat_id,uid):
             raise web.HTTPForbidden()
-        from nebulla_chat_flags import allowed
-        if not allowed(chat_id,'family'): raise web.HTTPForbidden()
         return await self.marriage_action(uid, payload, chat_id)
 
     async def marriage_split(self,a,b,created):
