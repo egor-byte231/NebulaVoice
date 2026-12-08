@@ -33,13 +33,13 @@ OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatch
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
 from nebulla_rp import install as install_rp
-@dp.message(F.chat.id == -1003926014033, F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
+@dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
 async def chat_manager_command(m):
     if not m.from_user or m.sender_chat: return
-    if not await miniapp.chat_manager_allowed(m.from_user.id):
-        return await m.reply('Доступ лише адміністраторам.')
+    if not await miniapp.chat_manager_allowed(m.from_user.id,m.chat.id):
+        return await m.reply('Доступ лише власнику групи.')
     username=(await m.bot.get_me()).username
-    await m.reply('⚙️ Nebulla Chat Manager — налаштування цієї групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager')]]))
+    await m.reply('⚙️ Nebulla Chat Manager — налаштування цієї групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager_{m.chat.id}')]]))
 
 install_rp(dp)
 from collections import deque
@@ -47,7 +47,7 @@ _chat_manager_flood={}
 _chat_manager_albums={}
 @dp.message.outer_middleware()
 async def chat_manager_moderation(handler,event,data):
-    if event.chat.id != -1003926014033 or not event.from_user or event.from_user.is_bot or event.sender_chat:
+    if event.chat.type not in ('group','supergroup') or not event.from_user or event.from_user.is_bot or event.sender_chat:
         return await handler(event,data)
     from nebulla_chat_flags import option
     chat=event.chat.id
@@ -86,7 +86,7 @@ async def chat_manager_moderation(handler,event,data):
                     first=next(iter(_chat_manager_albums))
                     if len(_chat_manager_albums)<=10000 and now-_chat_manager_albums[first]<120: break
                     _chat_manager_albums.pop(first,None)
-            q=_chat_manager_flood.setdefault(uid,deque(maxlen=121))
+            q=_chat_manager_flood.setdefault((chat,uid),deque(maxlen=121))
             q.append(now)
             window=option(chat,'spam_seconds',10)
             while q and now-q[0]>=window: q.popleft()
@@ -115,7 +115,7 @@ async def chat_manager_moderation(handler,event,data):
             from aiogram.types import ChatPermissions
             minutes=option(chat,kind+'_mute_minutes',1 if kind=='spam' else 10)
             await event.bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False),until_date=int(time.time())+minutes*60)
-            if kind=='spam': _chat_manager_flood.pop(uid,None)
+            if kind=='spam': _chat_manager_flood.pop((chat,uid),None)
             else:
                 with db: db.execute('DELETE FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
             await event.bot.send_message(chat,f'🔇 {mention}: мут на {minutes} хв. Причина: {reason}',parse_mode='HTML')
@@ -125,7 +125,7 @@ async def chat_manager_moderation(handler,event,data):
         logging.exception('Chat Manager moderation failed')
     return
 
-@dp.message(F.chat.id == -1003926014033, F.new_chat_members)
+@dp.message(F.chat.type.in_({'group','supergroup'}), F.new_chat_members)
 async def chat_manager_welcome(m):
     from nebulla_chat_flags import option
     template=option(m.chat.id,'welcome_text','')
@@ -141,7 +141,12 @@ async def chat_manager_welcome(m):
             if topic: kwargs['message_thread_id']=topic
             if label and url: kwargs['reply_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,url=url)]])
             try:
-                if photo: await m.bot.send_photo(m.chat.id,photo,caption=text,**kwargs)
+                if photo:
+                    if photo.startswith('local:'):
+                        from aiogram.types import FSInputFile
+                        from pathlib import Path
+                        photo=FSInputFile(Path('chat_manager_photos')/(str(m.chat.id)+'.jpg'))
+                    await m.bot.send_photo(m.chat.id,photo,caption=text,**kwargs)
                 else: await m.bot.send_message(m.chat.id,text,**kwargs)
             except Exception:
                 logging.exception('Chat Manager welcome failed')
@@ -912,12 +917,13 @@ async def start(m:Message):
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
-    if m.chat.type=='private' and len(parts)==2 and parts[1]=='chatmanager':
+    if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'chatmanager_-[0-9]+',parts[1]):
+        target=int(parts[1].removeprefix('chatmanager_'))
         if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id):
             return await m.answer('Доступ заборонено.')
         from aiogram.types import WebAppInfo
         if not miniapp.url: return await m.answer('Mini App недоступний.')
-        return await m.answer('⚙️ Налаштування тестової групи',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити Chat Manager',web_app=WebAppInfo(url=miniapp.url+'/chat-manager'))]]))
+        return await m.answer('⚙️ Налаштування групи',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити Chat Manager',web_app=WebAppInfo(url=miniapp.url+'/chat-manager?chat='+str(target)))]]))
     if m.chat.type=='private' and len(parts)==2 and parts[1]=='social':
         return await social_webapp_command(m)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'nm_(?:home|(?:add|edit|play)_[a-f0-9]{32})',parts[1]):
