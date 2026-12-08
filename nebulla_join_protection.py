@@ -9,8 +9,9 @@ import logging
 import random
 import secrets
 import sqlite3
+import time
 
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 
 from nebulla_chat_flags import option
@@ -22,11 +23,11 @@ RANGES = {
     'raid_seconds': (1, 600),
     'raid_ban': (0, 1),
     'captcha': (0, 1),
-    'quarantine': (0, 1),
+    'captcha_seconds': (10, 3600),
     'restrict_approvals': (0, 1),
 }
 DEFAULTS = dict.fromkeys(RANGES, 0) | {
-    'raid_count': 5, 'raid_seconds': 10, 'approval_admins': '',
+    'raid_count': 5, 'raid_seconds': 10, 'captcha_seconds': 60, 'approval_admins': '',
 }
 log = logging.getLogger(__name__)
 raid_activity = {}
@@ -49,6 +50,13 @@ def initialize_database(path):
             new = old + '_by_chat'
             if old in tables and new not in tables:
                 db.execute(f'INSERT INTO {new} SELECT ?, * FROM {old}', (PILOT_CHAT,))
+        columns = {row[1] for row in db.execute('PRAGMA table_info(join_protection_challenges_by_chat)')}
+        for name, kind in (('deadline', 'REAL'), ('next_attempt', 'REAL'), ('message_id', 'INTEGER')):
+            if name not in columns:
+                db.execute(f'ALTER TABLE join_protection_challenges_by_chat ADD COLUMN {name} {kind}')
+        db.execute('''CREATE INDEX IF NOT EXISTS join_protection_expiry
+            ON join_protection_challenges_by_chat(next_attempt) WHERE next_attempt IS NOT NULL''')
+
 
 
 @contextmanager
@@ -118,8 +126,6 @@ def normalize_modes(settings):
     # Existing configurations could enable both. Keep antiraid in that case.
     if settings['antiraid']:
         settings['captcha'] = 0
-    if not settings['captcha']:
-        settings['quarantine'] = 0
 
 
 async def handle_entry(event):
@@ -132,7 +138,7 @@ async def handle_entry(event):
     if actor.id == bot.id:
         return
     enabled = {key: option(chat, key, 0) for key in
-               ('antiraid', 'captcha', 'quarantine', 'restrict_approvals')}
+               ('antiraid', 'captcha', 'restrict_approvals')}
     normalize_modes(enabled)
     if not any(enabled.values()):
         raid_activity.pop(chat, None)
@@ -181,11 +187,11 @@ async def handle_entry(event):
             return
     else:
         raid_activity.pop(chat, None)
-    if enabled['captcha']:
-        await send_challenge(event, bool(enabled['quarantine'] and restricted and event.chat.type == 'supergroup'))
+    if enabled['captcha'] and restricted and event.chat.type == 'supergroup':
+        await send_challenge(event, option(chat, 'captcha_seconds', DEFAULTS['captcha_seconds']))
 
 
-async def send_challenge(event, quarantine):
+async def send_challenge(event, seconds):
     chat = event.chat.id
     user = event.new_chat_member.user
     token = secrets.token_hex(8)
@@ -199,20 +205,64 @@ async def send_challenge(event, quarantine):
     ]])
     async with member_locks.setdefault((chat, user.id), asyncio.Lock()):
         name = html.escape(user.full_name)
-        await event.bot.send_message(
-            chat, f'🛡 <a href="tg://user?id={user.id}">{name}</a>, вибери правильну відповідь. Скільки буде {left} + {right}?',
+        prompt = await event.bot.send_message(
+            chat, f'🛡 <a href="tg://user?id={user.id}">{name}</a>, скільки буде {left} + {right}?\n\n'
+            f'На відповідь є {seconds} с. До перевірки писати в чаті не можна. '
+            'Якщо час спливе, бот заблокує тебе в групі.',
             parse_mode='HTML', reply_markup=keyboard)
+        deadline = time.time() + seconds
         with database() as db:
-            db.execute('INSERT OR REPLACE INTO join_protection_challenges_by_chat VALUES (?,?,?,?,?)',
-                       (chat, user.id, token, answer, int(quarantine)))
-        if quarantine:
-            try:
-                await event.bot.restrict_chat_member(chat, user.id, ChatPermissions(can_send_messages=False))
-            except TelegramBadRequest:
-                with database() as db:
-                    db.execute('UPDATE join_protection_challenges_by_chat SET restricted=0 WHERE chat=? AND uid=?',
-                               (chat, user.id))
-                log.exception('Could not quarantine new member %s', user.id)
+            db.execute('''INSERT OR REPLACE INTO join_protection_challenges_by_chat
+                (chat,uid,token,answer,restricted,deadline,next_attempt,message_id) VALUES (?,?,?,?,1,?,?,?)''',
+                       (chat, user.id, token, answer, deadline, deadline, prompt.message_id))
+        try:
+            await event.bot.restrict_chat_member(chat, user.id, ChatPermissions(can_send_messages=False))
+        except (TelegramBadRequest, TelegramForbiddenError):
+            with database() as db:
+                db.execute('DELETE FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
+                           (chat, user.id, token))
+            with suppress(TelegramAPIError):
+                await prompt.edit_text('⚠️ CAPTCHA скасована. Бот не зміг застосувати карантин.')
+            log.exception('Could not quarantine new member %s in %s', user.id, chat)
+
+
+async def expire_challenge(bot, chat, uid, token):
+    async with member_locks.setdefault((chat, uid), asyncio.Lock()):
+        with database() as db:
+            row = db.execute('''SELECT message_id FROM join_protection_challenges_by_chat
+                WHERE chat=? AND uid=? AND token=? AND next_attempt<=?''',
+                             (chat, uid, token, time.time())).fetchone()
+        if row is None:
+            return
+        try:
+            await bot.ban_chat_member(chat, uid)
+        except TelegramAPIError as error:
+            delay = error.retry_after if isinstance(error, TelegramRetryAfter) else 60
+            with database() as db:
+                db.execute('''UPDATE join_protection_challenges_by_chat SET next_attempt=?
+                    WHERE chat=? AND uid=? AND token=?''', (time.time() + delay, chat, uid, token))
+            log.warning('Could not ban member %s after CAPTCHA expired in %s: %s', uid, chat, error)
+            return
+        with database() as db:
+            db.execute('DELETE FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
+                       (chat, uid, token))
+        if row[0] is not None:
+            with suppress(TelegramAPIError):
+                await bot.edit_message_text('🚫 Час на CAPTCHA сплив. Учасника заблоковано.',
+                                            chat_id=chat, message_id=row[0])
+
+
+async def captcha_expiry_monitor(bot):
+    while True:
+        try:
+            with database() as db:
+                expired = db.execute('''SELECT chat,uid,token FROM join_protection_challenges_by_chat
+                    WHERE next_attempt<=? ORDER BY next_attempt LIMIT 100''', (time.time(),)).fetchall()
+            for chat, uid, token in expired:
+                await expire_challenge(bot, chat, uid, token)
+        except sqlite3.Error:
+            log.exception('Could not process expired CAPTCHAs')
+        await asyncio.sleep(1)
 
 
 async def forget_challenge(chat, uid):
@@ -227,12 +277,15 @@ async def check_answer(query):
     uid = query.from_user.id
     async with member_locks.setdefault((chat, uid), asyncio.Lock()):
         with database() as db:
-            row = db.execute('SELECT answer,restricted FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
+            row = db.execute('SELECT answer,restricted,deadline FROM join_protection_challenges_by_chat WHERE chat=? AND uid=? AND token=?',
                              (chat, uid, token)).fetchone()
         if row is None:
             await query.answer('Ця перевірка видана іншому учаснику або вже завершена.', show_alert=True)
             return
-        answer, restricted = row
+        answer, restricted, deadline = row
+        if deadline is not None and time.time() >= deadline:
+            await query.answer('Час на CAPTCHA сплив.', show_alert=True)
+            return
         if choice != str(answer):
             await query.answer('Неправильна відповідь. Спробуй ще раз.', show_alert=True)
             return

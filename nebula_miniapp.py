@@ -437,13 +437,14 @@ class MiniApp:
             return web.json_response(result)
         if action == 'set' and key in protection.DEFAULTS:
             bot_member = await self.bot.get_chat_member(chat, self.bot.id)
-            if key == 'quarantine' and value and (await self.bot.get_chat(chat)).type != 'supergroup':
-                return web.json_response({'error': 'Карантин доступний у супергрупах Telegram.'}, status=409)
+            if key == 'captcha' and value and (await self.bot.get_chat(chat)).type != 'supergroup':
+                return web.json_response({'error': 'CAPTCHA з карантином доступна у супергрупах Telegram.'}, status=409)
             rights = {
-                'quarantine': ('can_restrict_members',),
                 'raid_ban': ('can_restrict_members',),
                 'restrict_approvals': ('can_invite_users', 'can_restrict_members'),
             }.get(key, ())
+            if key == 'captcha' and value:
+                rights = ('can_restrict_members',)
             if bot_member.status not in ('creator', 'administrator') or any(
                 not protection.permitted(bot_member, right) for right in rights
             ):
@@ -504,28 +505,26 @@ class MiniApp:
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in protection.DEFAULTS:
-                    c.execute(
-                        "UPDATE chat_manager_options SET value='0' WHERE chat=? "
-                        "AND key IN ('captcha','quarantine') AND value='1' AND EXISTS ("
-                        "SELECT 1 FROM chat_manager_options WHERE chat=? AND key='antiraid' AND value='1')",
-                        (chat, chat),
-                    )
                     toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
-                              'raid_ban': 'antiraid', 'quarantine': 'captcha',
+                              'raid_ban': 'antiraid', 'captcha_seconds': 'captcha',
                               'approval_admins': 'restrict_approvals'}.get(key)
-                    if toggle and (key != 'quarantine' or value):
+                    if toggle:
                         modes = dict(protection.DEFAULTS)
                         modes.update((name, int(stored)) for name, stored in c.execute(
                             "SELECT key,value FROM chat_manager_options WHERE chat=? "
-                            "AND key IN ('antiraid','captcha','quarantine','restrict_approvals')", (chat,),
+                            "AND key IN ('antiraid','captcha','restrict_approvals')", (chat,),
                         ))
                         protection.normalize_modes(modes)
                         if not modes[toggle]:
                             return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
+                    if key == 'antiraid':
+                        c.execute(
+                            "UPDATE chat_manager_options SET value='0' WHERE chat=? AND key='captcha' "
+                            "AND (?=1 OR EXISTS (SELECT 1 FROM chat_manager_options WHERE chat=? AND key='antiraid' AND value='1'))",
+                            (chat, value, chat),
+                        )
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
-                    if (key == 'antiraid' and value) or (key == 'captcha' and not value):
-                        c.execute("UPDATE chat_manager_options SET value='0' WHERE chat=? AND key IN ('captcha','quarantine')", (chat,))
-                    elif key == 'captcha' and value:
+                    if key == 'captcha' and value:
                         c.execute("UPDATE chat_manager_options SET value='0' WHERE chat=? AND key='antiraid'", (chat,))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
@@ -627,7 +626,7 @@ class MiniApp:
                 ]
             except TelegramAPIError:
                 logging.exception('Could not load approval administrators for chat %s', chat)
-        join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'quarantine_supported': group.type == 'supergroup'}
+        join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'captcha_supported': group.type == 'supergroup'}
         return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
