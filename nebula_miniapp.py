@@ -382,6 +382,11 @@ class MiniApp:
         from nebulla_rp import db
         action=payload.get('action','get')
         catalog={'pets':('Домашня тварина',100),'children':('Віртуальна дитина',200),'cars':('Автомобіль',500),'homes':('Будинок',1000),'yachts':('Яхта',2500)}
+        products={
+            'hamster':('pets','🐹 Хом’як',100,0),'cat':('pets','🐈 Кіт',250,0),'dog':('pets','🐕 Собака',350,1),'parrot':('pets','🦜 Папуга',500,2),'husky':('pets','🐕 Хаскі',900,4),'horse':('pets','🐎 Кінь',2000,8),
+            'golf':('cars','🚗 Volkswagen Golf',500,1),'bmw':('cars','🚙 BMW M5',1500,3),'mercedes':('cars','🚘 Mercedes S-Class',2500,4),'porsche':('cars','🏎️ Porsche 911',4000,6),'lamborghini':('cars','🏎️ Lamborghini',8000,8),'bugatti':('cars','🏎️ Bugatti Chiron',15000,10),
+            'flat':('homes','🏢 Квартира',1000,1),'house':('homes','🏠 Будинок',2500,3),'villa':('homes','🏡 Вілла',6000,5),'mansion':('homes','🏰 Особняк',12000,8),'palace':('homes','🏰 Палац',25000,10),
+            'boat':('yachts','⛵ Вітрильна яхта',2500,5),'motor':('yachts','🛥️ Моторна яхта',5000,7),'super':('yachts','🛳️ Суперяхта',15000,9),'mega':('yachts','🛳️ Мегаяхта',30000,10)}
         capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
         if action not in ('get','show','hide','boost','paid_boost','divorce','buy','deposit'):
             raise web.HTTPBadRequest()
@@ -449,14 +454,16 @@ class MiniApp:
             for partner in (a,b):
                 await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,50)",(partner,'marriage:level1:reward'))
         if action=='buy':
-            kind=payload.get('kind')
+            sku=payload.get('kind')
+            if not isinstance(sku,str) or sku not in products: raise web.HTTPBadRequest()
+            kind,name,price,required=products[sku]
+            if level<required: return web.json_response({'message':f'Потрібен рівень шлюбу {required}.'},status=400)
             nonce=payload.get('nonce','')
             if kind=='children' or kind not in catalog or not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
-            name,price=catalog[kind]
-            prop=prefix+kind
+            prop=prefix+kind+':'+sku
             rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
                 SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-                AND (SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,prop,limits[kind]))
+                AND (SELECT COUNT(*) FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0)<? RETURNING id""",(wallet,prop+':'+nonce,prop,-price,wallet,price,prefix+kind,prefix+kind+':%',limits[kind]))
             notice='Придбано: '+name if rows else 'Недостатній баланс шлюбу або досягнуто ліміту.'
             if rows:
                 from nebulla_rp import CHAT, link
@@ -467,16 +474,17 @@ class MiniApp:
                     logging.exception('Marriage purchase announcement failed')
         inventory={}
         for kind in catalog:
-            inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta<0',(prefix+kind,)))[0]['n']
+            inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE (item=? OR item LIKE ?) AND delta<0',(prefix+kind,prefix+kind+':%')))[0]['n']
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_children (child INTEGER PRIMARY KEY,name TEXT,a INTEGER,b INTEGER,created INTEGER)')
             children=[{'id':i,'name':n} for i,n in conn.execute('SELECT child,name FROM marriage_children WHERE a=? AND b=? AND created=?',key)]
         inventory['children']=len(children)
         catalog['children']=('Усиновлення через !усиновити',0)
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
+        owned=await self.query('SELECT item,COUNT(*) AS n FROM social_ledger WHERE item LIKE ? AND delta<0 GROUP BY item',(prefix+'%',))
         personal_balance=balance
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(wallet,)))[0]['n']
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'children':children,'catalog':catalog,'products':products,'owned':[{'sku':r['item'].split(':')[-1],'count':r['n']} for r in owned],'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance,'personal_balance':personal_balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
