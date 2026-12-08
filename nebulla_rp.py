@@ -440,7 +440,11 @@ def install(dp):
             a,b,an,bn,created=row
             days=max(0,int((time.time()-created)//86400))
             date=time.strftime('%d.%m.%Y',time.gmtime(created))
-            return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML')
+            import os
+            username=(await m.bot.get_me()).username
+            name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
+            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage')]])
+            return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',reply_markup=keys)
         if raw=='шлюби':
             with db() as conn:
                 rows=conn.execute('SELECT a,b,an,bn,created FROM marriages ORDER BY created').fetchall()
