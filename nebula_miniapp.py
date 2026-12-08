@@ -508,14 +508,29 @@ class MiniApp:
             c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in protection.DEFAULTS:
+                    c.execute(
+                        "UPDATE chat_manager_options SET value='0' WHERE chat=? "
+                        "AND key IN ('captcha','quarantine') AND value='1' AND EXISTS ("
+                        "SELECT 1 FROM chat_manager_options WHERE chat=? AND key='antiraid' AND value='1')",
+                        (chat, chat),
+                    )
                     toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
-                              'raid_ban': 'antiraid', 'approval_admins': 'restrict_approvals'}.get(key)
-                    if toggle and not c.execute(
-                        "SELECT 1 FROM chat_manager_options WHERE chat=? AND key=? AND value='1'",
-                        (chat, toggle),
-                    ).fetchone():
-                        return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
+                              'raid_ban': 'antiraid', 'quarantine': 'captcha',
+                              'approval_admins': 'restrict_approvals'}.get(key)
+                    if toggle and (key != 'quarantine' or value):
+                        modes = dict(protection.DEFAULTS)
+                        modes.update((name, int(stored)) for name, stored in c.execute(
+                            "SELECT key,value FROM chat_manager_options WHERE chat=? "
+                            "AND key IN ('antiraid','captcha','quarantine','restrict_approvals')", (chat,),
+                        ))
+                        protection.normalize_modes(modes)
+                        if not modes[toggle]:
+                            return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
+                    if (key == 'antiraid' and value) or (key == 'captcha' and not value):
+                        c.execute("UPDATE chat_manager_options SET value='0' WHERE chat=? AND key IN ('captcha','quarantine')", (chat,))
+                    elif key == 'captcha' and value:
+                        c.execute("UPDATE chat_manager_options SET value='0' WHERE chat=? AND key='antiraid'", (chat,))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
                     if value: c.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,kind))
@@ -569,6 +584,8 @@ class MiniApp:
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
+            if pilot:
+                protection.normalize_modes(settings)
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
             logs=[dict(uid=x[0],key=x[1],value=x[2],at=x[3],actor=x[4]) for x in c.execute('SELECT uid,key,value,at,actor FROM chat_manager_log WHERE chat=? ORDER BY id DESC LIMIT 300',(chat,))]

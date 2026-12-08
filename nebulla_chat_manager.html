@@ -8,15 +8,16 @@
 <div class="module-body"><div class="setting-group">
 <p id="joinPermissions" class="permission-warning" hidden>Надайте боту права адміністратора. Для карантину потрібне право обмежувати учасників, а для заявок — запрошувати їх.</p>
 <label>Антирейд<input type="checkbox" data-int="1" data-key="antiraid"></label>
-<small>Бот повідомить у групі, якщо за вказаний час вступить стільки учасників.</small>
+<small>Бот повідомить у групі, якщо за вказаний час вступить стільки учасників. Антирейд і CAPTCHA вмикаються по одному.</small>
 <label>Кількість вступів<input type="number" min="2" max="100" data-key="raid_count"></label>
 <label>Період (секунди)<input type="number" min="1" max="600" data-key="raid_seconds"></label>
 <label>Бан назавжди під час рейду<input type="checkbox" data-int="1" data-key="raid_ban"></label>
 <small>Потрібне право обмежувати учасників. Бот банить того, чий вступ досяг порога, і тих, хто вступив протягом наступного заданого періоду.</small>
 <label>CAPTCHA для нових учасників<input type="checkbox" data-int="1" data-key="captcha"></label>
 <label>Карантин до проходження CAPTCHA<input type="checkbox" data-int="1" data-key="quarantine"></label>
+<small>Карантин доступний, коли ввімкнено CAPTCHA.</small>
 <label>Схвалення тільки власником і обраними адмінами<input type="checkbox" data-int="1" data-key="restrict_approvals"></label>
-<small>Якщо заявку схвалить інший адмін, бот заблокує учасника й повідомить причину.</small>
+<small>Якщо заявку схвалить адміністратор без дозволу власника, бот заблокує учасника й повідомить причину. Учасники, чиї заявки схвалила Nebulla, проходять без цих перевірок і покарань.</small>
 <div id="approvalSelection" hidden><small>Адміністратори, яким дозволено схвалювати заявки</small><div id="approvalAdmins"></div></div>
 <p id="pendingRequests"></p>
 <p><small>Бот може схвалювати й відхиляти лише ті заявки, які отримав після того, як йому надали права адміністратора з дозволом запрошувати користувачів.</small></p>
@@ -56,7 +57,8 @@ function drawJoinProtection(data){
    const key=control.dataset.key;
    const raidField=key==='raid_count'||key==='raid_seconds'||key==='raid_ban';
    const available=admin&&(!raidField||Boolean(data.settings.antiraid))&&
-     (!['quarantine','raid_ban'].includes(key)||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
+     (key!=='quarantine'||(restrict&&Boolean(data.settings.captcha)))&&
+     (key!=='raid_ban'||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
    control.disabled=busy||!available;
    if(!available&&control.type==='checkbox')control.checked=false;
  }

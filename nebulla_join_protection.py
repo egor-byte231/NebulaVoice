@@ -99,29 +99,40 @@ async def process_requests(bot, approve):
         return counts
 
 
+def normalize_modes(settings):
+    # Existing configurations could enable both. Keep antiraid in that case.
+    if settings['antiraid']:
+        settings['captcha'] = 0
+    if not settings['captcha']:
+        settings['quarantine'] = 0
+
+
 async def handle_entry(event):
     global raid_period
     uid = event.new_chat_member.user.id
     date = int(event.date.timestamp())
     clear_request(uid, date)
+    bot = event.bot
+    actor = event.from_user
+    if actor.id == bot.id:
+        return
     enabled = {key: option(CHAT, key, 0) for key in
                ('antiraid', 'captcha', 'quarantine', 'restrict_approvals')}
+    normalize_modes(enabled)
     if not any(enabled.values()):
         joins.clear()
         raid_period = (0, 0)
         return
-    bot = event.bot
     member = await bot.get_chat_member(CHAT, bot.id)
     if member.status not in ('administrator', 'creator'):
         joins.clear()
         raid_period = (0, 0)
         return
     restricted = permitted(member, 'can_restrict_members')
-    actor = event.from_user
     approved = event.via_join_request or getattr(event.invite_link, 'creates_join_request', False)
     if enabled['restrict_approvals'] and approved and restricted and permitted(member, 'can_invite_users'):
         allowed = option(CHAT, 'approval_admins', '').split(',')
-        if actor.id not in (uid, bot.id):
+        if actor.id != uid:
             approver = await bot.get_chat_member(CHAT, actor.id)
             if approver.status != 'creator' and str(actor.id) not in allowed:
                 await bot.ban_chat_member(CHAT, uid)
@@ -156,9 +167,7 @@ async def handle_entry(event):
     else:
         joins.clear()
         raid_period = (0, 0)
-    if enabled['quarantine'] and not restricted and not enabled['captcha']:
-        return
-    if enabled['captcha'] or enabled['quarantine']:
+    if enabled['captcha']:
         await send_challenge(event, bool(enabled['quarantine'] and restricted))
 
 
