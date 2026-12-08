@@ -669,7 +669,7 @@ def install(dp):
             import os
             username=(await c.bot.get_me()).username
             name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
-            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage')]])
+            keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage_{c.message.chat.id}')]])
         if c.message.photo:
             await c.message.edit_caption(caption=result,parse_mode='HTML',reply_markup=keys)
         else:
