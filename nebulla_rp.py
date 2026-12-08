@@ -428,6 +428,29 @@ def install(dp):
             conn.execute('DELETE FROM pending_actions_v2 WHERE created<=?',(now-RP_TTL,))
             conn.execute('INSERT OR REPLACE INTO pending_actions_v2 VALUES (?,?,?)',(str(chat_id)+':'+str(msg.message_id),now,json.dumps((actor,target,choices,now,(*history[-9:],choices)),ensure_ascii=False)))
 
+    @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower()=='!романтичне побачення'))
+    async def marriage_date(m):
+        u=m.from_user
+        if not u or u.is_bot or m.sender_chat: return
+        with db() as conn:
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(u.id,u.id)).fetchone()
+            if not row: return await m.answer('Ця дія доступна лише подружжю.')
+            a,b,an,bn,created=row
+            meta=conn.execute('SELECT xp FROM marriage_meta WHERE a=? AND b=? AND created=?',(a,b,created)).fetchone() if conn.execute("SELECT 1 FROM sqlite_master WHERE name='marriage_meta'").fetchone() else None
+        from nebulla_social import _rp_query
+        paid=0
+        if _rp_query:
+            try:
+                paid=(await _rp_query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(f'marriage-boost:{a}:{b}:{created}',)))[0]['n']
+            except Exception:
+                pass
+        if (meta[0] if meta else 0)+paid<60: return await m.answer('🔒 Романтичне побачення відкривається на 6 рівні шлюбу.')
+        partner=(b,bn) if u.id==a else (a,an)
+        now=time.monotonic()
+        if now-cooldown.get(u.id,-100)<3: return
+        cooldown[u.id]=now
+        await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
+
     @dp.message(F.chat.id == CHAT,F.text.func(lambda t: t.strip().lower() in ('!запропонувати шлюб','!запропнувати шлюб','!розвестись','шлюби','мій шлюб')))
     async def marriage_message(m):
         u=m.from_user
