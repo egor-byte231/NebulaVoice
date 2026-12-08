@@ -567,7 +567,20 @@ def install(dp):
             pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created) VALUES (?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now)).lastrowid
             conn.execute('INSERT INTO marriage_cupid_proposals VALUES (?,?)',(pid,arrow))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
-        await m.answer(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.',parse_mode='HTML',reply_markup=keys)
+        caption=(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.')
+        try:
+            from pathlib import Path
+            from zipfile import ZipFile
+            from io import BytesIO
+            from PIL import Image
+            from aiogram.types import BufferedInputFile
+            with ZipFile(Path(__file__).with_name('cupid_arrows_webp.zip')) as archive:
+                raw=archive.read(arrow.split(':')[-1]+'.webp')
+            out=BytesIO()
+            Image.open(BytesIO(raw)).convert('RGB').save(out,format='JPEG',quality=90)
+            await m.answer_photo(BufferedInputFile(out.getvalue(),filename='cupid.jpg'),caption=caption,parse_mode='HTML',reply_markup=keys)
+        except Exception:
+            await m.answer(caption,parse_mode='HTML',reply_markup=keys)
 
     @dp.callback_query(F.data.startswith('mar:'))
     async def marriage_callback(c):
@@ -626,7 +639,10 @@ def install(dp):
                 if xp: result+=f'\n🎁 Бонус стріли: +{xp} XP.'
             conn.execute('DELETE FROM marriage_cupid_proposals WHERE pid=?',(int(parts[2]),))
         await c.answer()
-        await c.message.edit_text(result,parse_mode='HTML')
+        if c.message.photo:
+            await c.message.edit_caption(caption=result,parse_mode='HTML',reply_markup=None)
+        else:
+            await c.message.edit_text(result,parse_mode='HTML',reply_markup=None)
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text,matches)
     async def rp_message(m):
