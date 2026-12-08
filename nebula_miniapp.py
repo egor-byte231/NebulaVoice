@@ -469,21 +469,22 @@ class MiniApp:
         chunks=[]
         groups={}
         for actor,detail in batch['lines']:
-            category='Інші дії'
-            for prefix,label in (('придбав(-ла) ','Придбано'),('поповнив(-ла) баланс шлюбу на ','Поповнення балансу'),('активував(-ла) ','Бусти')):
+            detail=detail.replace(' Вітаємо з покупкою! 🎉','')
+            for prefix,replacement in (
+                ('Здано в оренду: ','здав(-ла) в оренду '),
+                ('Оренда: ','здав(-ла) в оренду '),
+                ('Оренду припинено: ','припинив(-ла) оренду: '),
+            ):
                 if detail.startswith(prefix):
-                    category=label
-                    detail=detail[len(prefix):]
+                    detail=replacement+detail[len(prefix):]
                     break
-            if detail.startswith(('Оренда:', 'Здано в оренду:', 'Оренду припинено:')):
-                category='Оренда'
-            groups.setdefault((actor,category),[]).append(detail.replace(' Вітаємо з покупкою! 🎉',''))
+            groups.setdefault(actor,[]).append(detail)
         current=header
-        for (actor,category),details in groups.items():
-            heading=f'\n\n{actor} — <b>{category}:</b>\n'
+        for actor,details in groups.items():
+            heading=f'\n\n{actor} <b>виконав(-ла) такі дії:</b>\n'
             block=''
             for detail in details:
-                line='• '+detail+'\n'
+                line='• '+detail.rstrip('.')+'.\n'
                 if len(current)+len(heading)+len(block)+len(line)>3400:
                     if block: current+=heading+'<blockquote>'+block.rstrip()+'</blockquote>'
                     chunks.append(current)
@@ -647,7 +648,7 @@ class MiniApp:
                 xp+=1
                 last=now
                 notice='Отримано +1 XP.'
-                await self.marriage_announce(a,b,an,bn,uid,'активував(-ла) безкоштовний буст: <b>+1 XP</b> · 0 N-Coins.')
+                await self.marriage_announce(a,b,an,bn,uid,'безкоштовно підвищив(-ла) досвід стосунків на <b>1 XP</b>.')
             elif action=='boost':
                 notice='Безкоштовний буст ще недоступний.'
             else:
@@ -670,7 +671,7 @@ class MiniApp:
                     (count,wallet,cost,wallet,item+':'+nonce+':1',wallet,item+':'+nonce,item))
                     paid+=len(rows)
                     notice=f'Отримано +{count} XP за {cost} N-Coins.' if rows else 'Недостатній баланс шлюбу або буст уже оброблено.'
-                    if rows: await self.marriage_announce(a,b,an,bn,uid,f'активував(-ла) {count} бустів: <b>+{count} XP</b> за {cost} N-Coins.')
+                    if rows: await self.marriage_announce(a,b,an,bn,uid,f'придбав(-ла) {count} бустів шлюбу за <b>{cost} N-Coins</b> та підвищив(-ла) досвід стосунків на <b>{count} XP</b>.')
         xp=min(100,xp+paid)
         level=xp//10
         limits=dict(zip(catalog,capacities[level]))
