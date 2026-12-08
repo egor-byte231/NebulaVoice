@@ -5957,10 +5957,24 @@ async def social_group_money(m:Message):
                 message=f'⏳ До наступної зарплати залишилося: {h} год {minute} хв {sec} сек.'
             else:
                 amount=__import__('random').randint(1,15)
+                from nebulla_rp import CHAT as marriage_chat, db as marriage_db
+                bonus_pct=0
+                if m.chat.id==marriage_chat:
+                    with marriage_db() as mc:
+                        couple=mc.execute('SELECT a,b,created FROM marriages WHERE a=? OR b=?',(uid,uid)).fetchone()
+                        if couple and mc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='marriage_meta'").fetchone():
+                            meta=mc.execute('SELECT xp FROM marriage_meta WHERE a=? AND b=? AND created=?',couple).fetchone()
+                            paid=db.execute('SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta=-100',('marriage-boost:%s:%s:%s'%couple,)).fetchone()[0]
+                            level=min(10,((meta[0] if meta else 0)+paid)//10)
+                            bonus_pct=25 if level>=10 else 20 if level>=9 else 15 if level>=7 else 10 if level>=5 else 5 if level>=3 else 0
+                extra,remainder=divmod(amount*bonus_pct,100)
+                if __import__('random').randrange(100)<remainder: extra+=1
+                amount+=extra
                 db.execute('INSERT INTO social_ledger(uid,ref,delta) VALUES (?,?,?)',(uid,f'salary:{now}',amount))
                 db.execute('INSERT INTO social_salary VALUES (?,?) ON CONFLICT(uid) DO UPDATE SET last_at=excluded.last_at',(uid,now))
                 balance=db.execute('SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?',(uid,)).fetchone()[0]
                 message=f'💸 Твоя зарплата: +{amount} N-Coins!\n\n🪐 Баланс: {balance} N-Coins.\nНаступна зарплата через 3 години.'
+                if bonus_pct: message+=f'\n💍 Бонус шлюбу: +{bonus_pct}% (+{extra} N-Coins цього разу).'
         else:
             balance=db.execute('SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?',(uid,)).fetchone()[0]
             message=f'💰 Твій баланс: {balance} N-Coins.'
