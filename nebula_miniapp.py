@@ -436,7 +436,8 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER,kind TEXT,PRIMARY KEY(chat,kind))')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
-            defaults={'audio_min':0,'question_interval':0,'question_topic':0,'welcome_text':'','morning_time':490,'morning_voice':1,'morning_photo':1,'morning_topic':0,'night_start':-1,'night_end':420,'night_limit':2,'welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','warn_limit':3,'mute_minutes':10}
+            defaults={'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':45,'spam_warn_limit':3,'spam_mute_minutes':10,'ads_warn_limit':3,'ads_mute_minutes':10}
+            c.execute("DELETE FROM chat_manager_options WHERE chat=? AND key IN ('question_interval','question_topic','night_start','night_end','night_limit','morning_time','morning_voice','morning_photo','morning_topic')",(chat,))
             if action=='set':
                 if key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
@@ -446,24 +447,19 @@ class MiniApp:
                     from nebulla_chat_flags import AD_DOMAINS
                     if not isinstance(value,str) or len(value)>512 or any(k not in AD_DOMAINS and k!='all' for k in value.split(',') if k): raise web.HTTPBadRequest()
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,value))
-                elif key in ('morning_time','morning_voice','morning_photo','morning_topic','night_start','night_end','night_limit','welcome_topic','antispam','antiads','warn_limit','mute_minutes','welcome_photo','welcome_button_text','welcome_button_url'):
-                    ranges={'morning_time':(0,1439),'morning_voice':(0,1),'morning_photo':(0,1),'morning_topic':(0,2147483647),'night_start':(-1,1439),'night_end':(0,1439),'night_limit':(0,100),'welcome_topic':(0,2147483647),'antispam':(0,1),'antiads':(0,1),'warn_limit':(1,20),'mute_minutes':(1,1440)}
+                elif key in ('welcome_topic','antispam','antiads','spam_rate','spam_warn_limit','spam_mute_minutes','ads_warn_limit','ads_mute_minutes','welcome_photo','welcome_button_text','welcome_button_url'):
+                    ranges={'welcome_topic':(0,2147483647),'antispam':(0,1),'antiads':(0,1),'spam_rate':(2,120),'spam_warn_limit':(1,20),'ads_warn_limit':(1,20),'spam_mute_minutes':(1,1440),'ads_mute_minutes':(1,1440)}
                     if key in ranges:
                         lo,hi=ranges[key]
                         if type(value) is not int or not lo<=value<=hi: raise web.HTTPBadRequest()
                     elif not isinstance(value,str) or len(value)>512: raise web.HTTPBadRequest()
                     elif key=='welcome_button_url' and value and not value.startswith('https://'): raise web.HTTPBadRequest()
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
-                elif (key=='audio_min' and type(value) is int and 0<=value<=60) or (key=='question_interval' and type(value) is int and 0<=value<=1440) or (key=='question_topic' and type(value) is int and 0<=value<=2147483647) or (key=='welcome_text' and isinstance(value,str) and len(value)<=1000):
+                elif (key=='audio_min' and type(value) is int and 0<=value<=60) or (key=='welcome_text' and isinstance(value,str) and len(value)<=1000):
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
-                    if key=='question_interval' and value:
-                        c.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+value*60,chat))
                 elif key in ('voice','circle','mafia') and type(value) is bool:
                     if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
                     else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
-                elif key=='morning' and type(value) is bool:
-                    if value: c.execute('DELETE FROM morning_disabled WHERE chat=?',(chat,))
-                    else: c.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(chat,))
                 elif key=='rp' and type(value) is bool:
                     from nebulla_rp import put
                     put('disabled:'+str(chat),int(not value))
@@ -490,7 +486,6 @@ class MiniApp:
             settings={'ai':not bool(c.execute('SELECT 1 FROM text_disabled WHERE chat=?',(chat,)).fetchone()),'questions':bool(q and q[0]),'top':not bool(c.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone()),'top_ttl':ttl[0] if ttl else 20}
             from nebulla_rp import setting
             settings['rp']=not bool(setting('disabled:'+str(chat)))
-            settings['morning']=not bool(c.execute('SELECT 1 FROM morning_disabled WHERE chat=?',(chat,)).fetchone())
             for k in ('voice','circle','mafia'):
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             for k,v in defaults.items():
