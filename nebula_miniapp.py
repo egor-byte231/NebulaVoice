@@ -37,6 +37,7 @@ class MiniApp:
         self.limit_posts = {}
         self.detector_upload = None
         self.detector_requests = {}
+        self.marriage_lock = asyncio.Lock()
 
     async def start(self):
         if not self.url:
@@ -374,63 +375,77 @@ class MiniApp:
         uid = user['id']
         if fields.get('start_param') != 'marriage' or not await self.is_group_member(CHAT, uid):
             raise web.HTTPForbidden()
-        action = payload.get('action','get')
-        if action not in ('get','show','hide','boost','divorce'):
+        async with self.marriage_lock:
+            return await self.marriage_action(uid, payload)
+
+    async def marriage_action(self, uid, payload):
+        from nebulla_rp import db
+        action=payload.get('action','get')
+        catalog={'pets':('Домашня тварина',100),'children':('Віртуальна дитина',200),'cars':('Автомобіль',500),'homes':('Будинок',1000),'yachts':('Яхта',2500)}
+        capacities=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
+        if action not in ('get','show','hide','boost','divorce','buy'):
             raise web.HTTPBadRequest()
-        now = int(time.time())
-        cooldown = 11 * 3600
-        notice = ''
-        paid = False
+        now=int(time.time())
+        cooldown=39600
+        notice=''
+        await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))')
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(uid,uid)).fetchone()
-            if not row:
-                return web.json_response({'message':'Ти не перебуваєш у шлюбі.'})
-            a,b,an,bn,created = row
-            key = (a,b,created)
+            row=conn.execute('SELECT a,b,an,bn,created FROM marriages WHERE a=? OR b=?',(uid,uid)).fetchone()
+            if not row: return web.json_response({'message':'Ти не перебуваєш у шлюбі.'})
+            a,b,an,bn,created=row
+            key=(a,b,created)
+            where=' WHERE a=? AND b=? AND created=?'
             conn.execute('INSERT OR IGNORE INTO marriage_meta(a,b,created) VALUES (?,?,?)',key)
-            where = ' WHERE a=? AND b=? AND created=?'
-            vcol,bcol = ('va','ba') if uid==a else ('vb','bb')
             if action=='divorce':
                 conn.execute('DELETE FROM marriages'+where,key)
                 conn.execute('DELETE FROM marriage_meta'+where,key)
                 return web.json_response({'message':'Шлюб розірвано.'})
+            vcol,bcol=('va','ba') if uid==a else ('vb','bb')
             if action in ('show','hide'):
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
-            last=conn.execute('SELECT '+bcol+' FROM marriage_meta'+where,key).fetchone()[0]
-            # Older versions stored UTC day numbers rather than Unix timestamps.
-            if 0 <= last < 1000000:
-                last *= 86400
-            if action=='boost':
-                if now >= last+cooldown:
-                    conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where,(now,*key))
-                    notice='Отримано +1 XP.'
-                else:
-                    paid=True
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
-        await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, ref TEXT, item TEXT, delta INTEGER NOT NULL, UNIQUE(uid,ref))')
         item=f'marriage-boost:{a}:{b}:{created}'
-        if paid:
-            nonce=payload.get('nonce','')
-            if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce):
-                raise web.HTTPBadRequest()
-            rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100
-                RETURNING id""",(uid,item+':'+nonce,item,uid))
-            notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатньо N-Coins або буст уже оброблено.'
-        totals=await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,))
-        xp+=totals[0]['n']
-        level=min(10,xp//10)
+        prefix=f'marriage-property:{a}:{b}:{created}:'
+        paid=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta=-100',(item,)))[0]['n']
+        last=ba if uid==a else bb
+        if 0<=last<1000000: last*=86400
+        if action=='boost':
+            if xp+paid>=100: notice='Максимальний рівень уже досягнуто.'
+            elif now>=last+cooldown:
+                with db() as conn:
+                    conn.execute('UPDATE marriage_meta SET xp=xp+1,'+bcol+'=?'+where,(now,*key))
+                xp+=1
+                last=now
+                notice='Отримано +1 XP.'
+            else:
+                nonce=payload.get('nonce','')
+                if not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
+                rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                    SELECT ?,?,?, -100 WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=100 RETURNING id""",(uid,item+':'+nonce,item,uid))
+                paid+=len(rows)
+                notice='Отримано +1 XP за 100 N-Coins.' if rows else 'Недостатньо N-Coins або буст уже оброблено.'
+        xp=min(100,xp+paid)
+        level=xp//10
+        limits=dict(zip(catalog,capacities[level]))
         if level>=1:
             for partner in (a,b):
                 await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,50)",(partner,'marriage:level1:reward'))
-        limits=[(1,0,0,0,0),(2,1,1,1,0),(3,2,1,1,0),(4,2,2,1,0),(5,3,3,2,0),(6,3,4,2,1),(7,4,5,3,1),(8,4,6,3,2),(10,5,8,4,3),(12,6,10,5,4),(15,8,15,7,5)]
+        if action=='buy':
+            kind=payload.get('kind')
+            nonce=payload.get('nonce','')
+            if kind not in catalog or not isinstance(nonce,str) or not re.fullmatch('[a-f0-9-]{16,64}',nonce): raise web.HTTPBadRequest()
+            name,price=catalog[kind]
+            prop=prefix+kind
+            rows=await self.query("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
+                SELECT ?,?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
+                AND (SELECT COUNT(*) FROM social_ledger WHERE item=? AND delta<0)<? RETURNING id""",(uid,prop+':'+nonce,prop,-price,uid,price,prop,limits[kind]))
+            notice='Придбано: '+name if rows else 'Недостатньо монет або досягнуто ліміту.'
+        inventory={}
+        for kind in catalog:
+            inventory[kind]=(await self.query('SELECT COUNT(*) AS n FROM social_ledger WHERE item=? AND delta<0',(prefix+kind,)))[0]['n']
         balance=(await self.query('SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?',(uid,)))[0]['n']
-        last=ba if uid==a else bb
-        if 0 <= last < 1000000:
-            last *= 86400
-        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':min(100,xp),'level':level,'limits':dict(zip(('pets','children','cars','homes','yachts'),limits[level])),'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'message':notice,'marriage':{'a':an,'b':bn,'days':max(0,(now-created)//86400),'xp':xp,'level':level,'limits':limits,'inventory':inventory,'catalog':catalog,'visible':bool(va if uid==a else vb),'public':bool(va and vb),'remaining':max(0,last+cooldown-now),'balance':balance}},headers={'Cache-Control':'no-store'})
 
     async def social_page(self, _request):
         return web.FileResponse(Path(__file__).with_name('nebulla_social.html'),
