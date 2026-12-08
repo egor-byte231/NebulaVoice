@@ -378,6 +378,30 @@ class MiniApp:
         async with self.marriage_lock:
             return await self.marriage_action(uid, payload)
 
+    async def marriage_split(self,a,b,created):
+        await self.marriage_order_schema()
+        wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
+        ref=f'marriage-split:{wallet}'
+        await self.query("""WITH funds AS MATERIALIZED (
+            SELECT COALESCE(SUM(delta),0) AS n FROM social_ledger WHERE uid=?
+        ), eligible AS MATERIALIZED (
+            SELECT n FROM funds WHERE n>0 AND NOT EXISTS (SELECT 1 FROM social_ledger WHERE uid=? AND ref=?)
+        ) INSERT INTO social_ledger(uid,ref,item,delta)
+        SELECT ?,?,'marriage-split',-n FROM eligible
+        UNION ALL SELECT ?,?,'marriage-split',n/2 FROM eligible
+        UNION ALL SELECT ?,?,'marriage-split',n-n/2 FROM eligible""",(wallet,wallet,ref,wallet,ref,a,ref,b,ref))
+
+    async def marriage_divorce(self,uid,created):
+        from nebulla_rp import db
+        async with self.marriage_lock:
+            with db() as c:
+                row=c.execute('SELECT a,b,created FROM marriages WHERE (a=? OR b=?) AND created=?',(uid,uid,created)).fetchone()
+            if not row: return False
+            await self.marriage_split(*row)
+            with db() as c:
+                c.execute('DELETE FROM marriages WHERE a=? AND b=? AND created=?',row)
+            return True
+
     async def marriage_order_schema(self):
         await self.query('CREATE TABLE IF NOT EXISTS marriage_orders (payload TEXT PRIMARY KEY, buyer INTEGER, wallet INTEGER, stars INTEGER, coins INTEGER, created INTEGER, a INTEGER,b INTEGER,married INTEGER)')
         await self.query('CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ref TEXT,item TEXT,delta INTEGER NOT NULL,UNIQUE(uid,ref))')
@@ -433,14 +457,17 @@ class MiniApp:
             key=(a,b,created)
             where=' WHERE a=? AND b=? AND created=?'
             conn.execute('INSERT OR IGNORE INTO marriage_meta(a,b,created) VALUES (?,?,?)',key)
-            if action=='divorce':
-                conn.execute('DELETE FROM marriages'+where,key)
-                conn.execute('DELETE FROM marriage_meta'+where,key)
-                return web.json_response({'message':'Шлюб розірвано.'})
+
             vcol,bcol=('va','ba') if uid==a else ('vb','bb')
             if action in ('show','hide'):
                 conn.execute('UPDATE marriage_meta SET '+vcol+'=?'+where,(int(action=='show'),*key))
             xp,va,vb,ba,bb=conn.execute('SELECT xp,va,vb,ba,bb FROM marriage_meta'+where,key).fetchone()
+        if action=='divorce':
+            await self.marriage_split(*key)
+            with db() as conn:
+                conn.execute('DELETE FROM marriages'+where,key)
+                conn.execute('DELETE FROM marriage_meta'+where,key)
+            return web.json_response({'message':'Шлюб розірвано. Баланс розподілено навпіл.'})
         # A negative synthetic ledger owner isolates each marriage from personal balances.
         import hashlib
         wallet=-int.from_bytes(hashlib.sha256(f'{a}:{b}:{created}'.encode()).digest()[:7],'big')-1
