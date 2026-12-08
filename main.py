@@ -56,14 +56,16 @@ async def chat_manager_moderation(handler,event,data):
     if not (spam or ads): return await handler(event,data)
     raw=event.text or event.caption or ''
     reason=None
+    kind=None
     from nebulla_chat_flags import advertising_link
     if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
-        reason='Рекламне посилання'
+        reason='Рекламне посилання'; kind='ads'
     if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker):
         now=time.monotonic()
-        q=_chat_manager_flood.setdefault(uid,deque(maxlen=6))
+        q=_chat_manager_flood.setdefault(uid,deque(maxlen=121))
         q.append(now)
-        if len(q)==6 and now-q[0]<8: reason='Флуд'
+        while q and now-q[0]>=60: q.popleft()
+        if len(q)>option(chat,'spam_rate',45) and not reason: reason='Флуд'; kind='spam'
         if len(_chat_manager_flood)>10000: _chat_manager_flood.pop(next(iter(_chat_manager_flood)))
     if not reason: return await handler(event,data)
     try:
@@ -71,15 +73,15 @@ async def chat_manager_moderation(handler,event,data):
         if member.status in ('administrator','creator'): return await handler(event,data)
         await event.delete()
         with db:
-            db.execute('CREATE TABLE IF NOT EXISTS chat_manager_warns (chat INTEGER,uid INTEGER,n INTEGER,PRIMARY KEY(chat,uid))')
-            db.execute('INSERT INTO chat_manager_warns VALUES (?,?,1) ON CONFLICT(chat,uid) DO UPDATE SET n=n+1',(chat,uid))
-            n=db.execute('SELECT n FROM chat_manager_warns WHERE chat=? AND uid=?',(chat,uid)).fetchone()[0]
-        limit=option(chat,'warn_limit',3)
+            db.execute('CREATE TABLE IF NOT EXISTS chat_manager_warns_v2 (chat INTEGER,uid INTEGER,kind TEXT,n INTEGER,PRIMARY KEY(chat,uid,kind))')
+            db.execute('INSERT INTO chat_manager_warns_v2 VALUES (?,?,?,1) ON CONFLICT(chat,uid,kind) DO UPDATE SET n=n+1',(chat,uid,kind))
+            n=db.execute('SELECT n FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind)).fetchone()[0]
+        limit=option(chat,kind+'_warn_limit',3)
         if n>=limit:
             from aiogram.types import ChatPermissions
-            minutes=option(chat,'mute_minutes',10)
+            minutes=option(chat,kind+'_mute_minutes',10)
             await event.bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False),until_date=int(time.time())+minutes*60)
-            with db: db.execute('DELETE FROM chat_manager_warns WHERE chat=? AND uid=?',(chat,uid))
+            with db: db.execute('DELETE FROM chat_manager_warns_v2 WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
             await event.bot.send_message(chat,f'🔇 {event.from_user.full_name}: мут на {minutes} хв. Причина: {reason}',parse_mode=None)
         else:
             await event.bot.send_message(chat,f'⚠️ {event.from_user.full_name}: {reason}. Попередження {n}/{limit}',parse_mode=None)
