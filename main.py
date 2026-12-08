@@ -44,6 +44,7 @@ async def chat_manager_command(m):
 install_rp(dp)
 from collections import deque
 _chat_manager_flood={}
+_chat_manager_albums={}
 @dp.message.outer_middleware()
 async def chat_manager_moderation(handler,event,data):
     if event.chat.id != -1003926014033 or not event.from_user or event.from_user.is_bot or event.sender_chat:
@@ -60,13 +61,23 @@ async def chat_manager_moderation(handler,event,data):
     from nebulla_chat_flags import advertising_link
     if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
         reason='Рекламне посилання'; kind='ads'
-    if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker):
+    if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker or event.animation or event.video_note or event.audio or event.document or event.poll or event.contact or event.location or event.venue or event.dice):
         now=time.monotonic()
-        q=_chat_manager_flood.setdefault(uid,deque(maxlen=121))
-        q.append(now)
-        while q and now-q[0]>=option(chat,'spam_seconds',10): q.popleft()
-        if len(q)>option(chat,'spam_rate',5): reason='Флуд'; kind='spam'
-        if len(_chat_manager_flood)>10000: _chat_manager_flood.pop(next(iter(_chat_manager_flood)))
+        album=event.media_group_id
+        album_key=(chat,uid,album) if album else None
+        if album_key is None or album_key not in _chat_manager_albums:
+            if album_key is not None:
+                _chat_manager_albums[album_key]=now
+                while _chat_manager_albums:
+                    first=next(iter(_chat_manager_albums))
+                    if len(_chat_manager_albums)<=10000 and now-_chat_manager_albums[first]<120: break
+                    _chat_manager_albums.pop(first,None)
+            q=_chat_manager_flood.setdefault(uid,deque(maxlen=121))
+            q.append(now)
+            window=option(chat,'spam_seconds',10)
+            while q and now-q[0]>=window: q.popleft()
+            if len(q)>option(chat,'spam_rate',5): reason='Флуд'; kind='spam'
+            if len(_chat_manager_flood)>10000: _chat_manager_flood.pop(next(iter(_chat_manager_flood)))
     if not reason: return await handler(event,data)
     try:
         member=await event.bot.get_chat_member(chat,uid)
