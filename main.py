@@ -919,7 +919,7 @@ async def start(m:Message):
     parts=(m.text or '').split(maxsplit=1)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'chatmanager_-[0-9]+',parts[1]):
         target=int(parts[1].removeprefix('chatmanager_'))
-        if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id):
+        if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id,target):
             return await m.answer('Доступ заборонено.')
         from aiogram.types import WebAppInfo
         if not miniapp.url: return await m.answer('Mini App недоступний.')
