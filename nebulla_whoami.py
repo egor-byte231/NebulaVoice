@@ -5,6 +5,7 @@ import unicodedata
 from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from nebulla_game_format import player_link, player_quote
 from whoami_categories import CATEGORIES, enabled_categories, set_category, choose_characters
 
 games = {}
@@ -14,6 +15,11 @@ def norm(s):
     return re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", s).casefold())
 def name(u):
     return html.escape(u.full_name)
+def lobby_text(users):
+    names = player_quote([player_link(user.full_name, uid) for uid, user in users.items()], html=True)
+    return (f"🎭 Хто я?\nРеєстрація: 2–20 гравців.\nВідкрийте бота в ЛС перед вступом.\n"
+            f"Учасники: {len(users)}\n{names}")
+
 def install(dp, owner):
     async def admin(bot, chat, uid):
         if uid == owner: return True
@@ -45,7 +51,7 @@ def install(dp, owner):
         if chat in games: return await m.answer("Гра вже відкрита.")
         g={"host":actor.id,"users":{},"phase":"lobby","serial":0}
         games[chat]=g
-        msg=await m.answer("🎭 Хто я?\nРеєстрація: 2–20 гравців.\nУчасники: 0\nВідкрийте бота в ЛС перед вступом.",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")],[("⚙️ Категорії","wa:settings")]))
+        msg=await m.answer(lobby_text(g["users"]),parse_mode="HTML",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")],[("⚙️ Категорії","wa:settings")]))
         g["message"]=msg.message_id
         async def expire():
             await asyncio.sleep(120)
@@ -108,7 +114,7 @@ def install(dp, owner):
             g["index"]=(g["index"]+1)%len(g["order"]); await q.answer(); return await turn(q.bot,chat,g)
         else: return await q.answer()
         await q.answer()
-        await q.message.edit_text("🎭 Хто я?\nУчасники: "+str(len(g["users"]))+"\n"+"\n".join(u.full_name for u in g["users"].values()),reply_markup=q.message.reply_markup)
+        await q.message.edit_text(lobby_text(g["users"]),parse_mode="HTML",reply_markup=q.message.reply_markup)
     @dp.message(Command("guess"), F.chat.type.in_({"group","supergroup"}))
     async def guess(m):
         g=games.get(m.chat.id)

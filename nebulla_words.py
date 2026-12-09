@@ -1,7 +1,6 @@
 """Group word-guessing game with a prewritten Ukrainian word bank."""
 
 import asyncio
-import html
 import logging
 import random
 import sqlite3
@@ -14,6 +13,7 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+from nebulla_game_format import player_link, player_quote
 
 GROUPS = {"group", "supergroup"}
 TITLE = "🔤 Слова"
@@ -80,7 +80,7 @@ class Game:
     timer: asyncio.Task | None = None
 
     def lobby_text(self):
-        names = "\n".join(user.full_name[:60] for user in self.players.values())
+        names = player_quote([self.mention(uid) for uid in self.players], html=True)
         return (f"{TITLE}\nРеєстрація · 2–{MAX_PLAYERS} гравців · 2 хв\n"
                 "Ведучий побачить слово через кнопку під повідомленням ходу.\n\n"
                 f"Учасники: {len(self.players)}\n{names}").rstrip()
@@ -88,7 +88,7 @@ class Game:
     def mention(self, uid):
         user = self.players[uid]
         label = f"@{user.username}" if user.username else user.full_name[:60]
-        return f'<a href="tg://user?id={uid}">{html.escape(label)}</a>'
+        return player_link(label, uid)
 
 
 def install(dp, owner):
@@ -195,7 +195,7 @@ def install(dp, owner):
         game = Game(actor.id, {actor.id: actor})
         games[location] = game
         try:
-            lobby = await send(message.bot, location, game.lobby_text(), reply_markup=LOBBY_KEYS)
+            lobby = await send(message.bot, location, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
         except TelegramAPIError:
             games.pop(location, None)
             raise
@@ -260,7 +260,7 @@ def install(dp, owner):
             else:
                 return await query.answer()
             await query.answer()
-            await edit(query.message.edit_text, game.lobby_text(), reply_markup=LOBBY_KEYS)
+            await edit(query.message.edit_text, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
 
     async def is_correct(message):
         game = games.get(room(message))

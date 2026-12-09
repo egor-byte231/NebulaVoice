@@ -12,6 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import Counter
 from types import SimpleNamespace
+from nebulla_game_format import player_link, player_quote
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
@@ -61,14 +62,6 @@ MODES=['Без модифікації','Руїна','Обмін ролями','�
 THRESHOLDS={'Лікар':4,'Фартовий':5,'Слідчий':6,'Спокусниця':8,'Самовбивця':9,'Мандрівник':10,'Диверсант':12,'Репортерка':13,'Фантом':14,'Детектив':15,'Маніяк':16,'Чаклун':16,'Адвокат':17,'Провокатор':17,'Чорна вдова':18,'Фельдшер':18,'Смерть':20,'Ангел':20,'Отруювач':22,'Найманець':24,'Ляльковод':25,'Дипломат':21}
 def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,callback_data='mafb:'+key) for label,key in row] for row in rows])
-def player_link(name, uid=None):
-    name=escape(str(name))
-    return f'<a href="tg://user?id={int(uid)}">{name}</a>' if uid and int(uid)>0 else name
-
-def player_quote(lines, *, html=False):
-    body='\n'.join(lines) or 'Поки немає'
-    return '<blockquote expandable>'+(body if html else escape(body))+'</blockquote>'
-
 def mafia_message_db():
     db=sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3'))
     db.execute('CREATE TABLE IF NOT EXISTS mafia_messages (chat INTEGER, message_id INTEGER, PRIMARY KEY(chat,message_id))')

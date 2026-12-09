@@ -13,6 +13,7 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+from nebulla_game_format import player_link, player_quote
 
 GROUPS = {"group", "supergroup"}
 TURN_LIMIT = 10
@@ -105,14 +106,14 @@ class Game:
         return self.queue[0]
 
     def mention(self, uid):
-        return f'<a href="tg://user?id={uid}">{html.escape(self.players[uid].name)}</a>'
+        return player_link(self.players[uid].name, uid)
 
     @property
     def asker(self):
         return self.askers[self.current]
 
     def lobby_text(self):
-        names = "\n".join(player.name for player in self.players.values())
+        names = player_quote([self.mention(uid) for uid in self.players], html=True)
         return f"{TITLE}\nРеєстрація · 2–{MAX_PLAYERS} гравців · 2 хв\nУчасники: {len(self.players)}\n{names}".rstrip()
 
     def info_text(self):
@@ -339,7 +340,7 @@ def install(dp, owner):
         game = Game(actor.id, players={actor.id: Player.from_user(actor)})
         games[room] = game
         try:
-            msg = await send(message.bot, room, game.lobby_text(), reply_markup=LOBBY_KEYS)
+            msg = await send(message.bot, room, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
         except TelegramAPIError:
             games.pop(room, None)
             raise
@@ -400,7 +401,7 @@ def install(dp, owner):
                 else:
                     return await query.answer()
                 await query.answer()
-                return await quietly(query.message.edit_text, game.lobby_text(), reply_markup=LOBBY_KEYS)
+                return await quietly(query.message.edit_text, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
 
             if action == "info" and mid == game.panel and game.phase != "lobby":
                 await query.answer()
