@@ -1422,9 +1422,7 @@ async def mafia_now(m:Message):
                 if info.type not in ('group','supergroup'):
                     skipped+=1
                     continue
-                with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as invites:
-                    invites.execute('CREATE TABLE IF NOT EXISTS mafia_invite_users (chat INTEGER, uid INTEGER, name TEXT, link TEXT, seen REAL, PRIMARY KEY(chat,uid))')
-                    candidates=invites.execute('SELECT uid,name FROM mafia_invite_users WHERE chat=? AND seen>?',(chat,time.time()-7*86400)).fetchall()
+                candidates=db.execute('SELECT user_id,name FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC',(chat,)).fetchall()
                 import random
                 random.shuffle(candidates)
                 selected=[]
