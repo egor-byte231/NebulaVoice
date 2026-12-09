@@ -1422,7 +1422,24 @@ async def mafia_now(m:Message):
                 if info.type not in ('group','supergroup'):
                     skipped+=1
                     continue
-                await bot.send_message(chat,'🎭 Хто сьогодні готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.')
+                with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as invites:
+                    invites.execute('CREATE TABLE IF NOT EXISTS mafia_invite_users (chat INTEGER, uid INTEGER, name TEXT, link TEXT, seen REAL, PRIMARY KEY(chat,uid))')
+                    candidates=invites.execute('SELECT uid,name FROM mafia_invite_users WHERE chat=? AND seen>?',(chat,time.time()-7*86400)).fetchall()
+                import random
+                random.shuffle(candidates)
+                selected=[]
+                target=random.choice((2,3))
+                for uid,name in candidates:
+                    try:
+                        member=await bot.get_chat_member(chat,uid)
+                        if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): continue
+                        selected.append(f'<a href="tg://user?id={uid}">{html.escape(member.user.full_name or name)}</a>')
+                    except Exception: continue
+                    if len(selected)>=target: break
+                if len(selected)<2:
+                    skipped+=1
+                    continue
+                await bot.send_message(chat,'🎭 '+', '.join(selected)+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.',parse_mode='HTML')
                 ok+=1
             except Exception:
                 failed+=1
