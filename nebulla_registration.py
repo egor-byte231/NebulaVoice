@@ -16,18 +16,19 @@ from aiogram.types import Message
 NOTICE_INTERVAL = 30
 EXTENSION = 30
 BUSY_MESSAGE = "У цій групі вже відкрита реєстрація або триває партія. Дочекайтеся її завершення."
-_active_games: dict[int, object] = {}
+_active_games: dict[int, tuple[object, Callable[[Message], Awaitable[None]]]] = {}
 
 
-def claim_game(chat, game):
+def claim_game(chat, game, leave):
     if chat in _active_games:
         return False
-    _active_games[chat] = game
+    _active_games[chat] = game, leave
     return True
 
 
 def release_game(chat, game):
-    if _active_games.get(chat) is game:
+    active = _active_games.get(chat)
+    if active and active[0] is game:
         del _active_games[chat]
 
 
@@ -153,6 +154,13 @@ def install(dp):
                     await message.delete()
                 except TelegramAPIError:
                     logging.info("Could not delete registration pin notice %s/%s", message.chat.id, message.message_id)
+
+    @dp.message(Command("leave"), F.chat.type.in_({"group", "supergroup"}))
+    async def leave_game(message):
+        active = _active_games.get(message.chat.id)
+        if not active or not message.from_user or message.sender_chat:
+            return await message.reply("Ви не берете участі в грі цієї групи.")
+        await active[1](message)
 
     @dp.message(Command("extend"), F.chat.type.in_({"group", "supergroup"}))
     async def extend(message):

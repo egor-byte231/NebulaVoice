@@ -365,6 +365,44 @@ def install(dp, owner):
             return await quietly(message.edit_text, settings_text, reply_markup=markup)
         return await message.answer(settings_text, reply_markup=markup)
 
+    async def leave(message, room, game):
+        uid = message.from_user.id
+        async with game.lock:
+            if games.get(room) is not game or uid not in game.players:
+                return await message.reply("Ви не берете участі в цій грі.")
+            link = game.mention(uid)
+            if game.phase == "lobby":
+                del game.players[uid]
+                await quietly(message.bot.edit_message_text, game.lobby_text(), chat_id=room[0],
+                              message_id=game.panel, parse_mode="HTML", reply_markup=LOBBY_KEYS)
+                return await message.reply("Ви вийшли з реєстрації «Правда чи дія».")
+            was_current = bool(game.queue and game.current == uid)
+            was_asker = game.phase == "ask" and game.asker == uid
+            del game.players[uid]
+            if uid in game.queue:
+                game.queue.remove(uid)
+            game.voters.discard(uid)
+            game.votes.pop(uid, None)
+            game.mode_votes.pop(uid, None)
+            await quietly(send, message.bot, room, f"{link} виходить із гри.", parse_mode="HTML")
+            if len(game.players) < 2:
+                return await finish(message.bot, room, game, "🏁 Гру «Правда чи дія» завершено: залишилося менше двох учасників.")
+            if game.phase == "mode":
+                return await quietly(message.bot.edit_message_reply_markup, chat_id=room[0],
+                                     message_id=game.message, reply_markup=mode_keys(game))
+            if game.mode == "players":
+                order = list(game.players)
+                game.askers = dict(zip(order, order[-1:] + order[:-1]))
+            if was_current:
+                cancel_timer(game)
+                await quietly(message.bot.edit_message_reply_markup, chat_id=room[0],
+                              message_id=game.message, reply_markup=None)
+                return await next_turn(message.bot, room, game)
+            if was_asker:
+                return await prompt(message.bot, room, game, game.kind, game.replacements)
+            if game.phase == "vote" and game.votes.keys() == game.voters:
+                await tally(message.bot, room, game)
+
     @dp.message(Command("dare"), F.chat.type.in_(GROUPS))
     async def open_game(message, actor=None):
         actor = actor or message.from_user
@@ -372,7 +410,7 @@ def install(dp, owner):
             return
         room = key(message)
         game = Game(actor.id, players={actor.id: Player.from_user(actor)})
-        if not claim_game(room[0], game):
+        if not claim_game(room[0], game, lambda event: leave(event, room, game)):
             return await send(message.bot, room, BUSY_MESSAGE)
         games[room] = game
         try:

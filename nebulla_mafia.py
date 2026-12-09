@@ -259,7 +259,7 @@ def install(dp,owner):
         with stats_db() as db:
             if not db.execute('INSERT OR IGNORE INTO mafia_finished VALUES (?)',(room['token'],)).rowcount: return
             for i,uid in room['ids'].items():
-                win=i in game.personal_winners or (game.winner=='Мафія' and game.faction(i)=='dark') or (game.winner=='Мирні' and game.faction(i)=='light')
+                win=i not in room.get('withdrawn',()) and (i in game.personal_winners or (game.winner=='Мафія' and game.faction(i)=='dark') or (game.winner=='Мирні' and game.faction(i)=='light'))
                 draw=game.winner=='Нічия' and not win
                 loss=not win and not draw
                 db.execute('INSERT OR IGNORE INTO mafia_stats(uid,name) VALUES (?,?)',(uid,game.names[i]))
@@ -290,7 +290,7 @@ def install(dp,owner):
         with multi_db() as db: rows=db.execute('SELECT chat,payload FROM mafia_rooms').fetchall()
         for group,payload in rows:
             room=unpack(json.loads(payload))
-            if not claim_game(group,room): continue
+            if not claim_game(group,room,lambda message, current=room: leave_game(message,current)): continue
             if room['game'] is None:
                 room['starting']=False
                 me=await bot.get_me()
@@ -484,7 +484,7 @@ def install(dp,owner):
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/games/mafia.html')]])
         cfg=group_settings(m.chat.id)
         room={'settings':cfg,'token':token,'host':actor.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
-        if not claim_game(m.chat.id,room):
+        if not claim_game(m.chat.id,room,lambda message: leave_game(message,room)):
             return await mafia_answer(m,BUSY_MESSAGE)
         rooms[m.chat.id]=room
         try:
@@ -567,7 +567,7 @@ def install(dp,owner):
             ids[1]=owner
             game.names[1]=user.full_name
         room={'settings':group_settings(group),'token':secrets.token_hex(5),'host':owner,'users':{uid:game.names[i] for i,uid in ids.items()},'game':game,'ids':ids,'test':True,'starting':True}
-        if not claim_game(group,room): return False
+        if not claim_game(group,room,lambda message, current=room: leave_game(message,current)): return False
         rooms[group]=room
         try:
             save_room(group,room)
@@ -597,6 +597,30 @@ def install(dp,owner):
         else:
             await refresh_lobby(m.bot,group,room)
         await mafia_answer(m,'Вас зареєстровано на гру в чаті '+room['title']+'.',parse_mode=None)
+    async def leave_game(message,room):
+        group=message.chat.id
+        uid=message.from_user.id
+        if rooms.get(group) is not room:
+            return await mafia_answer(message,'Партію вже завершено.')
+        game=room['game']
+        if game is None:
+            if room.get('starting') or room['users'].pop(uid,None) is None:
+                return await mafia_answer(message,'Ви не зареєстровані в цій партії.')
+            save_room(group,room)
+            await refresh_lobby(message.bot,group,room)
+            return await mafia_answer(message,'Ви вийшли з реєстрації «Мафія».')
+        index=next((i for i,user_id in room['ids'].items() if user_id==uid),None)
+        withdrawn=room.setdefault('withdrawn',set())
+        if index is None or index in withdrawn or game.winner:
+            return await mafia_answer(message,'Ви не берете участі в цій партії.')
+        withdrawn.add(index)
+        game.withdrawn=set(withdrawn)
+        room.get('choices',{}).pop(index,None)
+        room.get('lastword_pending',{}).pop(uid,None)
+        save_room(group,room)
+        await mafia_answer(message,'Ви вийшли з партії «Мафія».')
+        await mafia_send(message.bot,group,player_link(game.names[index],uid)+' виходить із гри.',parse_mode='HTML')
+
     async def lobby_admin(m,room):
         if room.get('test') and m.from_user.id==owner: return True
         if m.from_user.id==room['host'] and room['game'] is None: return True
@@ -632,7 +656,7 @@ def install(dp,owner):
         uid=c.from_user.id
         if action in ('v','p','a') and len(parts)==5 and room.get('phase_token')==parts[3] and (c.message.chat.id==uid or (room['game'].phase=='trial' and c.message.chat.id==group and action=='v' and c.message.message_id==room.get('trial_message_id'))):
             i=next((i for i,u in room.get('ids',{}).items() if u==uid),None)
-            if i is None or i not in room.get('options',{}):
+            if i is None or i in room.get('withdrawn',()) or i not in room.get('options',{}):
                 await c.answer('Хід недоступний.'); return
             options=room['options'][i]
             try: value=int(parts[4])
@@ -971,6 +995,9 @@ def install(dp,owner):
                 deadline=loop.time()+max(0,room.get('phase_deadline',time.time()+duration)-time.time())
                 schedule=sorted((loop.time()+random.uniform(1, max(2,duration-3)),i) for i in options if ids[i]<0 and i not in room['choices'])
                 while loop.time()<deadline:
+                    withdrawn=room.get('withdrawn',set())
+                    if phase=='trial' and game.accused in withdrawn:
+                        break
                     while schedule and schedule[0][0]<=loop.time():
                         _,i=schedule.pop(0)
                         choice=game.night_choice(i) if phase=='night' else random.choice(options[i])
@@ -982,7 +1009,7 @@ def install(dp,owner):
                                 phrase=night_phrase(game.roles[i],getattr(game,'last_night_phrase',{}))
                                 if phrase: await send_phase_message(bot,group,phrase)
                         await refresh_votes(bot,group,room)
-                    if phase!='day' and {i for i in options if phase!='night' or game.night_targets(i)}<=room['choices'].keys(): break
+                    if phase!='day' and {i for i in options if i not in withdrawn and (phase!='night' or game.night_targets(i))}<=room['choices'].keys(): break
                     await asyncio.sleep(.25)
                 choices=dict(room['choices']); room['phase_token']=None
                 for actor,message_id in room.get('vote_messages',{}).items():
@@ -991,8 +1018,14 @@ def install(dp,owner):
                 if phase=='trial' and room.get('trial_message_id'):
                     try: await bot.edit_message_reply_markup(chat_id=group,message_id=room.pop('trial_message_id'),reply_markup=None)
                     except Exception: pass
+                withdrawn=room.get('withdrawn',set())
+                if game.alive & withdrawn:
+                    game.alive.difference_update(withdrawn)
+                    game.last_population_change_round=game.round
+                    save_room(group,room)
+                choices={i:value for i,value in choices.items() if i not in withdrawn}
                 for i in options:
-                    if ids[i]<0 or (phase=='night' and not game.night_targets(i)): continue
+                    if i in withdrawn or ids[i]<0 or (phase=='night' and not game.night_targets(i)): continue
                     missed[i]=0 if i in choices else missed[i]+1
                     if cfg['afk'] and missed[i]>=cfg['afk'] and phase not in ('inherit','sabotage'):
                         game.alive.discard(i)
@@ -1057,7 +1090,7 @@ def install(dp,owner):
             reasons={'Мафія':'Темний клан отримав чисельну перевагу або зрівнявся з рештою живих гравців. Маніяк вибув.','Мирні':'Усі представники темного клану та Маніяк вибули.','Маніяк':'Темний клан вибув, а в місті залишилося не більше двох живих.','Нічия':'Протягом десяти раундів кількість живих не змінювалася.'}
             winner=game.winner
             story=random.choice(finale_stories.get(winner,['Партію завершено.']))+' '+random.choice(finale_endings)
-            winners=[i for i in ids if i in game.personal_winners or (winner=='Мафія' and game.faction(i)=='dark') or (winner=='Мирні' and game.faction(i)=='light')]
+            winners=[i for i in ids if i not in room.get('withdrawn',()) and (i in game.personal_winners or (winner=='Мафія' and game.faction(i)=='dark') or (winner=='Мирні' and game.faction(i)=='light'))]
             def final_player(i):
                 return player_link(game.names[i],ids[i])+' — '+escape(game.roles[i])
             body='<b>'+escape(headings.get(winner,str(winner)))+'</b>\n\n'+escape(story)+'\n\n'+escape(reasons.get(winner,''))+f'\n\n<b>📊 Результати гри</b>\n👥 Учасників: {len(ids)}\n🌙 Раунд завершення: {game.round}\n🕯 Живих: {len(game.alive)}'

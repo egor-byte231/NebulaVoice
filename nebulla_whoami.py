@@ -47,6 +47,7 @@ class Game:
     host: int
     players: dict[int, User] = field(default_factory=dict)
     scores: dict[int, int] = field(default_factory=dict)
+    departed: set[int] = field(default_factory=set)
     order: list[int] = field(default_factory=list)
     characters: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -108,22 +109,27 @@ def install(dp, owner):
         if not game.order:
             return await send(bot, location, title)
         ranked = sorted(game.order, key=game.scores.get, reverse=True)
-        best = game.scores[ranked[0]]
-        winners = [game.link(uid) for uid in ranked if game.scores[uid] == best]
+        best = max((game.scores[uid] for uid in ranked if uid not in game.departed), default=-1)
+        winners = [game.link(uid) for uid in ranked if game.scores[uid] == best and uid not in game.departed]
         heading = "🏆 Переможець" if len(winners) == 1 else "🏆 Спільна перемога"
         scores = [f"{game.link(uid)} — {game.scores[uid]}" for uid in ranked]
-        await send(bot, location, f"{title}\n\n{heading}\n{player_quote(winners, html=True)}"
-                                  f"\n\nБали\n{player_quote(scores, html=True)}", parse_mode="HTML")
+        leaders = f"\n\n{heading}\n{player_quote(winners, html=True)}" if winners else ""
+        await send(bot, location, f"{title}{leaders}\n\nБали\n{player_quote(scores, html=True)}", parse_mode="HTML")
 
     async def next_turn(bot, location, game):
+        while game.index < len(game.characters) and game.current in game.departed:
+            game.index += 1
         if game.index == len(game.characters):
             return await finish(bot, location, game, "🏁 Гру «Хто я?» завершено.")
         round_index, offset = divmod(game.index, len(game.order))
-        if offset == 0:
+        if all(uid in game.departed for uid in game.order[:offset]):
+            first = round_index * len(game.order)
             failed = []
             for uid in game.order:
-                roles = [f"{game.link(other)} — {html.escape(game.characters[game.index + i]['name'])}"
-                         for i, other in enumerate(game.order) if other != uid]
+                if uid in game.departed:
+                    continue
+                roles = [f"{game.link(other)} — {html.escape(game.characters[first + i]['name'])}"
+                         for i, other in enumerate(game.order) if other != uid and other not in game.departed]
                 try:
                     await bot.send_message(uid, f"🎭 Хто я? · Раунд {round_index + 1}/{ROUNDS}\n"
                                                 f"Персонажі інших гравців\n{player_quote(roles, html=True)}",
@@ -171,6 +177,25 @@ def install(dp, owner):
             return await edit(message.edit_text, text, reply_markup=markup)
         return await message.answer(text, reply_markup=markup)
 
+    async def leave(message, location, game):
+        uid = message.from_user.id
+        async with game.lock:
+            if games.get(location) is not game or uid not in game.players or uid in game.departed:
+                return await message.reply("Ви не берете участі в цій грі.")
+            if not game.order:
+                del game.players[uid]
+                await edit(message.bot.edit_message_text, game.lobby_text(), chat_id=location[0],
+                           message_id=game.lobby_id, parse_mode="HTML", reply_markup=LOBBY_KEYS)
+                return await message.reply("Ви вийшли з реєстрації «Хто я?».")
+            game.departed.add(uid)
+            await edit(send, message.bot, location, f"{game.link(uid)} виходить із гри.", parse_mode="HTML")
+            if game.turn_id and uid == game.current:
+                await edit(message.bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id,
+                           reply_markup=None)
+                game.turn_id = 0
+                game.index += 1
+                await next_turn(message.bot, location, game)
+
     @dp.message(Command("whoami"), F.chat.type.in_(GROUPS))
     async def open_game(message, actor=None):
         actor = actor or message.from_user
@@ -178,7 +203,7 @@ def install(dp, owner):
             return
         location = room(message)
         game = Game(actor.id)
-        if not claim_game(location[0], game):
+        if not claim_game(location[0], game, lambda event: leave(event, location, game)):
             return await send(message.bot, location, BUSY_MESSAGE)
         games[location] = game
         try:

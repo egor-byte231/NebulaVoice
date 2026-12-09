@@ -117,9 +117,9 @@ class Game:
             if i not in self.sorcerer_active: return [9100,9101]
             choices={j for j in choices if self.roles[j]!='Мафія'}
         if role=='Ангел' and i in self.angel_used: return []
-        if role=='Ангел': choices.update(self.night_dead-self.alive)
+        if role=='Ангел': choices.update(self.night_dead-self.alive-set(getattr(self,'withdrawn',())))
         if role=='Смерть':
-            choices=set(self.roles)-self.alive if self.death_tokens[i]>=2 else set()
+            choices=set(self.roles)-self.alive-set(getattr(self,'withdrawn',())) if self.death_tokens[i]>=2 else set()
             if self.death_tokens[i]>=3: choices.update(self.alive-{i})
         if role=='Найманець':
             return sorted(choices & {self.contracts.get(i)})+([9000] if i not in self.contract_replaced and choices-{self.contracts.get(i)} else [])
@@ -342,7 +342,8 @@ class Game:
             else: self.widow_declined.add(getattr(self,'special_actor',1))
             self.phase=self.inherit_resume
         elif self.phase=='sabotage':
-            victim=target if target is not None else (rng.choice(sorted(self.alive)) if self.alive else None)
+            victim=target if target in self.alive else (rng.choice(sorted(self.alive)) if self.alive else None)
+            if getattr(self,'special_actor',1) in getattr(self,'withdrawn',()): victim=None
             if victim is not None:
                 self.alive.remove(victim)
                 result.append('💥 Жертва Диверсанта: '+self.names[victim]+' — '+self.roles[victim])

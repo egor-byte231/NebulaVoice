@@ -21,6 +21,7 @@ GROUPS = {"group", "supergroup"}
 TITLE = "🔤 Слова"
 LOBBY_SECONDS = 120
 TURN_SECONDS = 60
+IDLE_SECONDS = 180
 TURN_CHOICES = (30, 45, 60, 90, 120)
 MAX_PLAYERS = 20
 
@@ -96,6 +97,8 @@ class Game:
     deadline: float = 0
     timer: asyncio.Task | None = None
     turn_seconds: int = TURN_SECONDS
+    idle_deadline: float = 0
+    idle_timer: asyncio.Task | None = None
 
     def lobby_text(self):
         names = player_quote([self.mention(uid) for uid in self.players], html=True)
@@ -176,19 +179,19 @@ def install(dp, owner):
     async def finish(bot, location, game, title):
         cancel_timer(game)
         games.pop(location, None)
+        if game.idle_timer and game.idle_timer is not asyncio.current_task():
+            game.idle_timer.cancel()
         await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
         release_game(location[0], game)
-        if not game.order:
+        if not game.scores:
             return await send(bot, location, title)
-        ranked = sorted(game.order, key=game.scores.get, reverse=True)
+        ranked = sorted(game.scores, key=game.scores.get, reverse=True)
         results = player_quote([f"{game.mention(uid)} — {game.scores[uid]}" for uid in ranked], html=True)
         await send(bot, location, f"{title}\n\nРахунок\n{results}", parse_mode="HTML")
 
     async def advance(bot, location, game):
-        if game.index == len(game.order):
-            return await finish(bot, location, game, "🏁 Гру «Слова» завершено.")
         uid = game.order[game.index]
         try:
             turn = await send(bot, location, f"{game.mention(uid)} пояснює слово.\n"
@@ -208,9 +211,10 @@ def install(dp, owner):
         cancel_timer(game)
         turn, game.turn_id = game.turn_id, 0
         word, game.word = game.word, ""
-        game.index += 1
+        game.index = (game.index + 1) % len(game.order)
         await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=turn, reply_markup=None)
         if guesser is not None:
+            touch(game)
             game.scores[guesser] += 1
             text = f"✅ {game.mention(guesser)} відгадує слово <b>{word}</b> і отримує +1 бал."
         else:
@@ -218,12 +222,66 @@ def install(dp, owner):
         await send(bot, location, text, parse_mode="HTML")
         await advance(bot, location, game)
 
+    def touch(game):
+        game.idle_deadline = asyncio.get_running_loop().time() + IDLE_SECONDS
+
+    async def idle_watch(bot, location, game):
+        loop = asyncio.get_running_loop()
+        while games.get(location) is game:
+            await asyncio.sleep(max(0, game.idle_deadline - loop.time()))
+            async with game.lock:
+                if games.get(location) is game and loop.time() >= game.idle_deadline:
+                    return await finish(bot, location, game, "🏁 Гру «Слова» завершено через 3 хвилини без активності.")
+
+    async def leave(message, location, game):
+        uid = message.from_user.id
+        async with game.lock:
+            if games.get(location) is not game or uid not in game.players or (game.scores and uid not in game.order):
+                return await message.reply("Ви не берете участі в цій грі.")
+            if not game.scores:
+                del game.players[uid]
+                await edit(message.bot.edit_message_text, game.lobby_text(), chat_id=location[0],
+                           message_id=game.lobby_id, parse_mode="HTML", reply_markup=LOBBY_KEYS)
+                return await message.reply("Ви вийшли з реєстрації «Слова».")
+            removed = game.order.index(uid)
+            was_current = removed == game.index
+            game.order.remove(uid)
+            await edit(send, message.bot, location, f"{game.mention(uid)} виходить із гри.", parse_mode="HTML")
+            if not game.order:
+                return await finish(message.bot, location, game, "🏁 Усі гравці вийшли з гри «Слова».")
+            if removed < game.index:
+                game.index -= 1
+            game.index %= len(game.order)
+            if was_current or len(game.order) < 2:
+                cancel_timer(game)
+                turn_id, game.turn_id = game.turn_id, 0
+                game.word = ""
+                if turn_id:
+                    await edit(message.bot.edit_message_reply_markup, chat_id=location[0], message_id=turn_id, reply_markup=None)
+                if len(game.order) >= 2:
+                    await advance(message.bot, location, game)
+                else:
+                    await edit(send, message.bot, location, "Залишився один учасник. Партія завершиться за таймером неактивності.")
+
+    @dp.message.outer_middleware()
+    async def track_activity(handler, event, data):
+        game = games.get(room(event))
+        if (game and game.turn_id and event.from_user and not event.sender_chat
+                and event.from_user.id in game.order and (
+                    (event.text and not event.text.startswith("/")) or event.voice or event.photo or event.video_note
+                    or event.video or event.sticker or event.animation
+                )):
+            touch(game)
+        return await handler(event, data)
+
     async def start(bot, location, game):
         game.turn_seconds = turn_seconds(location[0])
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
         await close_registration(bot, location[0], game.lobby_id)
         await edit(send, bot, location, f"{TITLE}\nГра триває. /words_stop — завершити.")
+        touch(game)
+        game.idle_timer = asyncio.create_task(idle_watch(bot, location, game))
         await advance(bot, location, game)
 
     @dp.message(Command("words"), F.chat.type.in_(GROUPS))
@@ -233,7 +291,7 @@ def install(dp, owner):
             return
         location = room(message)
         game = Game(actor.id, {actor.id: actor})
-        if not claim_game(location[0], game):
+        if not claim_game(location[0], game, lambda event: leave(event, location, game)):
             return await send(message.bot, location, BUSY_MESSAGE)
         games[location] = game
         try:
@@ -283,6 +341,7 @@ def install(dp, owner):
                     return await query.answer("Цей хід уже закінчився.", show_alert=True)
                 if uid != game.order[game.index]:
                     return await query.answer("Слово доступне лише тому, хто його пояснює.", show_alert=True)
+                touch(game)
                 word = game.word
                 if action == "show":
                     return await query.answer(f"Ваше слово: {word}", show_alert=True)
