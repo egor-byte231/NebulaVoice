@@ -5988,6 +5988,7 @@ miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
 def owner_launch_menu():
     from aiogram.types import WebAppInfo
     if not miniapp.url: return owner_menu()
+    if not miniapp.url: return owner_menu()
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
@@ -6107,7 +6108,9 @@ async def owner_panel_action(action, payload=None):
                 global owner_web_load_status
                 owner_web_load_status=body
                 return AudioProgress()
-            answer=reply
+            async def answer(self,body,**kwargs):
+                owner_web_load_report.append(str(body))
+                return AudioProgress()
         load_task=asyncio.create_task(safe_audio_load(AudioMessage(),{**load_config,'routes':sorted(load_config['routes'])}))
         return await owner_panel_action('owner:load')
     if action.startswith('owner:load') and testing_enabled():
@@ -6150,9 +6153,10 @@ async def owner_panel_action(action, payload=None):
                     global owner_web_load_status
                     owner_web_load_status=body
                     return WebProgress()
+            config={**load_config,'routes':sorted(load_config['routes'])}
             async def execute():
                 global owner_web_load_status
-                try: await run_load_test(WebLoadMessage(),{**load_config,'routes':sorted(load_config['routes'])})
+                try: await run_load_test(WebLoadMessage(),config)
                 except asyncio.CancelledError:
                     owner_web_load_status='Тест скасовано.'
                     raise
@@ -6163,10 +6167,6 @@ async def owner_panel_action(action, payload=None):
             return await owner_panel_action('owner:load')
         if action=='owner:load:run':
             return {**view('Обери аудіофайл до 10 МБ для реального тесту.'),'audio_upload':True}
-            # Legacy audio workflow.
-            msg=await bot.send_message(OWNER,'⚡ Запуск тесту з Owner Panel')
-            await load_action(SimpleNamespace(data=action,message=msg,answer=ack))
-            return view('Перевір особисті повідомлення бота: там прогрес або запит тестового аудіо.',load_menu())
         await load_action(SimpleNamespace(data=action,message=LoadPanelMessage(),answer=ack))
         if action=='owner:load' and owner_web_load_status:
             data=view(owner_web_load_status,load_menu())
@@ -6197,7 +6197,7 @@ async def owner_panel_action(action, payload=None):
         return data
     if action=='owner:questions:default':
         question_save((0,420,2,30,90))
-        return view(*question_settings_view())
+        return await owner_panel_action('owner:questions')
     if action in ('owner:development','owner:testing','owner:toggle','owner:reset_limit'):
         from types import SimpleNamespace
         class PanelMessage:
@@ -6207,7 +6207,7 @@ async def owner_panel_action(action, payload=None):
         async def ack(*args,**kwargs): return None
         await owner_action(SimpleNamespace(data=action,from_user=SimpleNamespace(id=OWNER),message=PanelMessage(),answer=ack))
         return await owner_panel_action('home')
-    if action=='owner:tts' or re.fullmatch(r'owner:(?:slots|audiohost)(?::[0-9]{1,3})?',action) or re.fullmatch(r'owner:drafts:[0-9]{1,6}',action) or (testing_enabled() and re.fullmatch(r'owner:test(?:menu|pick):(?:audio|text)(?::[^\n]{0,60})?',action)):
+    if action=='owner:tts' or re.fullmatch(r'owner:(?:slots|audiohost)(?::[0-9]{1,3})?',action) or re.fullmatch(r'owner:drafts:[0-9]{1,6}',action) or (testing_enabled() and re.fullmatch(r'owner:test(?:menu:(?:audio|text)|pick:(?:audio|text):[^\n]{0,60})',action)):
         from types import SimpleNamespace
         captured={}
         class PanelCapture:
