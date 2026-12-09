@@ -1422,22 +1422,15 @@ async def mafia_now(m:Message):
                 if info.type not in ('group','supergroup'):
                     skipped+=1
                     continue
-                candidates=db.execute('SELECT user_id,name FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC',(chat,)).fetchall()
-                import random
-                random.shuffle(candidates)
-                selected=[]
-                target=random.choice((2,3))
-                for uid,name in candidates:
-                    try:
-                        member=await bot.get_chat_member(chat,uid)
-                        if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): continue
-                        selected.append(f'<a href="tg://user?id={uid}">{html.escape(member.user.full_name or name)}</a>')
-                    except Exception: continue
-                    if len(selected)>=target: break
-                if len(selected)<2:
+                from nebulla_mafia import select_invite_members, invite_history
+                from html import escape
+                selected=await select_invite_members(bot,chat)
+                if not selected:
                     skipped+=1
                     continue
-                await bot.send_message(chat,'🎭 '+', '.join(selected)+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.',parse_mode='HTML')
+                names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
+                await bot.send_message(chat,'🎭 '+names+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.',parse_mode='HTML')
+                invite_history(chat,[uid for uid,_,_ in selected])
                 ok+=1
             except Exception:
                 failed+=1
