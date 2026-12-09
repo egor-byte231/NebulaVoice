@@ -6047,6 +6047,37 @@ async def owner_panel_action(action, payload=None):
                 owner_web_broadcast_status='Помилка розсилки; перевір логи.'
         owner_web_broadcast_task=asyncio.create_task(deliver())
         return await owner_panel_action('owner:broadcast')
+    if action.startswith('owner:load') and testing_enabled():
+        if action=='owner:load:custom':
+            return {**view('Введи кількість від 1 до 1000.'),'load_count':load_config['count']}
+        if re.fullmatch(r'owner:load:count:[0-9]{1,4}',action):
+            n=int(action.rsplit(':',1)[-1])
+            if not 1<=n<=1000: return view('Недопустима кількість.')
+            load_config['count']=n
+            return view('⚡ Тест навантаження',load_menu())
+        if action=='owner:load:run':
+            return {'text':'Буде виконано реальні API-запити. Можливі витрати кредитів.','buttons':[{'label':'Підтвердити запуск','action':'owner:load:confirm'},{'label':'Назад','action':'owner:load'}]}
+        if action=='owner:load:confirm':
+            action='owner:load:run'
+        if not re.fullmatch(r'owner:load(?::(?:kind|cancel|run|n:(?:5|10|20|30|50|100)|m:(?:auto|selected|all)|r:[0-9]{1,3}))?',action):
+            return view('Недопустима дія.')
+        from types import SimpleNamespace
+        captured={}
+        class LoadPanelMessage:
+            chat=SimpleNamespace(id=OWNER,type='private')
+            async def edit_text(self,body,**kwargs):
+                captured.update(view(body,kwargs.get('reply_markup')))
+            async def answer(self,body,**kwargs):
+                captured.update(view(body,kwargs.get('reply_markup')))
+                return await bot.send_message(OWNER,body,**kwargs)
+        async def ack(*args,**kwargs): pass
+        if action=='owner:load:run':
+            # Real test progress remains in the owner's private Telegram chat.
+            msg=await bot.send_message(OWNER,'⚡ Запуск тесту з Owner Panel')
+            await load_action(SimpleNamespace(data=action,message=msg,answer=ack))
+            return view('Перевір особисті повідомлення бота: там прогрес або запит тестового аудіо.',load_menu())
+        await load_action(SimpleNamespace(data=action,message=LoadPanelMessage(),answer=ack))
+        return captured or view('⚡ Тест навантаження',load_menu())
     if action=='owner:back': return await owner_panel_action('home')
     if action=='owner:stats': return view(report(),stats_menu())
     if action=='owner:server': return view(await server_status_text())
