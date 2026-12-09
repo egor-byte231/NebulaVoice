@@ -77,7 +77,7 @@ class Player:
 
     @classmethod
     def from_user(cls, user: User):
-        return cls(f"@{user.username}" if user.username else user.full_name[:60])
+        return cls(user.full_name[:60])
 
 
 @dataclass
@@ -200,10 +200,13 @@ def install(dp, owner):
 
     async def next_turn(bot, room, game):
         while game.queue and game.players[game.current].skip_next:
+            uid = game.current
             player = count_turn(game)
             player.skip_next = False
             player.strikes = 0
-            await quietly(send, bot, room, f"⏭ {player.name} пропускає хід через штрафи. Ходи: {player.turns}/{TURN_LIMIT}.")
+            await quietly(send, bot, room,
+                          f"⏭ {game.mention(uid)} пропускає хід через штрафи. Ходи: {player.turns}/{TURN_LIMIT}.",
+                          parse_mode="HTML")
         if not game.queue:
             return await finish(bot, room, game, f"🏁 Правда чи дія завершено. У всіх по {TURN_LIMIT} ходів.")
         msg = await send(bot, room, f"{game.mention(game.current)}, оберіть «Правда» або «Дія».",
@@ -262,7 +265,7 @@ def install(dp, owner):
     async def deliver_prompt(bot, room, game, label, content, replacements, asker=None):
         task = "Питання для вас" if game.kind == "truth" else "Дія для вас"
         author = f"\nЗадав: {game.mention(asker)}" if asker is not None else ""
-        text = (f"{label}\n\n{game.mention(game.current)}, {task.lower()}:\n{html.escape(content)}{author}"
+        text = (f"{label}\n\n{game.mention(game.current)}, {task.lower()}:\n<blockquote>{html.escape(content)}</blockquote>{author}"
                 "\n\nНадішліть відповідь реплаєм на це повідомлення бота.")
         markup = keyboard([("🔄 Замінити", "replace")]) if replacements else None
         msg = await send(bot, room, text, reply_markup=markup, parse_mode="HTML")
@@ -296,16 +299,17 @@ def install(dp, owner):
         cancel_timer(game)
         if game.phase == "vote":
             await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=game.message, reply_markup=None)
+        uid = game.current
         player = count_turn(game)
         if rejected:
             player.strikes += 1
-            text = f"❌ Відповідь не зараховано. {player.name} отримує штраф ({player.strikes}/{STRIKE_LIMIT})."
+            text = f"❌ Відповідь не зараховано. {game.mention(uid)} отримує штраф ({player.strikes}/{STRIKE_LIMIT})."
             if player.strikes == STRIKE_LIMIT and player.turns < TURN_LIMIT:
                 player.skip_next = True
                 text += " Наступний хід буде пропущено."
         else:
             text = "✅ Відповідь зараховано."
-        await quietly(send, bot, room, text)
+        await quietly(send, bot, room, text, parse_mode="HTML")
         await next_turn(bot, room, game)
 
     async def tally(bot, room, game):

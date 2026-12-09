@@ -87,8 +87,7 @@ class Game:
 
     def mention(self, uid):
         user = self.players[uid]
-        label = f"@{user.username}" if user.username else user.full_name[:60]
-        return player_link(label, uid)
+        return player_link(user.full_name[:60], uid)
 
 
 def install(dp, owner):
