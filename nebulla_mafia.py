@@ -107,13 +107,22 @@ async def select_invite_members(bot,chat):
     random.shuffle(candidates)
     candidates.sort(key=lambda row: (row[0] in rank,-rank.get(row[0],0)))
     selected=[]
+    errors={}
+    rejected=0
     for uid,name in candidates:
         try:
             member=await bot.get_chat_member(chat,uid)
-            if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): continue
+            if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member):
+                rejected+=1
+                continue
             selected.append((uid,member.user.full_name or name,''))
-        except Exception: continue
+        except Exception as exc:
+            key=f'{type(exc).__name__}: {exc}'
+            errors[key]=errors.get(key,0)+1
+            continue
         if len(selected)==3: break
+    if not selected:
+        logging.warning('Mafia selection chat=%s candidates=%s rejected=%s API errors=%s',chat,len(candidates),rejected,errors)
     return selected
 
 def install(dp,owner):
