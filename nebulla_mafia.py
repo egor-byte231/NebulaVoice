@@ -307,14 +307,16 @@ def install(dp,owner):
         minute=now.hour*60+now.minute
         with invite_db() as db:
             db.execute('DELETE FROM mafia_invite_users WHERE seen<?',(time.time()-7*86400,))
-            chats=db.execute('SELECT DISTINCT chat FROM mafia_invite_users').fetchall()
+        with sqlite3.connect('state.db') as roster:
+            chats=roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1').fetchall()
         for (group,) in chats:
             if not allowed(group,'mafia'): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
                 _,_,due,sent,previous,used=db.execute('SELECT * FROM mafia_invite_state WHERE chat=?',(group,)).fetchone()
-                candidates=db.execute('SELECT uid,name,link FROM mafia_invite_users WHERE chat=?',(group,)).fetchall()
+            with sqlite3.connect('state.db') as roster:
+                candidates=roster.execute("SELECT user_id,name,'' FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC",(group,)).fetchall()
             if sent or not due<=minute<1260 or group in rooms: continue
             previous=set(json.loads(previous))
             candidates=[row for row in candidates if row[0] not in previous]
