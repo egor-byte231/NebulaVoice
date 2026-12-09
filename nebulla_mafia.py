@@ -102,14 +102,31 @@ def invite_history(chat, selected=None):
 async def select_invite_members(bot,chat):
     with sqlite3.connect('state.db') as roster:
         candidates=roster.execute('SELECT user_id,name FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()
+    try:
+        own=await bot.get_chat_member(chat,bot.id)
+        admin=own.status in ('administrator','creator')
+    except Exception:
+        logging.warning('Mafia cannot determine bot membership chat=%s',chat,exc_info=True)
+        return []
     recent=invite_history(chat)
     rank={uid:recent.index(uid) for uid in set(recent)}
-    random.shuffle(candidates)
+    if admin:
+        random.shuffle(candidates)
+    else:
+        # Prefer recent activity while retaining random selection within activity bands.
+        bands=[candidates[n:n+20] for n in range(0,len(candidates),20)]
+        for band in bands: random.shuffle(band)
+        candidates=[row for band in bands for row in band]
     candidates.sort(key=lambda row: (row[0] in rank,-rank.get(row[0],0)))
     selected=[]
     errors={}
     rejected=0
     for uid,name in candidates:
+        if not admin:
+            if uid==bot.id or not name: continue
+            selected.append((uid,name,''))
+            if len(selected)==3: break
+            continue
         try:
             member=await bot.get_chat_member(chat,uid)
             if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member):
@@ -123,6 +140,7 @@ async def select_invite_members(bot,chat):
         if len(selected)==3: break
     if not selected:
         logging.warning('Mafia selection chat=%s candidates=%s rejected=%s API errors=%s',chat,len(candidates),rejected,errors)
+    logging.info('Mafia selection chat=%s mode=%s selected=%s',chat,'api' if admin else 'roster',len(selected))
     return selected
 
 def install(dp,owner):
