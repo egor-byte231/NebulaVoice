@@ -7,6 +7,9 @@ import time
 import sqlite3
 import json
 import os
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import Counter
 from types import SimpleNamespace
 from nebulla_mafia_engine import Game
@@ -243,21 +246,119 @@ def install(dp,owner):
             rooms[group]=room
             room['task']=asyncio.create_task(multi_run(bot,group,room,restored=True))
     multi.startup.register(restore_multi)
+    invite_phrases = [
+        '🎭 {users}, давайте зіграємо партію в мафію! /game',
+        '🌙 {users}, як щодо того, щоб зіграти в мафію? /game',
+        '🕵️ {users}, може, зіграємо сьогодні в мафію? /game',
+        '🎩 {users}, запрошую вас зіграти партію в мафію! /game',
+        '😏 {users}, давно не грали в мафію. Може, виправимо це? /game',
+        '🔥 {users}, збирайте друзів і погнали грати в мафію! /game',
+        '👀 {users}, є бажання зіграти в мафію? /game',
+        '🖤 {users}, пропоную зіграти кілька партій у мафію! /game',
+        '🎮 {users}, хто готовий зіграти в мафію? /game',
+        '🍿 {users}, нудьгуєте? Давайте зіграємо в мафію! /game',
+        '😈 {users}, настав час зіграти в мафію та перевірити свої навички! /game',
+        '🃏 {users}, як вам ідея зіграти партію в мафію? /game',
+        '🌃 {users}, давайте проведемо час за грою в мафію! /game',
+        '⚡ {users}, відкладайте справи, час грати в мафію! /game',
+        '🏆 {users}, зіграємо в мафію та дізнаємося, хто з вас найхитріший? /game',
+    ]
+    def invite_db():
+        db=sqlite3.connect(db_path)
+        db.execute('CREATE TABLE IF NOT EXISTS mafia_invite_users (chat INTEGER, uid INTEGER, name TEXT, link TEXT, seen REAL, PRIMARY KEY(chat,uid))')
+        db.execute("CREATE TABLE IF NOT EXISTS mafia_invite_state (chat INTEGER PRIMARY KEY, day TEXT, minute INTEGER, sent INTEGER DEFAULT 0, previous TEXT DEFAULT '[]', used TEXT DEFAULT '[]')")
+        return db
+    async def invite_observe(event):
+        if event.chat.type not in ('group','supergroup') or not event.from_user or event.from_user.is_bot or event.sender_chat:
+            return
+        chat=event.chat
+        link=(f'https://t.me/{chat.username}/{event.message_id}' if chat.username else f'https://t.me/c/{str(chat.id)[4:]}/{event.message_id}' if str(chat.id).startswith('-100') else '')
+        if not link: return
+        with invite_db() as db:
+            db.execute('INSERT OR REPLACE INTO mafia_invite_users VALUES (?,?,?,?,?)',(chat.id,event.from_user.id,event.from_user.full_name[:60],link,time.time()))
+    async def invite_tick(bot):
+        from nebulla_chat_flags import allowed
+        now=datetime.now(ZoneInfo('Europe/Kyiv'))
+        day=now.date().isoformat()
+        minute=now.hour*60+now.minute
+        with invite_db() as db:
+            db.execute('DELETE FROM mafia_invite_users WHERE seen<?',(time.time()-7*86400,))
+            chats=db.execute('SELECT DISTINCT chat FROM mafia_invite_users').fetchall()
+        for (group,) in chats:
+            if not allowed(group,'mafia'): continue
+            with invite_db() as db:
+                db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
+                db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
+                _,_,due,sent,previous,used=db.execute('SELECT * FROM mafia_invite_state WHERE chat=?',(group,)).fetchone()
+                candidates=db.execute('SELECT uid,name,link FROM mafia_invite_users WHERE chat=?',(group,)).fetchall()
+            if sent or not due<=minute<1260 or group in rooms: continue
+            previous=set(json.loads(previous))
+            candidates=[row for row in candidates if row[0] not in previous]
+            random.shuffle(candidates)
+            selected=[]
+            target=random.choice((2,3))
+            for uid,name,link in candidates:
+                try:
+                    member=await bot.get_chat_member(group,uid)
+                    if member.status in ('left','kicked') or not getattr(member,'is_member',True) or member.user.is_bot: continue
+                except Exception: continue
+                selected.append((uid,name,link))
+                if len(selected)>=target: break
+            if len(selected)<2 or group in rooms: continue
+            used=json.loads(used)
+            choices=[i for i in range(len(invite_phrases)) if i not in used]
+            if not choices: used=[]; choices=list(range(len(invite_phrases)))
+            idx=random.choice(choices)
+            names=', '.join(f'<a href="{escape(link,quote=True)}">{escape(name)}</a>' for _,name,link in selected)
+            with invite_db() as db:
+                claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
+            if claimed:
+                try: await mafia_send(bot,group,invite_phrases[idx].format(users=names),parse_mode='HTML',disable_web_page_preview=True)
+                except Exception: logging.exception('Mafia daily invite failed for %s',group)
+    invite_task=None
+    async def invite_loop(bot):
+        while True:
+            try: await invite_tick(bot)
+            except Exception: logging.exception('Mafia invite scheduler')
+            await asyncio.sleep(30)
+    async def start_invites(bot, **kwargs):
+        nonlocal invite_task
+        invite_task=asyncio.create_task(invite_loop(bot))
+    async def stop_invites(**kwargs):
+        if invite_task:
+            invite_task.cancel()
+            await asyncio.gather(invite_task,return_exceptions=True)
+    multi.startup.register(start_invites)
+    multi.shutdown.register(stop_invites)
     def mk(rows):
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=k)] for t,k in rows])
     def lobby_text(room):
-        return '🎭 Починається реєстрація на гру в Мафію!\n\nГравці ('+str(len(room['users']))+'/35):\n'+player_quote([f'{i}. '+player_link(name,uid) for i,(uid,name) in enumerate(room['users'].items(),1)],html=True)
+        return '🎭 Починається реєстрація на гру в Мафію!\n\nГравці ('+str(len(room['users'])) +'):\n'+player_quote([f'{i}. '+player_link(name,uid) for i,(uid,name) in enumerate(room['users'].items(),1)],html=True)
     async def refresh_lobby(bot,group,room,closed=None):
         try:
             await bot.edit_message_text(chat_id=group,message_id=room['message_id'],text=lobby_text(room)+(('\n'+escape(closed)) if closed else ''),parse_mode='HTML',reply_markup=None if closed else room['join_markup'])
         except Exception: pass
+    async def cleanup_lobby(bot,group,room):
+        for mid in set(room.get('registration_messages',[])+[room.get('message_id')]):
+            if mid is None: continue
+            try: await bot.delete_message(group,mid)
+            except Exception: logging.warning('Cannot delete Mafia registration message %s/%s',group,mid)
+    async def registration_notice(bot,group,room,body):
+        msg=await mafia_send(bot,group,body)
+        if rooms.get(group) is room and not room.get('starting'):
+            room.setdefault('registration_messages',[]).append(msg.message_id)
+            save_room(group,room)
+        else:
+            try: await bot.delete_message(group,msg.message_id)
+            except Exception: pass
     async def start_lobby(bot,group,room):
         if rooms.get(group) is not room or room.get('starting'): return
         room['starting']=True
         if len(room['users'])<4:
+            await cleanup_lobby(bot,group,room)
             rooms.pop(group,None)
             delete_room(group)
-            await refresh_lobby(bot,group,room,'Недостатньо гравців (мінімум 4).')
+            await mafia_send(bot,group,'Недостатньо гравців (мінімум 4). Гру скасовано.')
             return
         game=Game(len(room['users']),ratio=3)
         cfg=room.setdefault('settings',group_settings(group))
@@ -267,7 +368,7 @@ def install(dp,owner):
         game.names={i:room['users'][u] for i,u in room['ids'].items()}
         room.pop('join_markup',None)
         save_room(group,room)
-        await refresh_lobby(bot,group,room,'Реєстрацію завершено. Починаємо гру!')
+        await cleanup_lobby(bot,group,room)
         room['task']=asyncio.create_task(multi_run(bot,group,room))
     async def lobby_timer(bot,group,room):
         next_notice=time.monotonic()+30
@@ -278,7 +379,7 @@ def install(dp,owner):
             if now>=next_notice:
                 next_notice+=30
                 remaining=max(1,int(room['deadline']-now+.999))
-                try: await mafia_send(bot,group,f'⏳ До кінця реєстрації залишилось {remaining} с.')
+                try: await registration_notice(bot,group,room,f'⏳ До кінця реєстрації залишилось {remaining} с.')
                 except Exception: pass
             await asyncio.sleep(.25)
     @multi.message(Command('mafiagame','game'), F.chat.type.in_({'group','supergroup'}))
@@ -407,7 +508,7 @@ def install(dp,owner):
         room['deadline_wall']=time.time()+max(0,room['deadline']-time.monotonic())
         save_room(m.chat.id,room)
         await refresh_lobby(m.bot,m.chat.id,room)
-        await mafia_answer(m,'⏳ Реєстрацію продовжено на 30 секунд.')
+        await registration_notice(m.bot,m.chat.id,room,'⏳ Реєстрацію продовжено на 30 секунд.')
     @multi.message(Command('stop'))
     async def lobby_stop(m):
         room=rooms.get(m.chat.id)
@@ -415,9 +516,10 @@ def install(dp,owner):
         if rooms.get(m.chat.id) is not room: return
         if room['game'] is None:
             room['starting']=True
+            await cleanup_lobby(m.bot,m.chat.id,room)
             rooms.pop(m.chat.id,None)
             delete_room(m.chat.id)
-            await refresh_lobby(m.bot,m.chat.id,room,'Реєстрацію скасовано.')
+            await mafia_answer(m,'Реєстрацію скасовано.')
         else:
             room['task'].cancel()
             delete_room(m.chat.id)
@@ -877,6 +979,8 @@ def install(dp,owner):
             if completed: delete_room(group)
             if rooms.get(group) is room: rooms.pop(group,None)
     async def mafia_start_middleware(handler,event,data):
+        try: await invite_observe(event)
+        except Exception: logging.exception('Mafia invite activity tracking')
         if getattr(getattr(event,'chat',None),'type',None)=='private':
             parts=(getattr(event,'text',None) or '').split()
             if len(parts)==2 and parts[0].split('@')[0]=='/start' and parts[1].startswith('mafia_'):
