@@ -14,7 +14,7 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
-from nebulla_game_format import player_link, player_quote
+from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
 from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
 
 GROUPS = {"group", "supergroup"}
@@ -142,12 +142,18 @@ def install(dp, owner):
         ])
 
     @dp.message(Command("words_settings"), F.chat.type.in_(GROUPS))
-    async def config(message, actor=None):
+    async def config(message, actor=None, back=None, query=None):
         actor = actor or message.from_user
         if not actor or not await admin(message.bot, message.chat.id, actor.id):
+            if query:
+                return await query.answer("Налаштування доступні адміністраторам.", show_alert=True)
             return await message.answer("Налаштування доступні адміністраторам.")
-        return await message.answer("⚙️ «Слова» · Тривалість ходу\nЗміни діють з наступної партії.",
-                                    reply_markup=settings_keys(turn_seconds(message.chat.id)))
+        text = "⚙️ «Слова» · Тривалість ходу\nЗміни діють з наступної партії."
+        markup = settings_with_back(settings_keys(turn_seconds(message.chat.id)), back)
+        if query:
+            await query.answer()
+            return await edit(message.edit_text, text, reply_markup=markup)
+        return await message.answer(text, reply_markup=markup)
 
     def cancel_timer(game):
         if game.timer and game.timer is not asyncio.current_task():
@@ -263,7 +269,8 @@ def install(dp, owner):
                 return await query.answer("Лише адміністратори.", show_alert=True)
             selected = turn_seconds(location[0], int(value))
             await query.answer(f"Тривалість ходу: {selected} с.")
-            return await edit(query.message.edit_reply_markup, reply_markup=settings_keys(selected))
+            markup = settings_with_back(settings_keys(selected), settings_back_key(query.message))
+            return await edit(query.message.edit_reply_markup, reply_markup=markup)
         game = games.get(location)
         if not game:
             return await query.answer("Гру завершено.")

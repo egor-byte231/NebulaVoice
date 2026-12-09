@@ -12,9 +12,9 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
-from nebulla_game_format import player_link, player_quote
+from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
 from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
-                                  open_registration, release_game, send_registration_message)
+                                  open_registration, release_game)
 from whoami_categories import CATEGORIES, choose_characters, enabled_categories, set_category
 
 GROUPS = {"group", "supergroup"}
@@ -158,11 +158,18 @@ def install(dp, owner):
         await next_turn(bot, location, game)
 
     @dp.message(Command("whoamisettings"), F.chat.type.in_(GROUPS))
-    async def config(message, actor=None):
+    async def config(message, actor=None, back=None, query=None):
         actor = actor or message.from_user
         if not actor or not await admin(message.bot, message.chat.id, actor.id):
+            if query:
+                return await query.answer("Лише адміністратори.", show_alert=True)
             return await message.answer("Лише адміністратори.")
-        await message.answer("⚙️ Категорії гри Хто я?", reply_markup=settings(message.chat.id))
+        text = "⚙️ Категорії гри Хто я?"
+        markup = settings_with_back(settings(message.chat.id), back)
+        if query:
+            await query.answer()
+            return await edit(message.edit_text, text, reply_markup=markup)
+        return await message.answer(text, reply_markup=markup)
 
     @dp.message(Command("whoami"), F.chat.type.in_(GROUPS))
     async def open_game(message, actor=None):
@@ -207,7 +214,8 @@ def install(dp, owner):
             except ValueError:
                 return await query.answer("Залиште хоча б одну категорію.", show_alert=True)
             await query.answer()
-            return await edit(query.message.edit_reply_markup, reply_markup=settings(chat))
+            markup = settings_with_back(settings(chat), settings_back_key(query.message))
+            return await edit(query.message.edit_reply_markup, reply_markup=markup)
         game = games.get(location)
         if not game:
             return await query.answer("Гру завершено.")
@@ -225,13 +233,12 @@ def install(dp, owner):
             if game.order or mid != game.lobby_id:
                 return await query.answer("Реєстрацію закрито.")
             if action == "settings":
+                return await config(query.message, actor=query.from_user, back="wa:lobby_back", query=query)
+            if action == "lobby_back":
                 if not await admin(query.bot, chat, uid):
                     return await query.answer("Лише адміністратори.", show_alert=True)
                 await query.answer()
-                return await send_registration_message(
-                    query.bot, chat, mid,
-                    lambda: send(query.bot, location, "⚙️ Категорії гри Хто я?", reply_markup=settings(chat)),
-                )
+                return await edit(query.message.edit_text, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
             if action == "join":
                 if uid in game.players or len(game.players) >= MAX_PLAYERS:
                     return await query.answer("Ви вже в грі або всі місця зайняті.")

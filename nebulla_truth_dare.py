@@ -14,9 +14,9 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
-from nebulla_game_format import player_link, player_quote
+from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
 from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
-                                  open_registration, release_game, send_registration_message)
+                                  open_registration, release_game)
 
 GROUPS = {"group", "supergroup"}
 TURN_LIMIT = 10
@@ -25,6 +25,8 @@ MAX_PLAYERS = 20
 LOBBY_SECONDS = 120
 VOTE_SECONDS = 30
 MODE_VOTE_SECONDS = 15
+UNLIMITED = -1
+REPLACEMENT_OPTIONS = (UNLIMITED, 0, 1, 2, 3)
 TITLE = "🎲 Правда чи дія"
 INFO = "ℹ️ Інформація"
 SETTINGS = "⚙️ Налаштування"
@@ -99,6 +101,7 @@ class Game:
     mode_votes: dict = field(default_factory=dict)
     mode_deadline: float = 0
     kind: str = ""
+    prompt_text: str = ""
     replacements: int = 0
     voters: set = field(default_factory=set)
     votes: dict = field(default_factory=dict)
@@ -280,6 +283,7 @@ def install(dp, owner):
         msg = await send(bot, room, text, reply_markup=markup, parse_mode="HTML")
         old, game.message = game.message, msg.message_id
         game.replacements = replacements
+        game.prompt_text = content
         game.phase = "answer"
         await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=old, reply_markup=None)
 
@@ -299,9 +303,11 @@ def install(dp, owner):
         if not deck:
             deck.extend(entry for entry in BANKS[kind] if game.rules.mature or not entry.get("adult"))
             random.shuffle(deck)
+            if len(deck) > 1 and game.phase == "answer" and deck[-1]["text"] == game.prompt_text:
+                deck[-1], deck[0] = deck[0], deck[-1]
         entry = deck[-1]
         label = "🔞 Правда" if entry.get("adult") else ICONS[kind]
-        await deliver_prompt(bot, room, game, label, entry["text"], replacements if len(deck) > 1 else 0)
+        await deliver_prompt(bot, room, game, label, entry["text"], replacements)
         deck.pop()
 
     async def resolve(bot, room, game, rejected=False):
@@ -326,23 +332,38 @@ def install(dp, owner):
         negative = sum(vote == "no" for vote in game.votes.values())
         await resolve(bot, room, game, rejected=negative > len(game.votes) - negative)
 
+    settings_text = (f"{SETTINGS} «Правда чи дія»\nЗа 3 штрафи гравець пропускає 1 хід."
+                     "\nЗміни діють з наступного старту.")
+
+    def replacement_label(value):
+        return "Безкінечно" if value == UNLIMITED else str(value)
+
     def settings_keys(current):
         return keyboard(
             [(f"Перевірка відповіді · {'увімкнено' if current.voting else 'вимкнено'}", "voting")],
-            [(f"Замін за хід · {current.replacements}", "replacements")],
+            [(f"Заміна питання чи дії за хід · {replacement_label(current.replacements)}", "replacements")],
             [(f"Питання 18+ від бота · {'увімкнено' if current.mature else 'вимкнено'}", "mature")],
         )
 
-    async def show_settings(message):
-        return await message.answer(f"{SETTINGS} «Правда чи дія»\nЗа 3 штрафи гравець пропускає 1 хід.\nЗміни діють з наступного старту.",
-                             reply_markup=settings_keys(rules(message.chat.id)))
+    def replacement_keys(current):
+        choices = [
+            (f"{'✓ ' if value == current.replacements else ''}{replacement_label(value)}", f"replacement:{value}")
+            for value in REPLACEMENT_OPTIONS
+        ]
+        return keyboard([choices[0]], choices[1:], [("⬅️ Назад", "settings_home")])
 
     @dp.message(Command("dare_settings"), F.chat.type.in_(GROUPS))
-    async def config(message, actor=None):
+    async def config(message, actor=None, back=None, query=None):
         actor = actor or message.from_user
-        if actor and await admin(message.bot, message.chat.id, actor.id):
-            return await show_settings(message)
-        await message.answer("Налаштування доступні адміністраторам.")
+        if not actor or not await admin(message.bot, message.chat.id, actor.id):
+            if query:
+                return await query.answer("Налаштування доступні адміністраторам.", show_alert=True)
+            return await message.answer("Налаштування доступні адміністраторам.")
+        markup = settings_with_back(settings_keys(rules(message.chat.id)), back)
+        if query:
+            await query.answer()
+            return await quietly(message.edit_text, settings_text, reply_markup=markup)
+        return await message.answer(settings_text, reply_markup=markup)
 
     @dp.message(Command("dare"), F.chat.type.in_(GROUPS))
     async def open_game(message, actor=None):
@@ -376,22 +397,26 @@ def install(dp, owner):
         chat = room[0]
         uid = query.from_user.id
         action = query.data[3:]
-        if action in {"settings", "voting", "replacements", "mature"}:
+        if action in {"voting", "replacements", "mature", "settings_home"} or action.startswith("replacement:"):
             if not await admin(query.bot, chat, uid):
                 return await query.answer("Лише адміністратори.", show_alert=True)
-            await query.answer()
-            if action == "settings":
-                return await send_registration_message(
-                    query.bot, chat, query.message.message_id, lambda: show_settings(query.message)
-                )
+            back = settings_back_key(query.message)
             current = rules(chat)
-            changes = {
-                "voting": not current.voting,
-                "replacements": (current.replacements + 1) % 4,
-                "mature": not current.mature,
-            }
-            updated = rules(chat, replace(current, **{action: changes[action]}))
-            return await quietly(query.message.edit_reply_markup, reply_markup=settings_keys(updated))
+            if action == "replacements":
+                await query.answer()
+                markup = settings_with_back(replacement_keys(current), back, nested=True)
+                return await quietly(query.message.edit_text,
+                                     "🔄 Заміна питання чи дії за хід", reply_markup=markup)
+            if action.startswith("replacement:"):
+                option = action.removeprefix("replacement:")
+                if option not in {str(value) for value in REPLACEMENT_OPTIONS}:
+                    return await query.answer("Недоступне значення.")
+                current = rules(chat, replace(current, replacements=int(option)))
+            elif action in {"voting", "mature"}:
+                current = rules(chat, replace(current, **{action: not getattr(current, action)}))
+            markup = settings_with_back(settings_keys(current), back)
+            await query.answer()
+            return await quietly(query.message.edit_text, settings_text, reply_markup=markup)
 
         game = games.get(room)
         if game is None:
@@ -401,6 +426,14 @@ def install(dp, owner):
             if games.get(room) is not game:
                 return await query.answer("Гру завершено.")
             if game.phase == "lobby" and mid == game.panel:
+                if action == "settings":
+                    return await config(query.message, actor=query.from_user, back="td:lobby_back", query=query)
+                if action == "lobby_back":
+                    if not await admin(query.bot, chat, uid):
+                        return await query.answer("Лише адміністратори.", show_alert=True)
+                    await query.answer()
+                    return await quietly(query.message.edit_text, game.lobby_text(),
+                                         parse_mode="HTML", reply_markup=LOBBY_KEYS)
                 if action == "join":
                     if uid in game.players or len(game.players) >= MAX_PLAYERS:
                         return await query.answer("Ви вже в грі або всі місця зайняті.")
@@ -460,7 +493,8 @@ def install(dp, owner):
                 return await prompt(query.bot, room, game, action, game.replacements)
             if action == "replace" and game.phase == "answer" and game.replacements:
                 await query.answer()
-                return await prompt(query.bot, room, game, game.kind, game.replacements - 1)
+                remaining = game.replacements if game.replacements == UNLIMITED else game.replacements - 1
+                return await prompt(query.bot, room, game, game.kind, remaining)
             await query.answer("Ця кнопка вже неактивна.")
 
     def is_game_reply(message):

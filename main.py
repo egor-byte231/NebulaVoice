@@ -79,13 +79,16 @@ async def game_pick(query: CallbackQuery):
     _, *parts, uid = query.data.split(":")
     if str(query.from_user.id) != uid:
         return await query.answer("Відкрий власне меню /game", show_alert=True)
-    if len(parts) == 1 and parts[0] in GAMES:
-        game = parts[0]
+    if (len(parts) == 1 and parts[0] in GAMES) or (
+        len(parts) == 2 and parts[0] == "return" and parts[1] in GAMES
+    ):
+        game = parts[-1]
         await query.answer()
         return await query.message.edit_text(GAMES[game][0], reply_markup=game_keyboard(uid, game))
     if len(parts) == 2 and parts[1] in GAMES and parts[0] == "settings":
-        await query.answer()
-        return await GAMES[parts[1]][3](query.message, actor=query.from_user)
+        return await GAMES[parts[1]][3](
+            query.message, actor=query.from_user, back=f"gamepick:return:{parts[1]}:{uid}", query=query
+        )
     if parts != ["close"] and not (len(parts) == 2 and parts[0] == "start" and parts[1] in GAMES):
         return await query.answer()
     await query.answer()

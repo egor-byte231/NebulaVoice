@@ -107,12 +107,6 @@ async def open_registration(bot, chat, thread, message_id, deadline, expire, *,
             logging.info("Could not pin game registration %s/%s", chat, message_id)
 
 
-async def send_registration_message(bot, chat, lobby_id, operation):
-    entry = _open.get((id(bot), chat, lobby_id))
-    if entry:
-        await entry.send_and_track(operation)
-
-
 async def close_registration(bot, chat, message_id, *, delete=True):
     entry = _open.pop((id(bot), chat, message_id), None)
     if entry is None:

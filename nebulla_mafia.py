@@ -12,7 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import Counter
 from types import SimpleNamespace
-from nebulla_game_format import player_link, player_quote
+from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
 from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
@@ -212,11 +212,19 @@ def install(dp,owner):
             await mafia_answer(m,'Не вдалося доставити звіт. Спробуй пізніше.'); return
         await mafia_answer(m,'✅ Звіт надіслано власнику. Дякуємо за допомогу!')
     @multi.message(Command('mafiasettings'), F.chat.type.in_({'group','supergroup'}))
-    async def mafia_settings(m, actor=None):
+    async def mafia_settings(m, actor=None, back=None, query=None):
         actor = actor or m.from_user
         if not actor or not await settings_admin(m.bot,m.chat.id,actor.id):
-            await mafia_answer(m,'Налаштування доступні адміністраторам.'); return
-        await mafia_answer(m,'⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(m.chat.id))
+            if query:
+                return await query.answer('Налаштування доступні адміністраторам.',show_alert=True)
+            return await mafia_answer(m,'Налаштування доступні адміністраторам.')
+        text='⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.'
+        markup=settings_with_back(settings_keys(m.chat.id),back)
+        if query:
+            await query.answer()
+            return await m.edit_text(text,reply_markup=markup)
+        return await mafia_answer(m,text,reply_markup=markup)
+
     @multi.callback_query(F.data.startswith('mafcfg:'))
     async def mafia_settings_callback(c):
         group=c.message.chat.id
@@ -224,15 +232,19 @@ def install(dp,owner):
             await c.answer('Лише для адміністраторів.',show_alert=True); return
         parts=c.data.split(':'); action=parts[1]
         key=parts[2] if len(parts)>2 else None
+        back=settings_back_key(c.message)
         if action=='open' and key in defaults:
-            await c.message.edit_text(setting_labels[key],reply_markup=settings_keys(group,key))
+            markup=settings_with_back(settings_keys(group,key),back,nested=True)
+            await c.message.edit_text(setting_labels[key],reply_markup=markup)
         elif action=='set' and key in defaults and len(parts)==4 and parts[3].isdigit() and int(parts[3])<len(setting_choices[key]):
             cfg=group_settings(group); cfg[key]=setting_choices[key][int(parts[3])]
             write_settings(group,cfg)
-            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(group))
+            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',
+                                      reply_markup=settings_with_back(settings_keys(group),back))
         elif action in ('reset','back'):
             if action=='reset': write_settings(group,defaults.copy())
-            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(group))
+            await c.message.edit_text('⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',
+                                      reply_markup=settings_with_back(settings_keys(group),back))
         await c.answer()
     def stats_db():
         db=sqlite3.connect(db_path)
