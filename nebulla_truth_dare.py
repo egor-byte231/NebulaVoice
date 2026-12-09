@@ -1,30 +1,32 @@
 """Group-only Truth or Dare, using the prewritten Ukrainian prompt banks."""
 
 import asyncio
+import html
 import json
 import logging
 import random
 import sqlite3
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 GROUPS = {"group", "supergroup"}
-TURN_LIMIT = 3
+TURN_LIMIT = 10
 STRIKE_LIMIT = 3
 MAX_PLAYERS = 20
 LOBBY_SECONDS = 120
 VOTE_SECONDS = 30
+MODE_VOTE_SECONDS = 15
 TITLE = "🎲 Правда чи дія"
 INFO = "ℹ️ Інформація"
 SETTINGS = "⚙️ Налаштування"
 ROOT = Path(__file__).parent
 ICONS = {"truth": "💬 Правда", "dare": "⚡ Дія"}
+MODES = {"bot": "🤖 Бот", "players": "👥 Користувачі"}
 
 
 def load_bank(filename):
@@ -44,7 +46,6 @@ def keyboard(*rows):
 @dataclass(frozen=True)
 class Rules:
     voting: bool = True
-    pause: int = 60
     replacements: int = 1
     mature: bool = True
 
@@ -57,13 +58,13 @@ def rules(chat, replacement=None):
         )""")
         if replacement is not None:
             db.execute("INSERT OR REPLACE INTO truth_dare_settings VALUES (?, ?, ?, ?, ?)", (
-                chat, replacement.voting, replacement.pause, replacement.replacements, replacement.mature,
+                chat, replacement.voting, 1, replacement.replacements, replacement.mature,
             ))
             return replacement
         row = db.execute(
-            "SELECT voting, pause, replacements, mature FROM truth_dare_settings WHERE chat = ?", (chat,)
+            "SELECT voting, replacements, mature FROM truth_dare_settings WHERE chat = ?", (chat,)
         ).fetchone()
-        return Rules(bool(row[0]), row[1], row[2], bool(row[3])) if row else Rules()
+        return Rules(bool(row[0]), row[1], bool(row[2])) if row else Rules()
 
 
 @dataclass
@@ -71,15 +72,11 @@ class Player:
     name: str
     turns: int = 0
     strikes: int = 0
-    paused_until: float = 0
+    skip_next: bool = False
 
-    def on_pause(self, now):
-        if self.paused_until > now:
-            return True
-        if self.paused_until:
-            self.paused_until = 0
-            self.strikes = 0
-        return False
+    @classmethod
+    def from_user(cls, user: User):
+        return cls(f"@{user.username}" if user.username else user.full_name[:60])
 
 
 @dataclass
@@ -93,6 +90,10 @@ class Game:
     queue: list = field(default_factory=list)
     rules: Rules = field(default_factory=Rules)
     decks: dict = field(default_factory=dict)
+    mode: str = "bot"
+    askers: dict = field(default_factory=dict)
+    mode_votes: dict = field(default_factory=dict)
+    mode_deadline: float = 0
     kind: str = ""
     replacements: int = 0
     voters: set = field(default_factory=set)
@@ -103,23 +104,25 @@ class Game:
     def current(self):
         return self.queue[0]
 
+    def mention(self, uid):
+        return f'<a href="tg://user?id={uid}">{html.escape(self.players[uid].name)}</a>'
+
+    @property
+    def asker(self):
+        return self.askers[self.current]
+
     def lobby_text(self):
         names = "\n".join(player.name for player in self.players.values())
         return f"{TITLE}\nРеєстрація · 2–{MAX_PLAYERS} гравців · 2 хв\nУчасники: {len(self.players)}\n{names}".rstrip()
 
     def info_text(self):
-        if self.phase == "waiting":
-            heading = "Чекаємо на повернення гравців після паузи."
-            upcoming = self.queue
-        else:
-            heading = f"Зараз ходить: {self.players[self.current].name}"
-            upcoming = self.queue[1:]
-        now = time.monotonic()
-        names = " → ".join(self.players[uid].name for uid in upcoming if not self.players[uid].on_pause(now))
-        lines = [TITLE, heading, f"Далі: {names or '—'}", "", "Штрафи · ходи"]
+        if self.phase == "mode":
+            return f"{TITLE}\nТриває голосування за того, хто задаватиме завдання."
+        names = " → ".join(self.players[uid].name for uid in self.queue[1:])
+        lines = [TITLE, f"Зараз ходить: {self.players[self.current].name}",
+                 f"Далі: {names or '—'}", "", "Штрафи · ходи"]
         for player in self.players.values():
-            paused = int(player.paused_until - now + 0.999) if player.on_pause(now) else 0
-            suffix = f" · пауза {paused} с" if paused else ""
+            suffix = " · пропустить наступний хід" if player.skip_next else ""
             lines.append(f"{player.name} — {player.strikes}/{STRIKE_LIMIT} · {player.turns}/{TURN_LIMIT}{suffix}")
         return "\n".join(lines)
 
@@ -185,58 +188,119 @@ def install(dp, owner):
             await quietly(bot.unpin_chat_message, chat, message_id=game.panel)
         await quietly(bot.edit_message_text, text, chat_id=chat, message_id=game.panel)
 
-    async def next_turn(bot, room, game):
-        if not game.queue:
-            return await finish(bot, room, game, "🏁 Правда чи дія завершено. Усі зіграли по 3 ходи.")
-        now = time.monotonic()
-        for _ in range(len(game.queue)):
-            player = game.players[game.current]
-            if not player.on_pause(now):
-                break
-            game.queue.append(game.queue.pop(0))
-        else:
-            game.phase = "waiting"
-            delay = min(game.players[uid].paused_until for uid in game.queue) - now
-            schedule(game, room, delay, lambda: next_turn(bot, room, game))
-            return await send(bot, room, "⏳ Наступний хід почнеться після повернення гравця з паузи.")
-        player = game.players[game.current]
-        msg = await send(bot, room, f"ВАШ ХІД, {player.name}\nОберіть «Правда» або «Дія».",
-                         reply_markup=CHOICE_KEYS)
-        game.message = msg.message_id
-        game.replacements = game.rules.replacements
-        game.phase = "choice"
-
-    async def prompt(bot, room, game, kind, replacements):
-        if not game.decks[kind]:
-            return False
-        label = "🔞 Правда" if game.decks[kind][-1].get("adult") else ICONS[kind]
-        text = f"{label}\n\n{game.decks[kind][-1]['text']}\n\nНадішліть відповідь реплаєм на це повідомлення."
-        markup = keyboard([("🔄 Замінити", "replace")]) if replacements and len(game.decks[kind]) > 1 else None
-        msg = await send(bot, room, text, reply_markup=markup)
-        old = game.message
-        game.decks[kind].pop()
-        game.message = msg.message_id
-        game.replacements = replacements
-        game.kind = kind
-        game.phase = "answer"
-        await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=old, reply_markup=None)
-        return True
-
-    async def resolve(bot, room, game, rejected=False):
-        cancel_timer(game)
-        if game.phase == "vote":
-            await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=game.message, reply_markup=None)
+    def count_turn(game):
         uid = game.queue.pop(0)
         player = game.players[uid]
         player.turns += 1
         if player.turns < TURN_LIMIT:
             game.queue.append(uid)
+        return player
+
+    async def next_turn(bot, room, game):
+        while game.queue and game.players[game.current].skip_next:
+            player = count_turn(game)
+            player.skip_next = False
+            player.strikes = 0
+            await quietly(send, bot, room, f"⏭ {player.name} пропускає хід через штрафи. Ходи: {player.turns}/{TURN_LIMIT}.")
+        if not game.queue:
+            return await finish(bot, room, game, f"🏁 Правда чи дія завершено. У всіх по {TURN_LIMIT} ходів.")
+        msg = await send(bot, room, f"{game.mention(game.current)}, оберіть «Правда» або «Дія».",
+                         reply_markup=CHOICE_KEYS, parse_mode="HTML")
+        game.message = msg.message_id
+        game.replacements = game.rules.replacements
+        game.phase = "choice"
+
+    def mode_keys(game):
+        votes = list(game.mode_votes.values())
+        return keyboard(
+            [(f"{label} · {votes.count(mode)}", f"mode_{mode}") for mode, label in MODES.items()],
+            [("🗳 Мій голос", "mode_mine")],
+        )
+
+    async def close_mode_vote(bot, room, game):
+        votes = list(game.mode_votes.values())
+        if votes.count("players") > votes.count("bot"):
+            game.mode = "players"
+            order = game.queue
+            game.askers = dict(zip(order, order[-1:] + order[:-1]))
+            game.queue = order[1:] + order[:1]
+        await quietly(
+            bot.edit_message_text,
+            f"🗳 Хто задаватиме завдання?\n🤖 Бот: {votes.count('bot')}\n"
+            f"👥 Користувачі: {votes.count('players')}\n\nОбрано: {MODES[game.mode]}",
+            chat_id=room[0], message_id=game.message,
+        )
+        await next_turn(bot, room, game)
+
+    async def start_mode_vote(bot, room, game):
+        game.rules = rules(room[0])
+        await bot.pin_chat_message(room[0], game.panel, disable_notification=True)
+        try:
+            msg = await send(bot, room, "🗳 Хто задаватиме питання та дії? Голосування триває 15 секунд.",
+                             reply_markup=mode_keys(game))
+        except TelegramAPIError:
+            await quietly(bot.unpin_chat_message, room[0], message_id=game.panel)
+            raise
+        game.queue = list(game.players)
+        game.phase = "mode"
+        game.message = msg.message_id
+        game.mode_deadline = asyncio.get_running_loop().time() + MODE_VOTE_SECONDS
+        schedule(game, room, MODE_VOTE_SECONDS, lambda: close_mode_vote(bot, room, game))
+        await quietly(bot.edit_message_text, f"{TITLE}\nГра триває. /dare_stop — завершити.",
+                      chat_id=room[0], message_id=game.panel, reply_markup=INFO_KEYS)
+
+    async def expire_lobby(bot, room, game):
+        if len(game.players) >= 2:
+            try:
+                return await start_mode_vote(bot, room, game)
+            except TelegramAPIError:
+                return await finish(bot, room, game, "Не вдалося почати гру. Перевірте права бота й відкрийте /game знову.")
+        await finish(bot, room, game, "Реєстрацію закрито: потрібно щонайменше 2 гравці.")
+
+    async def deliver_prompt(bot, room, game, label, content, replacements, asker=None):
+        task = "Питання для вас" if game.kind == "truth" else "Дія для вас"
+        author = f"\nЗадав: {game.mention(asker)}" if asker is not None else ""
+        text = (f"{label}\n\n{game.mention(game.current)}, {task.lower()}:\n{html.escape(content)}{author}"
+                "\n\nНадішліть відповідь реплаєм на це повідомлення бота.")
+        markup = keyboard([("🔄 Замінити", "replace")]) if replacements else None
+        msg = await send(bot, room, text, reply_markup=markup, parse_mode="HTML")
+        old, game.message = game.message, msg.message_id
+        game.replacements = replacements
+        game.phase = "answer"
+        await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=old, reply_markup=None)
+
+    async def prompt(bot, room, game, kind, replacements):
+        game.kind = kind
+        if game.mode == "players":
+            task = "питання" if kind == "truth" else "дію"
+            msg = await send(bot, room,
+                             f"{game.mention(game.asker)}, задайте {task} для {game.mention(game.current)}. "
+                             "Надішліть завдання реплаєм на це повідомлення бота.", parse_mode="HTML")
+            old, game.message = game.message, msg.message_id
+            game.replacements = replacements
+            game.phase = "ask"
+            return await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=old, reply_markup=None)
+
+        deck = game.decks.setdefault(kind, [])
+        if not deck:
+            deck.extend(entry for entry in BANKS[kind] if game.rules.mature or not entry.get("adult"))
+            random.shuffle(deck)
+        entry = deck[-1]
+        label = "🔞 Правда" if entry.get("adult") else ICONS[kind]
+        await deliver_prompt(bot, room, game, label, entry["text"], replacements if len(deck) > 1 else 0)
+        deck.pop()
+
+    async def resolve(bot, room, game, rejected=False):
+        cancel_timer(game)
+        if game.phase == "vote":
+            await quietly(bot.edit_message_reply_markup, chat_id=room[0], message_id=game.message, reply_markup=None)
+        player = count_turn(game)
         if rejected:
             player.strikes += 1
             text = f"❌ Відповідь не зараховано. {player.name} отримує штраф ({player.strikes}/{STRIKE_LIMIT})."
-            if player.strikes == STRIKE_LIMIT:
-                player.paused_until = time.monotonic() + game.rules.pause
-                text += f" Пауза — {game.rules.pause} с."
+            if player.strikes == STRIKE_LIMIT and player.turns < TURN_LIMIT:
+                player.skip_next = True
+                text += " Наступний хід буде пропущено."
         else:
             text = "✅ Відповідь зараховано."
         await quietly(send, bot, room, text)
@@ -250,13 +314,12 @@ def install(dp, owner):
     def settings_keys(current):
         return keyboard(
             [(f"Перевірка відповіді · {'увімкнено' if current.voting else 'вимкнено'}", "voting")],
-            [(f"Пауза після вилучення · {current.pause} с", "pause")],
             [(f"Замін за хід · {current.replacements}", "replacements")],
-            [(f"Питання 18+ · {'увімкнено' if current.mature else 'вимкнено'}", "mature")],
+            [(f"Питання 18+ від бота · {'увімкнено' if current.mature else 'вимкнено'}", "mature")],
         )
 
     async def show_settings(message):
-        await message.answer(f"{SETTINGS} «Правда чи дія»\nЗміни діють з наступного старту.",
+        await message.answer(f"{SETTINGS} «Правда чи дія»\nЗа 3 штрафи гравець пропускає 1 хід.\nЗміни діють з наступного старту.",
                              reply_markup=settings_keys(rules(message.chat.id)))
 
     @dp.message(Command("dare_settings"), F.chat.type.in_(GROUPS))
@@ -273,7 +336,7 @@ def install(dp, owner):
         room = key(message)
         if room in games:
             return await message.answer("«Правда чи дія» вже відкрита тут.")
-        game = Game(actor.id, players={actor.id: Player(actor.full_name[:60])})
+        game = Game(actor.id, players={actor.id: Player.from_user(actor)})
         games[room] = game
         try:
             msg = await send(message.bot, room, game.lobby_text(), reply_markup=LOBBY_KEYS)
@@ -281,9 +344,7 @@ def install(dp, owner):
             games.pop(room, None)
             raise
         game.panel = msg.message_id
-        schedule(game, room, LOBBY_SECONDS, lambda: finish(
-            message.bot, room, game, "Реєстрацію закрито. /dare — відкрити знову."
-        ))
+        schedule(game, room, LOBBY_SECONDS, lambda: expire_lobby(message.bot, room, game))
 
     @dp.callback_query(F.data.startswith("td:"))
     async def callback(query):
@@ -293,21 +354,20 @@ def install(dp, owner):
         chat = room[0]
         uid = query.from_user.id
         action = query.data[3:]
-        if action in {"settings", "voting", "pause", "replacements", "mature"}:
+        if action in {"settings", "voting", "replacements", "mature"}:
             if not await admin(query.bot, chat, uid):
                 return await query.answer("Лише адміністратори.", show_alert=True)
             await query.answer()
             if action == "settings":
                 return await show_settings(query.message)
             current = rules(chat)
-            times = {30: 60, 60: 120, 120: 300, 300: 30}
-            update = {
-                "voting": not current.voting if action == "voting" else current.voting,
-                "pause": times.get(current.pause, 60) if action == "pause" else current.pause,
-                "replacements": (current.replacements + 1) % 4 if action == "replacements" else current.replacements,
-                "mature": not current.mature if action == "mature" else current.mature,
+            changes = {
+                "voting": not current.voting,
+                "replacements": (current.replacements + 1) % 4,
+                "mature": not current.mature,
             }
-            return await quietly(query.message.edit_reply_markup, reply_markup=settings_keys(rules(chat, Rules(**update))))
+            updated = rules(chat, replace(current, **{action: changes[action]}))
+            return await quietly(query.message.edit_reply_markup, reply_markup=settings_keys(updated))
 
         game = games.get(room)
         if game is None:
@@ -320,7 +380,7 @@ def install(dp, owner):
                 if action == "join":
                     if uid in game.players or len(game.players) >= MAX_PLAYERS:
                         return await query.answer("Ви вже в грі або всі місця зайняті.")
-                    game.players[uid] = Player(query.from_user.full_name[:60])
+                    game.players[uid] = Player.from_user(query.from_user)
                 elif action == "leave":
                     if game.players.pop(uid, None) is None:
                         return await query.answer("Ви не зареєстровані.")
@@ -333,20 +393,10 @@ def install(dp, owner):
                     if len(game.players) < 2:
                         return await query.answer("Потрібно щонайменше 2 гравці.")
                     try:
-                        await query.bot.pin_chat_message(chat, mid, disable_notification=True)
+                        await start_mode_vote(query.bot, room, game)
                     except TelegramAPIError:
-                        return await query.answer("Дайте боту право закріплювати повідомлення.", show_alert=True)
-                    cancel_timer(game)
-                    game.queue = list(game.players)
-                    game.rules = rules(chat)
-                    for kind, bank in BANKS.items():
-                        game.decks[kind] = [entry for entry in bank if game.rules.mature or not entry.get("adult")]
-                        random.shuffle(game.decks[kind])
-                    await query.answer()
-                    game.phase = "waiting"
-                    await quietly(query.message.edit_text, f"{TITLE}\nГра триває. /dare_stop — завершити.",
-                                  reply_markup=INFO_KEYS)
-                    return await next_turn(query.bot, room, game)
+                        return await query.answer("Не вдалося відкрити голосування. Перевірте права бота.", show_alert=True)
+                    return await query.answer()
                 else:
                     return await query.answer()
                 await query.answer()
@@ -357,6 +407,20 @@ def install(dp, owner):
                 return await send(query.bot, room, game.info_text())
             if mid != game.message:
                 return await query.answer("Цей хід уже закінчився.")
+            if game.phase == "mode" and action in {"mode_bot", "mode_players", "mode_mine"}:
+                if asyncio.get_running_loop().time() >= game.mode_deadline:
+                    return await query.answer("Голосування завершено.")
+                if uid not in game.players:
+                    return await query.answer("Голосують лише зареєстровані гравці.")
+                if action == "mode_mine":
+                    mode = game.mode_votes.get(uid)
+                    return await query.answer(f"Ваш голос: {MODES[mode]}" if mode else "Ви ще не голосували.", show_alert=True)
+                mode = action.removeprefix("mode_")
+                if game.mode_votes.get(uid) == mode:
+                    return await query.answer(f"Ваш голос: {MODES[mode]}")
+                game.mode_votes[uid] = mode
+                await query.answer(f"Ваш голос: {MODES[mode]}")
+                return await quietly(query.message.edit_reply_markup, reply_markup=mode_keys(game))
             if action in {"yes", "no"} and game.phase == "vote":
                 if uid not in game.voters or uid in game.votes:
                     return await query.answer("Цей голос недоступний або вже врахований.")
@@ -379,9 +443,13 @@ def install(dp, owner):
         if not message.from_user or message.sender_chat or not message.reply_to_message:
             return False
         game = games.get(key(message))
-        return bool(game and game.phase == "answer" and message.from_user.id == game.current
-                    and message.reply_to_message.message_id == game.message
-                    and not (message.text or "").startswith("/"))
+        if not game or message.reply_to_message.message_id != game.message:
+            return False
+        if (message.text or "").startswith("/"):
+            return False
+        if game.phase == "ask":
+            return message.from_user.id == game.asker and bool((message.text or "").strip())
+        return game.phase == "answer" and message.from_user.id == game.current
 
     @dp.message(F.chat.type.in_(GROUPS), F.text | F.photo | F.video | F.animation | F.document |
                 F.voice | F.video_note | F.audio | F.sticker, is_game_reply)
@@ -393,9 +461,13 @@ def install(dp, owner):
         async with game.lock:
             if games.get(room) is not game or not is_game_reply(message):
                 return
-            now = time.monotonic()
-            voters = {uid for uid, player in game.players.items()
-                      if uid != game.current and not player.on_pause(now)}
+            if game.phase == "ask":
+                content = message.text.strip()
+                if len(content) > 3000:
+                    return await message.reply("Скоротіть завдання до 3000 символів і відповідайте на повідомлення бота.")
+                return await deliver_prompt(message.bot, room, game, ICONS[game.kind],
+                                            content, game.replacements, asker=game.asker)
+            voters = set(game.players) - {game.current}
             old = game.message
             if game.rules.voting and voters:
                 vote = await message.reply("🗳 Зарахувати відповідь? Інші гравці мають 30 с.", reply_markup=VOTE_KEYS)
