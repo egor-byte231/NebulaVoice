@@ -113,10 +113,9 @@ async def select_invite_members(bot,chat):
     if admin:
         random.shuffle(candidates)
     else:
-        # Prefer recent activity while retaining random selection within activity bands.
-        bands=[candidates[n:n+20] for n in range(0,len(candidates),20)]
-        for band in bands: random.shuffle(band)
-        candidates=[row for band in bands for row in band]
+        # Select three from activity ranks 12–15; use the last four in smaller groups.
+        candidates=candidates[11:15] if len(candidates)>=15 else candidates[max(0,len(candidates)-4):]
+        random.shuffle(candidates)
     candidates.sort(key=lambda row: (row[0] in rank,-rank.get(row[0],0)))
     selected=[]
     errors={}
