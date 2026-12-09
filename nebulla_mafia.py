@@ -460,8 +460,9 @@ def install(dp,owner):
                 try: await registration_notice(bot,group,room,f'⏳ До кінця реєстрації залишилось {remaining} с.')
                 except Exception: pass
             await asyncio.sleep(.25)
-    @multi.message(Command('mafiagame','game'), F.chat.type.in_({'group','supergroup'}))
-    async def multi_open(m):
+    @multi.message(Command('mafiagame'), F.chat.type.in_({'group','supergroup'}))
+    async def multi_open(m, actor=None):
+        actor=actor or m.from_user
         from nebulla_chat_flags import allowed
         if not allowed(m.chat.id,'mafia'): return await m.answer('Мафію вимкнено в цій групі.')
         if m.chat.id in rooms:
@@ -471,7 +472,7 @@ def install(dp,owner):
         if m.chat.id in rooms: return
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/')]])
         cfg=group_settings(m.chat.id)
-        room={'settings':cfg,'token':token,'host':m.from_user.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
+        room={'settings':cfg,'token':token,'host':actor.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
         rooms[m.chat.id]=room
         try:
             msg=await mafia_answer(m,lobby_text(room),reply_markup=markup,parse_mode='HTML')
@@ -1067,3 +1068,4 @@ def install(dp,owner):
         return await handler(event,data)
     dp.message.outer_middleware(mafia_start_middleware)
     dp.include_router(multi)
+    return multi_open
