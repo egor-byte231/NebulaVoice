@@ -1403,6 +1403,33 @@ async def broadcast_action(c:CallbackQuery):
     finally:
         broadcast_running=False
 
+mafia_now_lock=asyncio.Lock()
+
+@dp.message(Command('mafianow'),F.chat.type=='private',F.from_user.id==OWNER)
+async def mafia_now(m:Message):
+    if mafia_now_lock.locked(): return await m.answer('Запрошення вже надсилаються.')
+    async with mafia_now_lock:
+        chats={r[0] for r in db.execute('SELECT chat FROM broadcast_chats WHERE chat<0')}
+        chats.update(r[0] for r in db.execute('SELECT chat FROM text_groups WHERE chat<0'))
+        chats.update(r[0] for r in db.execute('SELECT DISTINCT chat FROM group_overview_daily WHERE chat<0'))
+        membership=dict(db.execute('SELECT chat,present FROM publication_membership'))
+        chats.update(chat for chat,present in membership.items() if present and chat<0)
+        chats.difference_update(chat for chat,present in membership.items() if not present)
+        ok=failed=skipped=0
+        for chat in sorted(chats):
+            try:
+                info=await bot.get_chat(chat)
+                if info.type not in ('group','supergroup'):
+                    skipped+=1
+                    continue
+                await bot.send_message(chat,'🎭 Хто сьогодні готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.')
+                ok+=1
+            except Exception:
+                failed+=1
+                logging.warning('Manual Mafia invitation failed for %s',chat)
+            await asyncio.sleep(.15)
+        await m.answer(f'🎭 Запрошення: надіслано {ok}, помилок {failed}, пропущено {skipped}.')
+
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.forward_origin)
 async def diag_forward(m:Message):
     origin=m.forward_origin
