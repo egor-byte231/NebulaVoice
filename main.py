@@ -42,7 +42,7 @@ from nebulla_whoami import install as install_whoami
 from nebulla_truth_dare import install as install_truth_dare
 from nebulla_words import install as install_words
 
-GAME_DOCS = "https://nebulla-mafia.duckdns.org/games/"
+from nebulla_game_format import GAME_DOCS
 GAMES = {
     "mafia": ("🎭 Мафія", "mafia.html", *install_mafia(dp, OWNER)),
     "whoami": ("❓ Хто я?", "whoami.html", *install_whoami(dp, OWNER)),

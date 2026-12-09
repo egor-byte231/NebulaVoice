@@ -12,7 +12,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
-from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
+from nebulla_game_format import (pin_game_card, player_link, player_quote, send_game_card,
+                                 settings_back_key, settings_with_back, unpin_game_card)
 from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
                                   open_registration, release_game)
 from whoami_categories import CATEGORIES, choose_characters, enabled_categories, set_category
@@ -52,6 +53,7 @@ class Game:
     characters: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lobby_id: int = 0
+    card_id: int = 0
     turn_id: int = 0
     index: int = 0
 
@@ -105,6 +107,7 @@ def install(dp, owner):
         await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
+        await unpin_game_card(bot, location[0], game.card_id)
         release_game(location[0], game)
         if not game.order:
             return await send(bot, location, title)
@@ -291,8 +294,12 @@ def install(dp, owner):
                 game.scores = dict.fromkeys(game.order, 0)
                 await query.answer()
                 await close_registration(query.bot, chat, game.lobby_id)
-                await edit(send, query.bot, location,
-                           "🎭 Гра почалася! Персонажі інших гравців у ЛС. /whoamistop — завершити.")
+                try:
+                    card = await send_game_card(query.bot, *location, "whoami")
+                except TelegramAPIError:
+                    return await finish(query.bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення про початок.")
+                game.card_id = card.message_id
+                await pin_game_card(query.bot, chat, game.card_id)
                 return await next_turn(query.bot, location, game)
             else:
                 return await query.answer()

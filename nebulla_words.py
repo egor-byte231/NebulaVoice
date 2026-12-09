@@ -14,7 +14,8 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
-from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
+from nebulla_game_format import (pin_game_card, player_link, player_quote, send_game_card,
+                                 settings_back_key, settings_with_back, unpin_game_card)
 from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
 
 GROUPS = {"group", "supergroup"}
@@ -90,6 +91,7 @@ class Game:
     scores: dict[int, int] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lobby_id: int = 0
+    card_id: int = 0
     turn_id: int = 0
     order: list[int] = field(default_factory=list)
     word: str = ""
@@ -184,6 +186,7 @@ def install(dp, owner):
         await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
+        await unpin_game_card(bot, location[0], game.card_id)
         release_game(location[0], game)
         if not game.scores:
             return await send(bot, location, title)
@@ -279,7 +282,12 @@ def install(dp, owner):
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
         await close_registration(bot, location[0], game.lobby_id)
-        await edit(send, bot, location, f"{TITLE}\nГра триває. /words_stop — завершити.")
+        try:
+            card = await send_game_card(bot, *location, "words")
+        except TelegramAPIError:
+            return await finish(bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення про початок.")
+        game.card_id = card.message_id
+        await pin_game_card(bot, location[0], game.card_id)
         touch(game)
         game.idle_timer = asyncio.create_task(idle_watch(bot, location, game))
         await advance(bot, location, game)

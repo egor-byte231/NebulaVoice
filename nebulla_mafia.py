@@ -12,7 +12,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import Counter
 from types import SimpleNamespace
-from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
+from nebulla_game_format import (pin_game_card, player_link, player_quote, send_game_card,
+                                 settings_back_key, settings_with_back, unpin_game_card)
 from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
@@ -858,6 +859,11 @@ def install(dp,owner):
         game.multiplayer=True
         completed=False
         try:
+            if not room.get('card_id'):
+                card=await send_game_card(bot,group,room.get('registration_thread'),'mafia')
+                room['card_id']=card.message_id
+                save_room(group,room)
+            await pin_game_card(bot,group,room['card_id'])
             save_room(group,room)
             for i,uid in (ids.items() if not restored else []):
                 if uid<0: continue
@@ -1104,6 +1110,7 @@ def install(dp,owner):
             await send_phase_message(bot,group,'⚠️ Помилка партії.')
             raise
         finally:
+            await unpin_game_card(bot,group,room.get("card_id"))
             if completed: delete_room(group)
             if rooms.get(group) is room: rooms.pop(group,None)
             release_game(group,room)

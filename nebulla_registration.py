@@ -12,6 +12,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import Message
 
+from nebulla_game_format import unpin_game_cards
+
 
 NOTICE_INTERVAL = 30
 EXTENSION = 30
@@ -135,6 +137,7 @@ def install(dp):
         entries = [entry for entry in _open.values() if entry.bot is bot]
         for entry in entries:
             await close_registration(bot, entry.chat, entry.message_id, delete=entry.save_deadline is None)
+        await unpin_game_cards(bot)
 
     def is_registration_pin(message):
         return (id(message.bot), message.chat.id, message.pinned_message.message_id) in _open

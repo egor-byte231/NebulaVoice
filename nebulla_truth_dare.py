@@ -14,7 +14,8 @@ from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
-from nebulla_game_format import player_link, player_quote, settings_back_key, settings_with_back
+from nebulla_game_format import (game_card_keyboard, pin_game_card, player_link, player_quote, send_game_card,
+                                 settings_back_key, settings_with_back, unpin_game_card)
 from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
                                   open_registration, release_game)
 
@@ -195,8 +196,9 @@ def install(dp, owner):
         else:
             if game.message:
                 await quietly(bot.edit_message_reply_markup, chat_id=chat, message_id=game.message, reply_markup=None)
-            await quietly(bot.unpin_chat_message, chat, message_id=game.panel)
-            await quietly(bot.edit_message_text, text, chat_id=chat, message_id=game.panel)
+            await unpin_game_card(bot, chat, game.panel)
+            await quietly(bot.edit_message_reply_markup, chat_id=chat, message_id=game.panel,
+                          reply_markup=game_card_keyboard("truth-or-dare"))
         release_game(chat, game)
         await quietly(send, bot, room, text)
 
@@ -250,7 +252,7 @@ def install(dp, owner):
     async def start_mode_vote(bot, room, game):
         game.rules = rules(room[0])
         lobby_id = game.panel
-        panel = await send(bot, room, f"{TITLE}\nГра триває. /dare_stop — завершити.", reply_markup=INFO_KEYS)
+        panel = await send_game_card(bot, *room, "truth-or-dare", rows=INFO_KEYS.inline_keyboard)
         try:
             msg = await send(bot, room, "🗳 Хто задаватиме питання та дії? Голосування триває 15 секунд.",
                              reply_markup=mode_keys(game))
@@ -264,7 +266,7 @@ def install(dp, owner):
         game.mode_deadline = asyncio.get_running_loop().time() + MODE_VOTE_SECONDS
         schedule(game, room, MODE_VOTE_SECONDS, lambda: close_mode_vote(bot, room, game))
         await close_registration(bot, room[0], lobby_id)
-        await quietly(bot.pin_chat_message, room[0], game.panel, disable_notification=True)
+        await pin_game_card(bot, room[0], game.panel)
 
     async def expire_lobby(bot, room, game):
         if len(game.players) >= 2:
@@ -277,8 +279,10 @@ def install(dp, owner):
     async def deliver_prompt(bot, room, game, label, content, replacements, asker=None):
         task = "Питання для вас" if game.kind == "truth" else "Дія для вас"
         author = f"\nЗадав: {game.mention(asker)}" if asker is not None else ""
+        instruction = ("Виконайте дію й надішліть результат реплаєм на це повідомлення бота."
+                       if game.kind == "dare" else "Надішліть відповідь реплаєм на це повідомлення бота.")
         text = (f"{label}\n\n{game.mention(game.current)}, {task.lower()}:\n<blockquote>{html.escape(content)}</blockquote>{author}"
-                "\n\nНадішліть відповідь реплаєм на це повідомлення бота.")
+                f"\n\n{instruction}")
         markup = keyboard([("🔄 Замінити", "replace")]) if replacements else None
         msg = await send(bot, room, text, reply_markup=markup, parse_mode="HTML")
         old, game.message = game.message, msg.message_id
