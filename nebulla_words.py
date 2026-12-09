@@ -4,8 +4,11 @@ import asyncio
 import html
 import logging
 import random
+import sqlite3
 import unicodedata
+from contextlib import closing
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from aiogram import F
 from aiogram.exceptions import TelegramAPIError
@@ -18,36 +21,34 @@ LOBBY_SECONDS = 120
 TURN_SECONDS = 60
 MAX_PLAYERS = 20
 
-WORDS = """
-абрикос автобус акваріум альбом апельсин аркуш арфа балкон банан барабан
-башта бджола берег береза бібліотека блискавка блокнот борщ бочка браслет
-будильник буряк білка валіза ведмідь велосипед вентилятор весло виделка
-виноград вишня вогнище вокзал вовк водоспад волейбол вулкан вікно галерея
-гамак гаманець гарбуз гвинт глибина глина глобус гніздо годинник голка
-горобець горіх гроза груша губка гусак гітара двері дзеркало дим диван
-диригент дисплей дощ дракон драбина дятел екран ескалатор жирафа журнал
-жук замок парасолька зебра зірка зошит зубр кавун калина календар камін
-камера канат капелюх картопля карусель каструля кінотеатр кит клавіатура
-ключ ковдра ковзанка козак колодязь компас конверт конструктор коридор
-корона кошик кран крокодил кропива кухоль лава ластівка лелека лимон
-лис ліхтар ліфт літак ліжко ложка лопата лось луна магніт маяк медуза
-метелик метро миша мило млин молоток монета море морозиво міст місяць
-навушники намет намисто небо ножиці ножик носоріг окуляри олівець острів
-павич павук палац пальма паркан паровоз пасіка печера печиво піаніно
-пінгвін пісок піч плакат планшет пляшка подушка пожежник полиця помідор
-поштівка праска причал пряник пустеля радіо ракета равлик райдуга
-речення рибалка риба ринок ріжок ромашка рукавиця рушник рюкзак сад
-самокат санчата свічка серветка скарб скейтборд скрипка слон смородина
-сніговик собака сова соняшник степ стежка стілець сходи театр телефон
-телескоп тигр торт трактор тролейбус туман тюлень тюльпан удочка
-узбережжя фартух феєрверк флейта фонтан футбол халат хамелеон хатина
-хмара холодильник цегла цукерка чайник чайка черепаха черешня чобіт
-човен шапка шахи шишка шкарпетка шоколад шпак штори щітка яблуко якір
-""".split()
+WORDS = tuple(Path(__file__).with_name("words_uk.txt").read_text(encoding="utf-8").split())
+WORD_SET = frozenset(WORDS)
+APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'"})
 
 
 def normalize(text):
-    return unicodedata.normalize("NFC", text).strip().strip(".,!?…:;«»\"()").strip().casefold()
+    return unicodedata.normalize("NFC", text).strip().strip(".,!?…:;«»\"()").strip().casefold().translate(APOSTROPHES)
+
+
+def draw_word(chat_id, previous=None):
+    # Serialize draws across sessions and across forum topics in the same chat.
+    with closing(sqlite3.connect("state.db", timeout=5)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS words_group_history (
+            chat_id INTEGER NOT NULL,
+            word TEXT NOT NULL,
+            PRIMARY KEY (chat_id, word)
+        )""")
+        db.execute("BEGIN IMMEDIATE")
+        used = {word for word, in db.execute(
+            "SELECT word FROM words_group_history WHERE chat_id = ?", (chat_id,)
+        )}
+        available = WORD_SET - used
+        if not available:
+            db.execute("DELETE FROM words_group_history WHERE chat_id = ?", (chat_id,))
+            available = WORD_SET - {previous}
+        word = random.choice(tuple(available))
+        db.execute("INSERT INTO words_group_history (chat_id, word) VALUES (?, ?)", (chat_id, word))
+        return word
 
 
 def keyboard(*rows):
@@ -73,7 +74,7 @@ class Game:
     lobby_id: int = 0
     turn_id: int = 0
     order: list[int] = field(default_factory=list)
-    words: list[str] = field(default_factory=list)
+    word: str = ""
     index: int = 0
     deadline: float = 0
     timer: asyncio.Task | None = None
@@ -155,12 +156,17 @@ def install(dp, owner):
         except TelegramAPIError:
             return await finish(bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення ходу.")
         game.turn_id = turn.message_id
+        try:
+            game.word = await asyncio.to_thread(draw_word, location[0])
+        except sqlite3.Error:
+            logging.exception("Could not draw a Words game word")
+            return await finish(bot, location, game, "Гру завершено. Бот не зміг вибрати слово.")
         schedule(location, game, TURN_SECONDS, lambda: resolve(bot, location, game))
 
     async def resolve(bot, location, game, guesser=None):
         cancel_timer(game)
         turn, game.turn_id = game.turn_id, 0
-        word = game.words[game.index]
+        word, game.word = game.word, ""
         game.index += 1
         await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=turn, reply_markup=None)
         if guesser is not None:
@@ -174,7 +180,6 @@ def install(dp, owner):
     async def start(bot, location, game):
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
-        game.words = random.sample(WORDS, len(WORDS))
         await edit(bot.edit_message_text, f"{TITLE}\nГра триває. /words_stop — завершити.",
                    chat_id=location[0], message_id=game.lobby_id)
         await advance(bot, location, game)
@@ -222,13 +227,15 @@ def install(dp, owner):
                     return await query.answer("Цей хід уже закінчився.", show_alert=True)
                 if uid != game.order[game.index]:
                     return await query.answer("Слово доступне лише тому, хто його пояснює.", show_alert=True)
-                word = game.words[game.index]
+                word = game.word
                 if action == "show":
                     return await query.answer(f"Ваше слово: {word}", show_alert=True)
-                if len(game.words) <= len(game.order):
-                    return await query.answer("У цій партії закінчились слова для заміни.", show_alert=True)
-                new_word = game.words.pop()
-                game.words[game.index] = new_word
+                try:
+                    new_word = await asyncio.to_thread(draw_word, location[0], word)
+                except sqlite3.Error:
+                    logging.exception("Could not replace a Words game word")
+                    return await query.answer("Не вдалося замінити слово. Спробуйте ще раз.", show_alert=True)
+                game.word = new_word
                 return await query.answer(f"Ви змінили слово: {word} на {new_word}", show_alert=True)
             if game.order or mid != game.lobby_id:
                 return await query.answer("Реєстрацію закрито.")
@@ -257,12 +264,12 @@ def install(dp, owner):
 
     async def is_correct(message):
         game = games.get(room(message))
-        if not game or not game.turn_id or not message.from_user or message.sender_chat:
+        if not game or not game.turn_id or not game.word or not message.from_user or message.sender_chat:
             return False
         uid = message.from_user.id
         return (uid in game.players and uid != game.order[game.index]
                 and asyncio.get_running_loop().time() < game.deadline
-                and normalize(message.text) == game.words[game.index])
+                and normalize(message.text) == game.word)
 
     @dp.message(F.chat.type.in_(GROUPS), F.text, is_correct)
     async def guess(message):
