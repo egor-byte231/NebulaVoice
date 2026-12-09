@@ -5661,6 +5661,9 @@ def rich_stats_html(body,parse_mode=None):
     return blocks[0]+('<details open><summary>📊 Детальна статистика</summary>'+''.join(blocks[1:])+'</details>' if len(blocks)>1 else '') if blocks else '<p>Немає даних</p>'
 
 async def rich_stats_send(message,body,parse_mode=None,reply_markup=None,edit=False,reply=False,extra_html='',custom_html=None):
+    if getattr(message,'owner_web_report',False):
+        owner_web_load_report.append(str(body))
+        return
     chat_id=message if isinstance(message,int) else message.chat.id
     payload={'chat_id':chat_id,'rich_message':{'html':(custom_html if custom_html is not None else rich_stats_html(body,parse_mode))+extra_html}}
     if reply_markup is not None:
@@ -5985,6 +5988,7 @@ def owner_launch_menu():
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
+owner_web_load_report=[]
 owner_web_broadcast=None
 owner_web_broadcast_task=None
 owner_web_broadcast_status=''
@@ -6076,11 +6080,13 @@ async def owner_panel_action(action, payload=None):
             if load_task and not load_task.done(): return view(owner_web_load_status or 'Тест уже триває.',load_menu())
             if load_config['mode']=='selected' and not load_config['routes']: return view('Вибери модель.',load_menu())
             owner_web_load_status='Тест запускається…'
+            owner_web_load_report.clear()
             class WebProgress:
                 async def edit_text(self,body,**kwargs):
                     global owner_web_load_status
                     owner_web_load_status=body
             class WebLoadMessage:
+                owner_web_report=True
                 chat=SimpleNamespace(id=OWNER,type='private')
                 async def answer(self,body,**kwargs):
                     global owner_web_load_status
@@ -6105,6 +6111,8 @@ async def owner_panel_action(action, payload=None):
         await load_action(SimpleNamespace(data=action,message=LoadPanelMessage(),answer=ack))
         if action=='owner:load' and owner_web_load_status:
             data=view(owner_web_load_status,load_menu())
+            data['poll']=bool(load_task and not load_task.done())
+            if owner_web_load_report: data['report']='\n'.join(owner_web_load_report)
             data['buttons'].insert(0,{'label':'🔄 Оновити прогрес','action':'owner:load'})
             data['buttons'].insert(1,{'label':'Скасувати тест','action':'owner:load:cancel'})
             return data
