@@ -37,6 +37,8 @@ dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
 from nebulla_mafia import install as install_mafia, is_mafia_message
 install_mafia(dp, OWNER)
+from nebulla_whoami import install as install_whoami
+install_whoami(dp, OWNER)
 from nebulla_rp import install as install_rp
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
 async def chat_manager_command(m):
