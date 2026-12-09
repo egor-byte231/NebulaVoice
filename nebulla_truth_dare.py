@@ -4,6 +4,7 @@ import asyncio
 import html
 import json
 import logging
+import time
 import random
 import sqlite3
 from dataclasses import dataclass, field, replace
@@ -14,6 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 from nebulla_game_format import player_link, player_quote
+from nebulla_registration import close_registration, open_registration
 
 GROUPS = {"group", "supergroup"}
 TURN_LIMIT = 10
@@ -184,7 +186,9 @@ def install(dp, owner):
         cancel_timer(game)
         games.pop(room, None)
         chat, _ = room
-        if game.phase != "lobby":
+        if game.phase == "lobby":
+            await close_registration(bot, chat, game.panel)
+        else:
             if game.message:
                 await quietly(bot.edit_message_reply_markup, chat_id=chat, message_id=game.message, reply_markup=None)
             await quietly(bot.unpin_chat_message, chat, message_id=game.panel)
@@ -239,20 +243,24 @@ def install(dp, owner):
 
     async def start_mode_vote(bot, room, game):
         game.rules = rules(room[0])
-        await bot.pin_chat_message(room[0], game.panel, disable_notification=True)
+        lobby_id = game.panel
+        panel = await send(bot, room, f"{TITLE}\nГра триває. /dare_stop — завершити.", reply_markup=INFO_KEYS)
         try:
             msg = await send(bot, room, "🗳 Хто задаватиме питання та дії? Голосування триває 15 секунд.",
                              reply_markup=mode_keys(game))
         except TelegramAPIError:
-            await quietly(bot.unpin_chat_message, room[0], message_id=game.panel)
+            await quietly(bot.delete_message, room[0], panel.message_id)
             raise
         game.queue = list(game.players)
         game.phase = "mode"
+        game.panel = panel.message_id
         game.message = msg.message_id
         game.mode_deadline = asyncio.get_running_loop().time() + MODE_VOTE_SECONDS
         schedule(game, room, MODE_VOTE_SECONDS, lambda: close_mode_vote(bot, room, game))
-        await quietly(bot.edit_message_text, f"{TITLE}\nГра триває. /dare_stop — завершити.",
-                      chat_id=room[0], message_id=game.panel, reply_markup=INFO_KEYS)
+        await close_registration(bot, room[0], lobby_id)
+        await quietly(bot.edit_message_text, f"{TITLE}\nРеєстрацію завершено.",
+                      chat_id=room[0], message_id=lobby_id, reply_markup=None)
+        await quietly(bot.pin_chat_message, room[0], game.panel, disable_notification=True)
 
     async def expire_lobby(bot, room, game):
         if len(game.players) >= 2:
@@ -350,7 +358,12 @@ def install(dp, owner):
             games.pop(room, None)
             raise
         game.panel = msg.message_id
-        schedule(game, room, LOBBY_SECONDS, lambda: expire_lobby(message.bot, room, game))
+        async def expire():
+            async with game.lock:
+                if games.get(room) is game and game.phase == "lobby":
+                    await expire_lobby(message.bot, room, game)
+
+        await open_registration(message.bot, *room, game.panel, time.monotonic() + LOBBY_SECONDS, expire)
 
     @dp.callback_query(F.data.startswith("td:"))
     async def callback(query):
@@ -401,7 +414,7 @@ def install(dp, owner):
                     try:
                         await start_mode_vote(query.bot, room, game)
                     except TelegramAPIError:
-                        return await query.answer("Не вдалося відкрити голосування. Перевірте права бота.", show_alert=True)
+                        return await query.answer("Не вдалося відкрити голосування. Спробуйте ще раз.", show_alert=True)
                     return await query.answer()
                 else:
                     return await query.answer()

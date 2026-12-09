@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from collections import Counter
 from types import SimpleNamespace
 from nebulla_game_format import player_link, player_quote
+from nebulla_registration import close_registration, open_registration
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
@@ -283,7 +284,7 @@ def install(dp,owner):
                 room['deadline']=time.monotonic()+max(15,room.get('deadline_wall',time.time()+120)-time.time())
                 rooms[group]=room
                 await refresh_lobby(bot,group,room)
-                asyncio.create_task(lobby_timer(bot,group,room))
+                await register_lobby(bot,group,room)
                 continue
             game=Game.__new__(Game)
             vars(game).update(room['game'])
@@ -411,12 +412,13 @@ def install(dp,owner):
             await bot.edit_message_text(chat_id=group,message_id=room['message_id'],text=lobby_text(room)+(('\n'+escape(closed)) if closed else ''),parse_mode='HTML',reply_markup=None if closed else room['join_markup'])
         except Exception: pass
     async def cleanup_lobby(bot,group,room):
+        await close_registration(bot,group,room.get("message_id"))
         for mid in set(room.get('registration_messages',[])+[room.get('message_id')]):
             if mid is None: continue
             try: await bot.delete_message(group,mid)
             except Exception: logging.warning('Cannot delete Mafia registration message %s/%s',group,mid)
     async def registration_notice(bot,group,room,body):
-        msg=await mafia_send(bot,group,body)
+        msg=await mafia_send(bot,group,body,message_thread_id=room.get("registration_thread"))
         if rooms.get(group) is room and not room.get('starting'):
             room.setdefault('registration_messages',[]).append(msg.message_id)
             save_room(group,room)
@@ -442,18 +444,16 @@ def install(dp,owner):
         save_room(group,room)
         await cleanup_lobby(bot,group,room)
         room['task']=asyncio.create_task(multi_run(bot,group,room))
-    async def lobby_timer(bot,group,room):
-        next_notice=time.monotonic()+30
-        while rooms.get(group) is room and not room.get('starting'):
-            now=time.monotonic()
-            if now>=room['deadline']:
-                await start_lobby(bot,group,room); return
-            if now>=next_notice:
-                next_notice+=30
-                remaining=max(1,int(room['deadline']-now+.999))
-                try: await registration_notice(bot,group,room,f'⏳ До кінця реєстрації залишилось {remaining} с.')
-                except Exception: pass
-            await asyncio.sleep(.25)
+    async def register_lobby(bot,group,room):
+        def save_deadline(deadline):
+            room['deadline']=deadline
+            room['deadline_wall']=time.time()+max(0,deadline-time.monotonic())
+            save_room(group,room)
+
+        await open_registration(bot,group,room.get('registration_thread'),room['message_id'],room['deadline'],
+                                lambda: start_lobby(bot,group,room),
+                                notify=lambda text: registration_notice(bot,group,room,text),
+                                save_deadline=save_deadline)
     @multi.message(Command('mafiagame'), F.chat.type.in_({'group','supergroup'}))
     async def multi_open(m, actor=None):
         actor=actor or m.from_user
@@ -471,10 +471,11 @@ def install(dp,owner):
         try:
             msg=await mafia_answer(m,lobby_text(room),reply_markup=markup,parse_mode='HTML')
             room['message_id']=msg.message_id
+            room['registration_thread']=msg.message_thread_id if msg.is_topic_message else None
             save_room(m.chat.id,room)
         except Exception:
             rooms.pop(m.chat.id,None); raise
-        asyncio.create_task(lobby_timer(m.bot,m.chat.id,room))
+        await register_lobby(m.bot,m.chat.id,room)
     test_settings={}
     def test_menu(group):
         cfg=test_settings.setdefault(group,{'count':8,'role':None})
@@ -572,16 +573,6 @@ def install(dp,owner):
         if m.from_user.id==room['host'] and room['game'] is None: return True
         member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
         return member.status in ('administrator','creator')
-    @multi.message(Command('extend'), F.chat.type.in_({'group','supergroup'}))
-    async def lobby_extend(m):
-        room=rooms.get(m.chat.id)
-        if not room or room.get('starting') or room.get('game') is not None: return
-        if rooms.get(m.chat.id) is not room or room.get('starting'): return
-        room['deadline']+=30
-        room['deadline_wall']=time.time()+max(0,room['deadline']-time.monotonic())
-        save_room(m.chat.id,room)
-        await refresh_lobby(m.bot,m.chat.id,room)
-        await registration_notice(m.bot,m.chat.id,room,'⏳ Реєстрацію продовжено на 30 секунд.')
     @multi.message(Command('stop'))
     async def lobby_stop(m):
         room=rooms.get(m.chat.id)

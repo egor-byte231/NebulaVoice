@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 import random
 import sqlite3
 import unicodedata
@@ -14,6 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 from nebulla_game_format import player_link, player_quote
+from nebulla_registration import close_registration, open_registration
 
 GROUPS = {"group", "supergroup"}
 TITLE = "🔤 Слова"
@@ -135,6 +137,7 @@ def install(dp, owner):
     async def finish(bot, location, game, title):
         cancel_timer(game)
         games.pop(location, None)
+        await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
         await edit(bot.edit_message_text, title, chat_id=location[0], message_id=game.lobby_id)
@@ -179,6 +182,7 @@ def install(dp, owner):
     async def start(bot, location, game):
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
+        await close_registration(bot, location[0], game.lobby_id)
         await edit(bot.edit_message_text, f"{TITLE}\nГра триває. /words_stop — завершити.",
                    chat_id=location[0], message_id=game.lobby_id)
         await advance(bot, location, game)
@@ -201,11 +205,14 @@ def install(dp, owner):
         game.lobby_id = lobby.message_id
 
         async def expire():
-            if len(game.players) >= 2:
-                return await start(message.bot, location, game)
-            await finish(message.bot, location, game, "Реєстрацію закрито: потрібно щонайменше 2 учасники.")
+            async with game.lock:
+                if games.get(location) is not game or game.order:
+                    return
+                if len(game.players) >= 2:
+                    return await start(message.bot, location, game)
+                await finish(message.bot, location, game, "Реєстрацію закрито: потрібно щонайменше 2 учасники.")
 
-        schedule(location, game, LOBBY_SECONDS, expire)
+        await open_registration(message.bot, *location, game.lobby_id, time.monotonic() + LOBBY_SECONDS, expire)
 
     @dp.callback_query(F.data.startswith("words:"))
     async def callback(query):

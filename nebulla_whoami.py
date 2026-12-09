@@ -3,6 +3,7 @@
 import asyncio
 import html
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -12,6 +13,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from nebulla_game_format import player_link, player_quote
+from nebulla_registration import close_registration, open_registration
 from whoami_categories import CATEGORIES, choose_characters, enabled_categories, set_category
 
 GROUPS = {"group", "supergroup"}
@@ -50,7 +52,6 @@ class Game:
     lobby_id: int = 0
     turn_id: int = 0
     index: int = 0
-    expiry: asyncio.Task | None = None
 
     @property
     def current(self):
@@ -99,8 +100,7 @@ def install(dp, owner):
 
     async def finish(bot, location, game, title):
         games.pop(location, None)
-        if game.expiry and game.expiry is not asyncio.current_task():
-            game.expiry.cancel()
+        await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
         await edit(bot.edit_message_text, title, chat_id=location[0], message_id=game.lobby_id)
@@ -179,12 +179,11 @@ def install(dp, owner):
         game.lobby_id = lobby.message_id
 
         async def expire():
-            await asyncio.sleep(120)
             async with game.lock:
                 if games.get(location) is game and not game.order:
                     await finish(message.bot, location, game, "Реєстрацію завершено. Запустіть /whoami знову.")
 
-        game.expiry = asyncio.create_task(expire())
+        await open_registration(message.bot, *location, game.lobby_id, time.monotonic() + 120, expire)
 
     @dp.callback_query(F.data.startswith("wa:"))
     async def callback(query: CallbackQuery):
@@ -251,8 +250,8 @@ def install(dp, owner):
                     return await query.answer("Замало персонажів. Увімкніть більше категорій.", show_alert=True)
                 game.order = list(game.players)
                 game.scores = dict.fromkeys(game.order, 0)
-                game.expiry.cancel()
                 await query.answer()
+                await close_registration(query.bot, chat, game.lobby_id)
                 await edit(query.message.edit_text, "🎭 Гра почалася! Персонажі інших гравців у ЛС. /whoamistop — завершити.")
                 return await next_turn(query.bot, location, game)
             else:

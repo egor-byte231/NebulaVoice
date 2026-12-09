@@ -35,6 +35,8 @@ import nebulla_join_protection as join_protection
 dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'group', 'supergroup'}))
 dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
+from nebulla_registration import install as install_registration
+install_registration(dp)
 from nebulla_mafia import install as install_mafia, is_mafia_message
 open_mafia = install_mafia(dp, OWNER)
 from nebulla_whoami import install as install_whoami
