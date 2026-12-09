@@ -36,9 +36,35 @@ dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'gr
 dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
 from nebulla_mafia import install as install_mafia, is_mafia_message
-install_mafia(dp, OWNER)
+open_mafia = install_mafia(dp, OWNER)
 from nebulla_whoami import install as install_whoami
-install_whoami(dp, OWNER)
+open_whoami = install_whoami(dp, OWNER)
+
+@dp.message(Command('game'), F.chat.type.in_({'group','supergroup'}))
+async def game_menu(m:Message):
+    if not m.from_user: return
+    uid=m.from_user.id
+    await m.answer('🎮 Nebulla Games\n\nОбери гру:',reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='🎭 Мафія',callback_data=f'gamepick:mafia:{uid}')],
+        [InlineKeyboardButton(text='❓ Хто я?',callback_data=f'gamepick:whoami:{uid}')],
+        [InlineKeyboardButton(text='❌ Закрити',callback_data=f'gamepick:close:{uid}')]
+    ]))
+
+@dp.callback_query(F.data.startswith('gamepick:'))
+async def game_pick(c):
+    if not c.message: return await c.answer()
+    _, choice, uid = c.data.split(':')
+    if str(c.from_user.id)!=uid: return await c.answer('Відкрий власне меню /game',show_alert=True)
+    if choice not in ('mafia','whoami','close'): return await c.answer()
+    await c.answer()
+    try:
+        await c.message.delete()
+    except Exception:
+        try: await c.message.edit_reply_markup(reply_markup=None)
+        except Exception: pass
+    if choice=='mafia': await open_mafia(c.message,actor=c.from_user)
+    elif choice=='whoami': await open_whoami(c.message,actor=c.from_user)
+
 from nebulla_rp import install as install_rp
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
 async def chat_manager_command(m):
@@ -684,7 +710,7 @@ HELP_PAGES={
 'mini':('📱 Mini App','Відкривай Mini App кнопкою нижче або під повідомленнями бота. Там можна переглядати статистику, ліміти, доступні налаштування та бонуси.'),
 'privacy':('🔒 Приватність','Для роботи ШІ контекст може передаватися зовнішнім API. Не публікуй конфіденційні дані. Бот може обліковувати активність, вступ і вихід учасників групи та зберігати контекст діалогів.'),
 'commands':('📋 Основні команди','/start — початок роботи.\n/help — це меню.\n/detect — перевірка контенту на ШІ через SynthID.\nнайти назва пісні — пошук аудіофайлу.\n/limit — ліміти.\n/ai_stats — особиста статистика у ЛС.\n/premium — особистий Premium.\n/paysupport — підтримка платежів у ЛС.'),
-'mafia':('🎭 Nebulla Mafia',"Місто засинає. Мафія виходить на полювання. Знайди ворогів або перехитри місто!\n\n🎮 ЯК ПОЧАТИ ГРУ\n/mafiagame або /game — відкрити реєстрацію в групі.\nНатисни кнопку вступу та відкрий бота в ЛС, щоб отримати роль і робити нічні ходи.\n/extend — додати 30 секунд до реєстрації. Доступно всім.\n\n🌙 ЯК ПРОХОДИТЬ ПАРТІЯ\nНіч — таємні дії персонажів.\nДень — обговорення підозрюваних.\nГолосування — вибір кандидата на суд.\nСуд Лінча — рішення міста щодо кандидата.\n\n👤 ПРОФІЛЬ ГРАВЦЯ\n/mafiaprofile — статистика та досягнення.\n/lastword текст — останнє слово в ЛС після вибуття, якщо функцію увімкнено.\n\n🛡 КЕРУВАННЯ ГРОЮ\n/mafiasettings — налаштування таймерів, AFK, рейтингу та інших параметрів (адміністратори).\n/stop — зупинити гру (адміністратор); організатор може скасувати реєстрацію.\n\n🐛 ЗНАЙШОВ ПОМИЛКУ?\n/mafiabug текст помилки — надіслати звіт власнику. Гра перебуває на стадії розробки."),
+'mafia':('🎭 Nebulla Mafia',"Місто засинає. Мафія виходить на полювання. Знайди ворогів або перехитри місто!\n\n🎮 ЯК ПОЧАТИ ГРУ\n/mafiagame — відкрити реєстрацію в групі.\nНатисни кнопку вступу та відкрий бота в ЛС, щоб отримати роль і робити нічні ходи.\n/extend — додати 30 секунд до реєстрації. Доступно всім.\n\n🌙 ЯК ПРОХОДИТЬ ПАРТІЯ\nНіч — таємні дії персонажів.\nДень — обговорення підозрюваних.\nГолосування — вибір кандидата на суд.\nСуд Лінча — рішення міста щодо кандидата.\n\n👤 ПРОФІЛЬ ГРАВЦЯ\n/mafiaprofile — статистика та досягнення.\n/lastword текст — останнє слово в ЛС після вибуття, якщо функцію увімкнено.\n\n🛡 КЕРУВАННЯ ГРОЮ\n/mafiasettings — налаштування таймерів, AFK, рейтингу та інших параметрів (адміністратори).\n/stop — зупинити гру (адміністратор); організатор може скасувати реєстрацію.\n\n🐛 ЗНАЙШОВ ПОМИЛКУ?\n/mafiabug текст помилки — надіслати звіт власнику. Гра перебуває на стадії розробки."),
 'admin':('🛡 Адміністрація групи','Команди діють у поточній групі. Обери підрозділ.'),
 'admin_ai':('🤖 Керування ШІ','/ai_on — увімкнути текстовий ШІ.\n/ai_off — вимкнути ШІ та очистити історію.\n/ai_stats — статистика ШІ групи.'),
 'admin_activity':('🎲 Активність групи','/questions_on — увімкнути автоматичні запитання.\n/questions_off — вимкнути їх. Глобальний графік задає власник бота.'),
@@ -718,7 +744,7 @@ HELP_PAGES.update({
 'commands':('📋 Команди Nebulla','Обери категорію команд.'),
 'cmd_ai':('🤖 ШІ та транскрипція','Голосове повідомлення або відеокружечок — транскрипція.\n@Nebulavcbot або Reply — запит до ШІ.\n/detect — перевірка контенту на ШІ.\n/ai_stats — статистика.'),
 'cmd_music':('🎵 Музика','найти назва пісні — пошук аудіо.\n/webapp — музичний застосунок.'),
-'cmd_mafia':('🎭 Мафія','/mafiagame або /game — почати реєстрацію.\n/mafiaprofile — профіль гравця.\n/lastword текст — останнє слово.\n/extend — продовжити реєстрацію.\n/mafiabug текст — повідомити про помилку.'),
+'cmd_mafia':('🎭 Мафія','/mafiagame — почати реєстрацію.\n/mafiaprofile — профіль гравця.\n/lastword текст — останнє слово.\n/extend — продовжити реєстрацію.\n/mafiabug текст — повідомити про помилку.'),
 'cmd_rp':('💞 РП-команди','Напиши РП-дію у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, послати.'),
 'cmd_social':('🌌 Social','/social — застосунок.\nзп — зарплата.\nбаланс — баланс N-Coins.'),
 'cmd_activity':('🏆 Активність','топ — добовий рейтинг поточної групи.'),
@@ -1458,7 +1484,7 @@ async def mafia_now(m:Message):
                     await refresh()
                     continue
                 names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
-                await bot.send_message(chat,'🎭 '+names+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /game.',parse_mode='HTML')
+                await bot.send_message(chat,'🎭 '+names+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /mafiagame.',parse_mode='HTML')
                 invite_history(chat,[uid for uid,_,_ in selected])
                 ok+=1
                 details.append(f'✅ {title} ({chat}) — тегів: {len(selected)}')
