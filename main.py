@@ -5984,11 +5984,12 @@ def owner_launch_menu():
     if not miniapp.url: return owner_menu()
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
+owner_web_load_status=''
 owner_web_broadcast=None
 owner_web_broadcast_task=None
 owner_web_broadcast_status=''
 async def owner_panel_action(action, payload=None):
-    global owner_web_broadcast,owner_web_broadcast_task,owner_web_broadcast_status
+    global owner_web_broadcast,owner_web_broadcast_task,owner_web_broadcast_status,owner_web_load_status,load_task
     payload=payload or {}
     def view(body,keyboard=None):
         import html as html_lib
@@ -6071,12 +6072,42 @@ async def owner_panel_action(action, payload=None):
                 captured.update(view(body,kwargs.get('reply_markup')))
                 return await bot.send_message(OWNER,body,**kwargs)
         async def ack(*args,**kwargs): pass
+        if action=='owner:load:run' and load_config['kind']=='text':
+            if load_task and not load_task.done(): return view(owner_web_load_status or 'Тест уже триває.',load_menu())
+            if load_config['mode']=='selected' and not load_config['routes']: return view('Вибери модель.',load_menu())
+            owner_web_load_status='Тест запускається…'
+            class WebProgress:
+                async def edit_text(self,body,**kwargs):
+                    global owner_web_load_status
+                    owner_web_load_status=body
+            class WebLoadMessage:
+                chat=SimpleNamespace(id=OWNER,type='private')
+                async def answer(self,body,**kwargs):
+                    global owner_web_load_status
+                    owner_web_load_status=body
+                    return WebProgress()
+            async def execute():
+                global owner_web_load_status
+                try: await run_load_test(WebLoadMessage(),{**load_config,'routes':sorted(load_config['routes'])})
+                except asyncio.CancelledError:
+                    owner_web_load_status='Тест скасовано.'
+                    raise
+                except Exception:
+                    logging.exception('Owner web load test failed')
+                    owner_web_load_status='Помилка тесту. Перевір логи.'
+            load_task=asyncio.create_task(execute())
+            return await owner_panel_action('owner:load')
         if action=='owner:load:run':
-            # Real test progress remains in the owner's private Telegram chat.
+            # Audio upload still uses the existing Telegram workflow.
             msg=await bot.send_message(OWNER,'⚡ Запуск тесту з Owner Panel')
             await load_action(SimpleNamespace(data=action,message=msg,answer=ack))
             return view('Перевір особисті повідомлення бота: там прогрес або запит тестового аудіо.',load_menu())
         await load_action(SimpleNamespace(data=action,message=LoadPanelMessage(),answer=ack))
+        if action=='owner:load' and owner_web_load_status:
+            data=view(owner_web_load_status,load_menu())
+            data['buttons'].insert(0,{'label':'🔄 Оновити прогрес','action':'owner:load'})
+            data['buttons'].insert(1,{'label':'Скасувати тест','action':'owner:load:cancel'})
+            return data
         return captured or view('⚡ Тест навантаження',load_menu())
     if action=='owner:back': return await owner_panel_action('home')
     if action=='owner:stats': return view(report(),stats_menu())
