@@ -5984,7 +5984,12 @@ def owner_launch_menu():
     if not miniapp.url: return owner_menu()
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
-async def owner_panel_action(action):
+owner_web_broadcast=None
+owner_web_broadcast_task=None
+owner_web_broadcast_status=''
+async def owner_panel_action(action, payload=None):
+    global owner_web_broadcast,owner_web_broadcast_task,owner_web_broadcast_status
+    payload=payload or {}
     def view(body,keyboard=None):
         import html as html_lib
         plain=html_lib.unescape(re.sub(r'</?(?:b|i|u|s|code|pre|blockquote|a)(?:\s[^>]*)?>','',str(body)))
@@ -6002,6 +6007,46 @@ async def owner_panel_action(action):
             row=conn.execute('SELECT enabled FROM mafia_invite_config WHERE id=1').fetchone()
         on=bool(row[0]) if row else True
         return {'text':'Запрошення Mafia: '+('увімкнено' if on else 'вимкнено'),'buttons':[{'label':'Вимкнути' if on else 'Увімкнути','action':'invites:off' if on else 'invites:on'},{'label':'⬅️ Головна','action':'home'}]}
+    if action=='owner:broadcast':
+        return {**view(owner_web_broadcast_status or 'Створи текстове оповіщення.'),'broadcast_form':True}
+    if action=='broadcast:preview':
+        if broadcast_running or (owner_web_broadcast_task and not owner_web_broadcast_task.done()): return view('Розсилка вже триває.')
+        try:
+            raw=payload.get('body','')
+            hours=float(payload.get('hours',0))
+            if not isinstance(raw,str) or not raw.strip() or len(raw.encode('utf-16-le'))//2>3700 or not 0<=hours<=720: raise ValueError()
+            body,entities=broadcast_parse_links(raw,[])
+        except (ValueError,TypeError): return view('Некоректний текст або час закріплення.')
+        nonce=secrets.token_hex(16)
+        owner_web_broadcast={'nonce':nonce,'stage':'preview','body':body,'entities':entities,'kind':'text','pin_hours':hours}
+        group_body,_=broadcast_body(owner_web_broadcast,hours,time.time()+hours*3600)
+        return {'text':'Групи:\n'+group_body+'\n\nОсобисті повідомлення:\n'+body,'buttons':[{'label':'Підтвердити глобальну розсилку','action':'broadcast:confirm:'+nonce},{'label':'Скасувати','action':'broadcast:discard'}]}
+    if action=='broadcast:discard':
+        owner_web_broadcast=None
+        return await owner_panel_action('owner:broadcast')
+    if action.startswith('broadcast:confirm:'):
+        if not owner_web_broadcast or action.rsplit(':',1)[-1]!=owner_web_broadcast['nonce'] or broadcast_running or (owner_web_broadcast_task and not owner_web_broadcast_task.done()): return view('Чернетка недоступна або розсилка вже триває.')
+        draft=owner_web_broadcast
+        owner_web_broadcast=None
+        owner_web_broadcast_status='Розсилку запущено.'
+        async def deliver():
+            global broadcast_draft,owner_web_broadcast_status
+            from types import SimpleNamespace
+            class BroadcastMessage:
+                chat=SimpleNamespace(id=OWNER,type='private')
+                async def edit_reply_markup(self,**kwargs): pass
+                async def answer(self,body,**kwargs):
+                    global owner_web_broadcast_status
+                    owner_web_broadcast_status=body
+                    return await bot.send_message(OWNER,body,**kwargs)
+            async def ack(*args,**kwargs): pass
+            broadcast_draft=draft
+            try: await broadcast_action(SimpleNamespace(data='broadcast:send:'+draft['nonce'],message=BroadcastMessage(),answer=ack))
+            except Exception:
+                logging.exception('Owner web broadcast failed')
+                owner_web_broadcast_status='Помилка розсилки; перевір логи.'
+        owner_web_broadcast_task=asyncio.create_task(deliver())
+        return await owner_panel_action('owner:broadcast')
     if action=='owner:back': return await owner_panel_action('home')
     if action=='owner:stats': return view(report(),stats_menu())
     if action=='owner:server': return view(await server_status_text())
