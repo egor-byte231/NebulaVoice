@@ -26,6 +26,7 @@ MAX_PLAYERS = 20
 LOBBY_SECONDS = 120
 VOTE_SECONDS = 30
 MODE_VOTE_SECONDS = 15
+CHOICE_SECONDS = 60
 UNLIMITED = -1
 REPLACEMENT_OPTIONS = (UNLIMITED, 0, 1, 2, 3)
 TITLE = "🎲 Правда чи дія"
@@ -221,11 +222,14 @@ def install(dp, owner):
                           parse_mode="HTML")
         if not game.queue:
             return await finish(bot, room, game, f"🏁 Правда чи дія завершено. У всіх по {TURN_LIMIT} ходів.")
-        msg = await send(bot, room, f"{game.mention(game.current)}, оберіть «Правда» або «Дія».",
+        msg = await send(bot, room, f"{game.mention(game.current)}, оберіть «Правда» або «Дія».\n"
+                         f"Якщо не оберете за {CHOICE_SECONDS} с, бот вибере випадково.",
                          reply_markup=CHOICE_KEYS, parse_mode="HTML")
         game.message = msg.message_id
         game.replacements = game.rules.replacements
         game.phase = "choice"
+        schedule(game, room, CHOICE_SECONDS,
+                 lambda: prompt(bot, room, game, random.choice(tuple(ICONS)), game.replacements))
 
     def mode_keys(game):
         votes = list(game.mode_votes.values())
@@ -285,6 +289,7 @@ def install(dp, owner):
                 f"\n\n{instruction}")
         markup = keyboard([("🔄 Замінити", "replace")]) if replacements else None
         msg = await send(bot, room, text, reply_markup=markup, parse_mode="HTML")
+        cancel_timer(game)
         old, game.message = game.message, msg.message_id
         game.replacements = replacements
         game.prompt_text = content
@@ -298,6 +303,7 @@ def install(dp, owner):
             msg = await send(bot, room,
                              f"{game.mention(game.asker)}, задайте {task} для {game.mention(game.current)}. "
                              "Надішліть завдання реплаєм на це повідомлення бота.", parse_mode="HTML")
+            cancel_timer(game)
             old, game.message = game.message, msg.message_id
             game.replacements = replacements
             game.phase = "ask"
