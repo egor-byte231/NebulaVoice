@@ -39,10 +39,11 @@ def install(dp, owner):
         if not await admin(m.bot,m.chat.id,m.from_user.id): return await m.answer("Лише адміністратори.")
         await m.answer("⚙️ Категорії гри Хто я?",reply_markup=settings(m.chat.id))
     @dp.message(Command("whoami"), F.chat.type.in_({"group","supergroup"}))
-    async def start(m):
+    async def start(m, actor=None):
+        actor=actor or m.from_user
         chat=m.chat.id
         if chat in games: return await m.answer("Гра вже відкрита.")
-        g={"host":m.from_user.id,"users":{},"phase":"lobby","serial":0}
+        g={"host":actor.id,"users":{},"phase":"lobby","serial":0}
         games[chat]=g
         msg=await m.answer("🎭 Хто я?\nРеєстрація: 2–20 гравців.\nУчасники: 0\nВідкрийте бота в ЛС перед вступом.",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")],[("⚙️ Категорії","wa:settings")]))
         g["message"]=msg.message_id
@@ -127,3 +128,4 @@ def install(dp, owner):
         g=games.get(m.chat.id)
         if g and (m.from_user.id==g["host"] or await admin(m.bot,m.chat.id,m.from_user.id)):
             games.pop(m.chat.id,None); await m.answer("Гру завершено.")
+    return start
