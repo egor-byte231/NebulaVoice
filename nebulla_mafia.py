@@ -262,8 +262,9 @@ def install(dp,owner):
         await mafia_answer(m,f'🎭 Профіль Mafia\nРейтинг: {r}\nПеремоги: {w}\nПоразки: {l}\nНічиї: {d}\nСерія: {st} (рекорд {b})\nНайчастіша роль: '+(role[0] if role else '—')+'\n🏅 Досягнення: '+(', '.join(achievements) or 'поки немає'))
     async def multi_top(m):
         with stats_db() as db:
-            rows=db.execute('SELECT name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
-        await mafia_answer(m,'🏆 Рейтинг Nebulla Mafia\n'+('\n'.join(f'{i}. {name} — {rating} ({wins} перемог)' for i,(name,rating,wins) in enumerate(rows,1)) or 'Поки немає завершених партій.'))
+            rows=db.execute('SELECT uid,name,rating,wins FROM mafia_stats ORDER BY rating DESC,wins DESC,uid LIMIT 10').fetchall()
+        ranking=player_quote([f'{i}. {player_link(name,uid)} — {rating} ({wins} перемог)' for i,(uid,name,rating,wins) in enumerate(rows,1)],html=True) if rows else 'Поки немає завершених партій.'
+        await mafia_answer(m,'🏆 Рейтинг Nebulla Mafia\n'+ranking,parse_mode='HTML')
     def save_room(group,room):
         data={k:v for k,v in room.items() if k not in ('task','game','phase_token','options','join_markup','vote_messages')}
         data['game']=vars(room['game']) if room['game'] is not None else None
@@ -291,21 +292,21 @@ def install(dp,owner):
             room['task']=asyncio.create_task(multi_run(bot,group,room,restored=True))
     multi.startup.register(restore_multi)
     invite_phrases = [
-        '🎭 {users}, давайте зіграємо партію в мафію! /game',
-        '🌙 {users}, як щодо того, щоб зіграти в мафію? /game',
-        '🕵️ {users}, може, зіграємо сьогодні в мафію? /game',
-        '🎩 {users}, запрошую вас зіграти партію в мафію! /game',
-        '😏 {users}, давно не грали в мафію. Може, виправимо це? /game',
-        '🔥 {users}, збирайте друзів і погнали грати в мафію! /game',
-        '👀 {users}, є бажання зіграти в мафію? /game',
-        '🖤 {users}, пропоную зіграти кілька партій у мафію! /game',
-        '🎮 {users}, хто готовий зіграти в мафію? /game',
-        '🍿 {users}, нудьгуєте? Давайте зіграємо в мафію! /game',
-        '😈 {users}, настав час зіграти в мафію та перевірити свої навички! /game',
-        '🃏 {users}, як вам ідея зіграти партію в мафію? /game',
-        '🌃 {users}, давайте проведемо час за грою в мафію! /game',
-        '⚡ {users}, відкладайте справи, час грати в мафію! /game',
-        '🏆 {users}, зіграємо в мафію та дізнаємося, хто з вас найхитріший? /game',
+        '🎭 давайте зіграємо партію в мафію! /game',
+        '🌙 як щодо того, щоб зіграти в мафію? /game',
+        '🕵️ може, зіграємо сьогодні в мафію? /game',
+        '🎩 запрошую вас зіграти партію в мафію! /game',
+        '😏 давно не грали в мафію. Може, виправимо це? /game',
+        '🔥 збирайте друзів і погнали грати в мафію! /game',
+        '👀 є бажання зіграти в мафію? /game',
+        '🖤 пропоную зіграти кілька партій у мафію! /game',
+        '🎮 хто готовий зіграти в мафію? /game',
+        '🍿 нудьгуєте? Давайте зіграємо в мафію! /game',
+        '😈 настав час зіграти в мафію та перевірити свої навички! /game',
+        '🃏 як вам ідея зіграти партію в мафію? /game',
+        '🌃 давайте проведемо час за грою в мафію! /game',
+        '⚡ відкладайте справи, час грати в мафію! /game',
+        '🏆 зіграємо в мафію та дізнаємося, хто з вас найхитріший? /game',
     ]
     def invite_db():
         db=sqlite3.connect(db_path)
@@ -366,11 +367,11 @@ def install(dp,owner):
             choices=[i for i in range(len(invite_phrases)) if i not in used]
             if not choices: used=[]; choices=list(range(len(invite_phrases)))
             idx=random.choice(choices)
-            names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
+            names=player_quote([player_link(name,uid) for uid,name,_ in selected],html=True)
             with invite_db() as db:
                 claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
             if claimed:
-                body=invite_phrases[idx].format(users=names)
+                body=invite_phrases[idx]+'\n'+names
                 try:
                     msg=await mafia_send(bot,group,body,parse_mode='HTML',disable_web_page_preview=True)
                     invite_history(group,[uid for uid,_,_ in selected])

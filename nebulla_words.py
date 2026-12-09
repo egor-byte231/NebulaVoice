@@ -142,7 +142,7 @@ def install(dp, owner):
         if not game.order:
             return
         ranked = sorted(game.order, key=game.scores.get, reverse=True)
-        results = "\n".join(f"{game.mention(uid)} — {game.scores[uid]}" for uid in ranked)
+        results = player_quote([f"{game.mention(uid)} — {game.scores[uid]}" for uid in ranked], html=True)
         await send(bot, location, f"{title}\n\nРахунок\n{results}", parse_mode="HTML")
 
     async def advance(bot, location, game):

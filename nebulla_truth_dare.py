@@ -119,13 +119,14 @@ class Game:
     def info_text(self):
         if self.phase == "mode":
             return f"{TITLE}\nТриває голосування за того, хто задаватиме завдання."
-        names = " → ".join(self.players[uid].name for uid in self.queue[1:])
-        lines = [TITLE, f"Зараз ходить: {self.players[self.current].name}",
-                 f"Далі: {names or '—'}", "", "Штрафи · ходи"]
-        for player in self.players.values():
+        upcoming = [self.mention(uid) for uid in self.queue[1:]]
+        queue = player_quote(upcoming, html=True) if upcoming else "—"
+        scores = []
+        for uid, player in self.players.items():
             suffix = " · пропустить наступний хід" if player.skip_next else ""
-            lines.append(f"{player.name} — {player.strikes}/{STRIKE_LIMIT} · {player.turns}/{TURN_LIMIT}{suffix}")
-        return "\n".join(lines)
+            scores.append(f"{self.mention(uid)} — {player.strikes}/{STRIKE_LIMIT} · {player.turns}/{TURN_LIMIT}{suffix}")
+        return (f"{TITLE}\nЗараз ходить: {self.mention(self.current)}\nДалі\n{queue}\n\n"
+                f"Штрафи · ходи\n{player_quote(scores, html=True)}")
 
 
 LOBBY_KEYS = keyboard(
@@ -405,7 +406,7 @@ def install(dp, owner):
 
             if action == "info" and mid == game.panel and game.phase != "lobby":
                 await query.answer()
-                return await send(query.bot, room, game.info_text())
+                return await send(query.bot, room, game.info_text(), parse_mode="HTML")
             if mid != game.message:
                 return await query.answer("Цей хід уже закінчився.")
             if game.phase == "mode" and action in {"mode_bot", "mode_players", "mode_mine"}:

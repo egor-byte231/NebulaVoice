@@ -1,137 +1,296 @@
+"""Three-round group game in which players guess their own characters."""
+
 import asyncio
 import html
 import re
 import unicodedata
-from aiogram import F
-from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from nebulla_game_format import player_link, player_quote
-from whoami_categories import CATEGORIES, enabled_categories, set_category, choose_characters
+from dataclasses import dataclass, field
 
-games = {}
+from aiogram import F
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+
+from nebulla_game_format import player_link, player_quote
+from whoami_categories import CATEGORIES, choose_characters, enabled_categories, set_category
+
+GROUPS = {"group", "supergroup"}
+ROUNDS = 3
+MAX_PLAYERS = 20
+
+
 def kb(*rows):
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=d) for t,d in row] for row in rows])
-def norm(s):
-    return re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", s).casefold())
-def name(u):
-    return html.escape(u.full_name)
-def lobby_text(users):
-    names = player_quote([player_link(user.full_name, uid) for uid, user in users.items()], html=True)
-    return (f"🎭 Хто я?\nРеєстрація: 2–20 гравців.\nВідкрийте бота в ЛС перед вступом.\n"
-            f"Учасники: {len(users)}\n{names}")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=f"wa:{action}") for label, action in row]
+        for row in rows
+    ])
+
+
+LOBBY_KEYS = kb(
+    [("➕ Вступити", "join"), ("➖ Вийти", "leave")],
+    [("▶️ Почати", "start"), ("❌ Скасувати", "stop")],
+    [("⚙️ Категорії", "settings")],
+)
+TURN_KEYS = kb([("⏭ Пропустити хід", "skip")])
+
+
+def normalized(text):
+    text = unicodedata.normalize("NFKC", text).casefold().translate(str.maketrans("", "", "'’ʼ"))
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+@dataclass
+class Game:
+    host: int
+    players: dict[int, User] = field(default_factory=dict)
+    scores: dict[int, int] = field(default_factory=dict)
+    order: list[int] = field(default_factory=list)
+    characters: list[dict] = field(default_factory=list)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    lobby_id: int = 0
+    turn_id: int = 0
+    index: int = 0
+    expiry: asyncio.Task | None = None
+
+    @property
+    def current(self):
+        return self.order[self.index % len(self.order)]
+
+    @property
+    def character(self):
+        return self.characters[self.index]["name"]
+
+    def link(self, uid):
+        return player_link(self.players[uid].full_name[:60], uid)
+
+    def lobby_text(self):
+        names = player_quote([self.link(uid) for uid in self.players], html=True)
+        return ("🎭 Хто я?\nРеєстрація: 2–20 гравців.\nВідкрийте бота в ЛС перед вступом.\n"
+                f"Учасники: {len(self.players)}\n{names}")
+
 
 def install(dp, owner):
+    games = {}
+
+    def room(message):
+        return message.chat.id, message.message_thread_id if message.is_topic_message else None
+
+    async def send(bot, location, text, **kwargs):
+        return await bot.send_message(location[0], text, message_thread_id=location[1], **kwargs)
+
     async def admin(bot, chat, uid):
-        if uid == owner: return True
-        try: return (await bot.get_chat_member(chat, uid)).status in ("administrator","creator")
-        except Exception: return False
+        if uid == owner:
+            return True
+        try:
+            return (await bot.get_chat_member(chat, uid)).status in {"administrator", "creator"}
+        except TelegramAPIError:
+            return False
+
+    async def edit(operation, *args, **kwargs):
+        try:
+            await operation(*args, **kwargs)
+        except TelegramAPIError:
+            pass
+
     def settings(chat):
         enabled = enabled_categories(chat)
-        return kb(*[[(("✅ " if c in enabled else "❌ ")+c, f"wa:cat:{i}")] for i,c in enumerate(CATEGORIES)])
-    async def turn(bot, chat, g):
-        if games.get(chat) is not g: return
-        uid = g["order"][g["index"]]
-        g["serial"] += 1
-        serial = g["serial"]
-        await bot.send_message(chat, f"🎭 Хто я?\nХід: {name(g['users'][uid])}\nПостав запитання в чаті. Інші відповідають так або ні.\n/guess відповідь — відгадати себе.\n60 секунд.", parse_mode="HTML", reply_markup=kb([("⏭ Пропустити хід","wa:skip")]))
-        async def timeout():
-            await asyncio.sleep(60)
-            if games.get(chat) is g and g["serial"] == serial:
-                g["index"] = (g["index"]+1)%len(g["order"])
-                await turn(bot,chat,g)
-        asyncio.create_task(timeout())
-    @dp.message(Command("whoamisettings"), F.chat.type.in_({"group","supergroup"}))
-    async def config(m):
-        if not await admin(m.bot,m.chat.id,m.from_user.id): return await m.answer("Лише адміністратори.")
-        await m.answer("⚙️ Категорії гри Хто я?",reply_markup=settings(m.chat.id))
-    @dp.message(Command("whoami"), F.chat.type.in_({"group","supergroup"}))
-    async def start(m, actor=None):
-        actor=actor or m.from_user
-        chat=m.chat.id
-        if chat in games: return await m.answer("Гра вже відкрита.")
-        g={"host":actor.id,"users":{},"phase":"lobby","serial":0}
-        games[chat]=g
-        msg=await m.answer(lobby_text(g["users"]),parse_mode="HTML",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")],[("⚙️ Категорії","wa:settings")]))
-        g["message"]=msg.message_id
+        return kb(*[[((("✅ " if category in enabled else "❌ ") + category), f"cat:{index}")]
+                    for index, category in enumerate(CATEGORIES)])
+
+    async def finish(bot, location, game, title):
+        games.pop(location, None)
+        if game.expiry and game.expiry is not asyncio.current_task():
+            game.expiry.cancel()
+        if game.turn_id:
+            await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
+        await edit(bot.edit_message_text, title, chat_id=location[0], message_id=game.lobby_id)
+        if not game.order:
+            return
+        ranked = sorted(game.order, key=game.scores.get, reverse=True)
+        best = game.scores[ranked[0]]
+        winners = [game.link(uid) for uid in ranked if game.scores[uid] == best]
+        heading = "🏆 Переможець" if len(winners) == 1 else "🏆 Спільна перемога"
+        scores = [f"{game.link(uid)} — {game.scores[uid]}" for uid in ranked]
+        await send(bot, location, f"{title}\n\n{heading}\n{player_quote(winners, html=True)}"
+                                  f"\n\nБали\n{player_quote(scores, html=True)}", parse_mode="HTML")
+
+    async def next_turn(bot, location, game):
+        if game.index == len(game.characters):
+            return await finish(bot, location, game, "🏁 Гру «Хто я?» завершено.")
+        round_index, offset = divmod(game.index, len(game.order))
+        if offset == 0:
+            failed = []
+            for uid in game.order:
+                roles = [f"{game.link(other)} — {html.escape(game.characters[game.index + i]['name'])}"
+                         for i, other in enumerate(game.order) if other != uid]
+                try:
+                    await bot.send_message(uid, f"🎭 Хто я? · Раунд {round_index + 1}/{ROUNDS}\n"
+                                                f"Персонажі інших гравців\n{player_quote(roles, html=True)}",
+                                           parse_mode="HTML")
+                except TelegramAPIError:
+                    failed.append(game.link(uid))
+            if failed:
+                await send(bot, location, "Деякі гравці не отримали повідомлення з персонажами. "
+                                          "Підказки можна давати в групі.\n" + player_quote(failed, html=True),
+                           parse_mode="HTML")
+        turn = await send(bot, location, f"🎭 Хто я? · Раунд {round_index + 1}/{ROUNDS}\n"
+                                         f"Хід: {game.link(game.current)}\n\n"
+                                         "Став запитання в чаті. Інші відповідають «так» або «ні».\n"
+                                         "Щоб відгадати, напиши ім’я свого персонажа повністю у звичайному "
+                                         "повідомленні, наприклад «Я думаю, що я [ім’я персонажа]». "
+                                         "Якщо ім’я є в повідомленні, бот зарахує +1 бал.\n"
+                                         "Хід без таймера. Можна відгадати або натиснути «Пропустити хід».",
+                          parse_mode="HTML", reply_markup=TURN_KEYS)
+        game.turn_id = turn.message_id
+
+    async def resolve(bot, location, game, correct):
+        uid, character, turn = game.current, html.escape(game.character), game.turn_id
+        game.turn_id = 0
+        game.index += 1
+        await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=turn, reply_markup=None)
+        if correct:
+            game.scores[uid] += 1
+            text = f"✅ {game.link(uid)} відгадує: <b>{character}</b>. +1 бал."
+        else:
+            text = f"⏭ {game.link(uid)} пропускає хід. Персонаж — <b>{character}</b>."
+        await send(bot, location, text, parse_mode="HTML")
+        await next_turn(bot, location, game)
+
+    @dp.message(Command("whoamisettings"), F.chat.type.in_(GROUPS))
+    async def config(message):
+        if not await admin(message.bot, message.chat.id, message.from_user.id):
+            return await message.answer("Лише адміністратори.")
+        await message.answer("⚙️ Категорії гри Хто я?", reply_markup=settings(message.chat.id))
+
+    @dp.message(Command("whoami"), F.chat.type.in_(GROUPS))
+    async def open_game(message, actor=None):
+        actor = actor or message.from_user
+        if not actor or actor.is_bot:
+            return
+        location = room(message)
+        if location in games:
+            return await send(message.bot, location, "Гра вже відкрита.")
+        game = games[location] = Game(actor.id)
+        try:
+            lobby = await send(message.bot, location, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
+        except TelegramAPIError:
+            games.pop(location, None)
+            raise
+        game.lobby_id = lobby.message_id
+
         async def expire():
             await asyncio.sleep(120)
-            if games.get(chat) is g and g["phase"]=="lobby":
-                games.pop(chat,None)
-                await m.bot.edit_message_text("Реєстрацію завершено. Запустіть /whoami знову.",chat_id=chat,message_id=msg.message_id)
-        asyncio.create_task(expire())
+            async with game.lock:
+                if games.get(location) is game and not game.order:
+                    await finish(message.bot, location, game, "Реєстрацію завершено. Запустіть /whoami знову.")
+
+        game.expiry = asyncio.create_task(expire())
+
     @dp.callback_query(F.data.startswith("wa:"))
-    async def callback(q):
-        if not q.message: return await q.answer()
-        chat=q.message.chat.id; uid=q.from_user.id; action=q.data[3:]
-        if action=="settings":
-            g=games.get(chat)
-            if not g or g["phase"]!="lobby" or q.message.message_id!=g.get("message"):
-                return await q.answer("Реєстрацію закрито")
-            if not await admin(q.bot,chat,uid):
-                return await q.answer("Лише адміністратори",show_alert=True)
-            await q.answer()
-            return await q.message.answer("⚙️ Категорії гри Хто я?",reply_markup=settings(chat))
+    async def callback(query: CallbackQuery):
+        if not isinstance(query.message, Message):
+            return await query.answer()
+        location = room(query.message)
+        chat, uid, action = location[0], query.from_user.id, query.data[3:]
         if action.startswith("cat:"):
-            if not await admin(q.bot,chat,uid): return await q.answer("Лише адміністратори",show_alert=True)
+            if not await admin(query.bot, chat, uid):
+                return await query.answer("Лише адміністратори.", show_alert=True)
+            suffix = action[4:]
+            if not suffix.isdecimal() or int(suffix) >= len(CATEGORIES):
+                return await query.answer("Невідома категорія.")
+            category = CATEGORIES[int(suffix)]
             try:
-                c=CATEGORIES[int(action.split(":")[1])]
-                set_category(chat,c,c not in enabled_categories(chat))
-            except (ValueError,IndexError): return await q.answer("Залиште хоча б одну категорію",show_alert=True)
-            await q.message.edit_reply_markup(reply_markup=settings(chat))
-            return await q.answer()
-        g=games.get(chat)
-        if not g: return await q.answer("Гра завершена")
-        if action in ("join","leave","start","stop") and (g["phase"]!="lobby" or q.message.message_id!=g.get("message")): return await q.answer("Реєстрацію закрито")
-        if action=="join":
-            if uid in g["users"]: return await q.answer("Ви вже в грі")
-            if len(g["users"])>=20: return await q.answer("Місць немає")
-            try: await q.bot.send_message(uid,"🎭 Ви приєднуєтесь до гри Хто я?")
-            except Exception: return await q.answer("Спочатку відкрийте бота в ЛС та натисніть Start",show_alert=True)
-            if games.get(chat) is not g or g["phase"]!="lobby" or len(g["users"])>=20: return await q.answer("Вступ недоступний")
-            g["users"][uid]=q.from_user
-        elif action=="leave":
-            if uid not in g["users"]: return await q.answer("Ви не в грі")
-            g["users"].pop(uid)
-        elif action in ("start","stop"):
-            if uid!=g["host"] and not await admin(q.bot,chat,uid): return await q.answer("Лише організатор або адміністратор")
-            if action=="stop":
-                games.pop(chat,None); await q.message.edit_text("Гру скасовано."); return await q.answer()
-            if len(g["users"])<2: return await q.answer("Потрібно мінімум 2 гравці")
-            g["phase"]="starting"
-            g["order"]=list(g["users"]); g["index"]=0
-            g["roles"]=dict(zip(g["order"],choose_characters(chat,len(g["order"]))))
-            try:
-                for player in g["order"]:
-                    lines=[f"{name(g['users'][other])}: {html.escape(role['name'])}" for other,role in g["roles"].items() if other!=player]
-                    await q.bot.send_message(player,"🎭 Персонажі інших гравців:\n"+"\n".join(lines),parse_mode="HTML")
-            except Exception:
-                games.pop(chat,None); await q.message.edit_text("Не вдалося надіслати ролі. Почніть гру знову."); return await q.answer()
-            if games.get(chat) is not g: return await q.answer()
-            g["phase"]="playing"; await q.message.edit_text("🎭 Гра почалася! Персонажі в ЛС.")
-            await q.answer(); return await turn(q.bot,chat,g)
-        elif action=="skip":
-            if g["phase"]!="playing" or uid!=g["order"][g["index"]]: return await q.answer("Не ваш хід")
-            g["index"]=(g["index"]+1)%len(g["order"]); await q.answer(); return await turn(q.bot,chat,g)
-        else: return await q.answer()
-        await q.answer()
-        await q.message.edit_text(lobby_text(g["users"]),parse_mode="HTML",reply_markup=q.message.reply_markup)
-    @dp.message(Command("guess"), F.chat.type.in_({"group","supergroup"}))
-    async def guess(m):
-        g=games.get(m.chat.id)
-        if not g or g["phase"]!="playing": return
-        uid=m.from_user.id
-        if uid!=g["order"][g["index"]]: return await m.answer("Зараз не ваш хід.")
-        parts=m.text.split(maxsplit=1)
-        if len(parts)<2: return await m.answer("/guess персонаж")
-        if norm(parts[1])==norm(g["roles"][uid]["name"]):
-            games.pop(m.chat.id,None)
-            await m.answer(f"🏆 {name(m.from_user)} переміг! Персонаж: {html.escape(g['roles'][uid]['name'])}",parse_mode="HTML")
-        else:
-            await m.answer("❌ Не вгадано.")
-            g["index"]=(g["index"]+1)%len(g["order"]); await turn(m.bot,m.chat.id,g)
-    @dp.message(Command("whoamistop"), F.chat.type.in_({"group","supergroup"}))
-    async def stop(m):
-        g=games.get(m.chat.id)
-        if g and (m.from_user.id==g["host"] or await admin(m.bot,m.chat.id,m.from_user.id)):
-            games.pop(m.chat.id,None); await m.answer("Гру завершено.")
-    return start
+                set_category(chat, category, category not in enabled_categories(chat))
+            except ValueError:
+                return await query.answer("Залиште хоча б одну категорію.", show_alert=True)
+            await query.answer()
+            return await edit(query.message.edit_reply_markup, reply_markup=settings(chat))
+        game = games.get(location)
+        if not game:
+            return await query.answer("Гру завершено.")
+        async with game.lock:
+            if games.get(location) is not game:
+                return await query.answer("Гру завершено.")
+            mid = query.message.message_id
+            if action == "skip":
+                if not game.turn_id or mid != game.turn_id:
+                    return await query.answer("Цей хід уже закінчився.")
+                if uid != game.current:
+                    return await query.answer("Пропустити може лише той, чий зараз хід.", show_alert=True)
+                await query.answer()
+                return await resolve(query.bot, location, game, correct=False)
+            if game.order or mid != game.lobby_id:
+                return await query.answer("Реєстрацію закрито.")
+            if action == "settings":
+                if not await admin(query.bot, chat, uid):
+                    return await query.answer("Лише адміністратори.", show_alert=True)
+                await query.answer()
+                return await send(query.bot, location, "⚙️ Категорії гри Хто я?", reply_markup=settings(chat))
+            if action == "join":
+                if uid in game.players or len(game.players) >= MAX_PLAYERS:
+                    return await query.answer("Ви вже в грі або всі місця зайняті.")
+                try:
+                    await query.bot.send_message(uid, "🎭 Ви приєднуєтесь до гри «Хто я?»")
+                except TelegramAPIError:
+                    return await query.answer("Спочатку відкрийте бота в ЛС та натисніть Start.", show_alert=True)
+                game.players[uid] = query.from_user
+            elif action == "leave":
+                if game.players.pop(uid, None) is None:
+                    return await query.answer("Ви не зареєстровані.")
+            elif action in {"start", "stop"}:
+                if uid != game.host and not await admin(query.bot, chat, uid):
+                    return await query.answer("Лише організатор або адміністратор.")
+                if action == "stop":
+                    await query.answer()
+                    return await finish(query.bot, location, game, "Гру «Хто я?» скасовано.")
+                if len(game.players) < 2:
+                    return await query.answer("Потрібно мінімум 2 гравці.")
+                try:
+                    game.characters = choose_characters(chat, len(game.players) * ROUNDS)
+                except ValueError:
+                    return await query.answer("Замало персонажів. Увімкніть більше категорій.", show_alert=True)
+                game.order = list(game.players)
+                game.scores = dict.fromkeys(game.order, 0)
+                game.expiry.cancel()
+                await query.answer()
+                await edit(query.message.edit_text, "🎭 Гра почалася! Персонажі інших гравців у ЛС. /whoamistop — завершити.")
+                return await next_turn(query.bot, location, game)
+            else:
+                return await query.answer()
+            await query.answer()
+            await edit(query.message.edit_text, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
+
+    async def matches_character(message):
+        game = games.get(room(message))
+        if not game or not game.turn_id or not message.from_user or message.sender_chat:
+            return False
+        if message.from_user.id != game.current or message.text.startswith("/"):
+            return False
+        answer = normalized(game.character)
+        return {"matched_turn": game.turn_id} if answer and f" {answer} " in f" {normalized(message.text)} " else False
+
+    @dp.message(F.chat.type.in_(GROUPS), F.text, matches_character)
+    async def guess(message, matched_turn):
+        location = room(message)
+        game = games.get(location)
+        if not game:
+            return
+        async with game.lock:
+            if games.get(location) is game and game.turn_id == matched_turn:
+                await resolve(message.bot, location, game, correct=True)
+
+    @dp.message(Command("whoamistop"), F.chat.type.in_(GROUPS))
+    async def stop(message):
+        location = room(message)
+        game = games.get(location)
+        if not game or not message.from_user:
+            return
+        async with game.lock:
+            if games.get(location) is not game:
+                return
+            uid = message.from_user.id
+            if uid != game.host and not await admin(message.bot, location[0], uid):
+                return await message.answer("Завершити гру може організатор або адмін.")
+            await finish(message.bot, location, game, "🏁 Гру «Хто я?» завершено.")
+
+    return open_game
