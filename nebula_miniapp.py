@@ -80,6 +80,8 @@ class MiniApp:
         install_music_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
+        app.router.add_get('/owner-panel', self.owner_panel_page)
+        app.router.add_post('/owner-panel/api', self.owner_panel_api)
         app.router.add_get('/chat-manager', self.chat_manager_page)
         app.router.add_post('/chat-manager/api', self.chat_manager_api)
         app.router.add_get('/marriage', self.marriage_page)
@@ -410,6 +412,21 @@ class MiniApp:
             return member.status=='creator'
         except Exception:
             return False
+
+    async def owner_panel_page(self, request):
+        return web.Response(text="<!doctype html><html lang=\"uk\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><script src=\"https://telegram.org/js/telegram-web-app.js\"></script><style>body{font:16px system-ui;background:var(--tg-theme-bg-color,#15151d);color:var(--tg-theme-text-color,#fff);margin:18px}h1{font-size:24px}button{display:block;width:100%;padding:14px;margin:7px 0;border:0;border-radius:12px;background:var(--tg-theme-secondary-bg-color,#292936);color:var(--tg-theme-text-color,#fff);text-align:left;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}small{opacity:.7}</style><h1>🌌 Nebulla Owner Panel</h1><small>🔒 Доступ лише власнику</small><p id=\"status\"></p><div id=\"menu\"></div><pre id=\"result\"></pre><script>const tg=window.Telegram.WebApp;tg.ready();tg.expand();const menu=document.getElementById('menu'),result=document.getElementById('result'),status=document.getElementById('status');async function call(action){const r=await fetch('/owner-panel/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg.initData,action})});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}async function run(action){try{status.textContent='Завантаження…';const data=await call(action);status.textContent='';menu.replaceChildren();result.textContent=data.text||'';for(const item of data.buttons||[]){const b=document.createElement('button');b.textContent=item.label;b.onclick=()=>run(item.action);menu.append(b)}if(data.close)tg.close()}catch(e){status.textContent='Помилка: '+e.message}}run('home');</script></html>",content_type='text/html',headers={'Cache-Control':'no-store'})
+    async def owner_panel_api(self, request):
+        try:
+            payload=await request.json()
+            user,_=self.authenticate(payload['initData'])
+        except Exception:
+            raise web.HTTPUnauthorized()
+        if user['id']!=int(os.environ['OWNER_ID']):
+            raise web.HTTPForbidden()
+        action=payload.get('action')
+        if not isinstance(action,str) or len(action)>100:
+            raise web.HTTPBadRequest()
+        return web.json_response(await self.owner_panel_action(action))
 
     async def chat_manager_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_chat_manager.html'),headers={'Cache-Control':'no-store'})
