@@ -958,7 +958,7 @@ async def start(m:Message):
             result='Не вдалося нарахувати бонус. Повтори відкриття чату з Mini App.'
         return await m.answer(result)
     await m.answer(WELCOME,parse_mode='HTML')
-    if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: await m.answer('Панель власника',reply_markup=owner_menu())
+    if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: await m.answer('Панель власника',reply_markup=owner_launch_menu())
 db.execute('CREATE TABLE IF NOT EXISTS publication_membership (chat INTEGER PRIMARY KEY, present INTEGER NOT NULL)')
 db.commit()
 
@@ -5979,6 +5979,66 @@ with db:
                (OWNER,'owner-grant-20261208-200000','owner-grant',200000))
 
 miniapp=MiniApp(bot,mini_query,group_used,mini_daily_limit)
+def owner_launch_menu():
+    from aiogram.types import WebAppInfo
+    if not miniapp.url: return owner_menu()
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
+
+async def owner_panel_action(action):
+    def view(body,keyboard=None):
+        import html as html_lib
+        plain=html_lib.unescape(re.sub(r'</?(?:b|i|u|s|code|pre|blockquote|a)(?:\s[^>]*)?>','',str(body)))
+        buttons=[{'label':b.text,'action':b.callback_data} for row in keyboard.inline_keyboard for b in row if b.callback_data] if keyboard else []
+        if action!='home': buttons.append({'label':'⬅️ Головна','action':'home'})
+        return {'text':plain,'buttons':buttons}
+    if action=='home':
+        data=view('Панель власника',owner_menu())
+        data['buttons'].append({'label':'🎭 Запрошення Mafia','action':'invites'})
+        return data
+    if action in ('invites','invites:on','invites:off'):
+        with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS mafia_invite_config (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)')
+            if action!='invites': conn.execute('INSERT OR REPLACE INTO mafia_invite_config VALUES (1,?)',(int(action=='invites:on'),))
+            row=conn.execute('SELECT enabled FROM mafia_invite_config WHERE id=1').fetchone()
+        on=bool(row[0]) if row else True
+        return {'text':'Запрошення Mafia: '+('увімкнено' if on else 'вимкнено'),'buttons':[{'label':'Вимкнути' if on else 'Увімкнути','action':'invites:off' if on else 'invites:on'},{'label':'⬅️ Головна','action':'home'}]}
+    if action=='owner:back': return await owner_panel_action('home')
+    if action=='owner:stats': return view(report(),stats_menu())
+    if action=='owner:server': return view(await server_status_text())
+    if action=='owner:overview': return view('Обери розділ',overview_menu())
+    if action.startswith('owner:overview:') and action.rsplit(':',1)[-1] in ('groups','private','all','pm','group_direct','webapp','combined','automatic'):
+        scope=action.rsplit(':',1)[-1]
+        return view(overview_report(scope),overview_menu(scope))
+    if action.startswith('owner:music:') and action.rsplit(':',1)[-1] in MUSIC_STATS_PERIODS:
+        return view(*music_stats_view(action.rsplit(':',1)[-1]))
+    if action=='owner:ai' or re.fullmatch(r'owner:ai:[0-9]+',action):
+        pages=text_report_pages()
+        page=min(len(pages)-1,int(action.rsplit(':',1)[-1]) if action!='owner:ai' else 0)
+        return view(pages[page],text_stats_menu(page,len(pages)))
+    if action=='owner:vireonix': return view(await vireonix_report())
+    if action=='owner:questions': return view(*question_settings_view())
+    if action=='owner:questions:default':
+        question_save((0,420,2,30,90))
+        return view(*question_settings_view())
+    if action in ('owner:development','owner:testing','owner:toggle','owner:reset_limit'):
+        from types import SimpleNamespace
+        class PanelMessage:
+            chat=SimpleNamespace(id=OWNER,type='private')
+            async def edit_text(self,body,**kwargs): return None
+            async def edit_reply_markup(self,**kwargs): return None
+        async def ack(*args,**kwargs): return None
+        await owner_action(SimpleNamespace(data=action,from_user=SimpleNamespace(id=OWNER),message=PanelMessage(),answer=ack))
+        return await owner_panel_action('home')
+    # Preserve complex Telegram workflows until their native forms are migrated.
+    allowed={b.callback_data for row in owner_menu().inline_keyboard for b in row}
+    allowed.update({'owner:questions:'+x for x in ('interval','lo','hi','start','end','limit')})
+    allowed.add('localqwen:show')
+    if action in allowed:
+        await bot.send_message(OWNER,'Продовжити в Telegram:',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити розділ',callback_data=action)]]))
+        return {'close':True}
+    return view('Цей розділ поки доступний у резервній панелі.')
+miniapp.owner_panel_action=owner_panel_action
+
 import nebulla_rp
 nebulla_rp.marriage_service=miniapp
 from nebulla_social import bind_rp_query
@@ -7918,7 +7978,7 @@ async def owner_command(m:Message):
     diag_mode=None
     question_pending=None
     load_count_wait=False
-    await m.answer('Панель власника',reply_markup=owner_menu())
+    await m.answer('Панель власника',reply_markup=owner_launch_menu())
 
 from music_karaoke import install_karaoke
 from music_playlists import SEARCH, add_to_playlist_keyboard, clean_track_query, install_playlists
