@@ -276,7 +276,31 @@ def install(dp,owner):
         if not link: return
         with invite_db() as db:
             db.execute('INSERT OR REPLACE INTO mafia_invite_users VALUES (?,?,?,?,?)',(chat.id,event.from_user.id,event.from_user.full_name[:60],link,time.time()))
+    def invites_enabled():
+        with invite_db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS mafia_invite_config (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)')
+            row=db.execute('SELECT enabled FROM mafia_invite_config WHERE id=1').fetchone()
+            return bool(row[0]) if row else True
+    def invite_menu():
+        enabled=invites_enabled()
+        return ('🎭 Щоденні запрошення: '+('увімкнено' if enabled else 'вимкнено'), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Вимкнути' if enabled else 'Увімкнути',callback_data='mafinvite:off' if enabled else 'mafinvite:on')]]))
+    @multi.message(Command('mafiainvites'), F.chat.type=='private')
+    async def invite_settings(m):
+        if not m.from_user or m.from_user.id!=owner: return
+        body,markup=invite_menu()
+        await m.answer(body,reply_markup=markup)
+    @multi.callback_query(F.data.in_({'mafinvite:on','mafinvite:off'}))
+    async def invite_settings_callback(c):
+        if c.from_user.id!=owner:
+            await c.answer('Лише для власника.',show_alert=True); return
+        invites_enabled()
+        with invite_db() as db:
+            db.execute('INSERT OR REPLACE INTO mafia_invite_config VALUES (1,?)',(int(c.data=='mafinvite:on'),))
+        body,markup=invite_menu()
+        await c.answer()
+        await c.message.edit_text(body,reply_markup=markup)
     async def invite_tick(bot):
+        if not invites_enabled(): return
         from nebulla_chat_flags import allowed
         now=datetime.now(ZoneInfo('Europe/Kyiv'))
         day=now.date().isoformat()
@@ -304,7 +328,7 @@ def install(dp,owner):
                 except Exception: continue
                 selected.append((uid,name,link))
                 if len(selected)>=target: break
-            if len(selected)<2 or group in rooms: continue
+            if len(selected)<2 or group in rooms or not invites_enabled(): continue
             used=json.loads(used)
             choices=[i for i in range(len(invite_phrases)) if i not in used]
             if not choices: used=[]; choices=list(range(len(invite_phrases)))
