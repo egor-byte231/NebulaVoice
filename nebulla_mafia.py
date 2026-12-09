@@ -326,14 +326,14 @@ def install(dp,owner):
                     member=await bot.get_chat_member(group,uid)
                     if member.status in ('left','kicked') or not getattr(member,'is_member',True) or member.user.is_bot: continue
                 except Exception: continue
-                selected.append((uid,name,link))
+                selected.append((uid,member.user.full_name or name,link))
                 if len(selected)>=target: break
             if len(selected)<2 or group in rooms or not invites_enabled(): continue
             used=json.loads(used)
             choices=[i for i in range(len(invite_phrases)) if i not in used]
             if not choices: used=[]; choices=list(range(len(invite_phrases)))
             idx=random.choice(choices)
-            names=', '.join(f'<a href="{escape(link,quote=True)}">{escape(name)}</a>' for _,name,link in selected)
+            names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
             with invite_db() as db:
                 claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
             if claimed:
