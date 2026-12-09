@@ -38,42 +38,66 @@ dp.callback_query.register(join_protection.check_answer,
 from nebulla_registration import install as install_registration
 install_registration(dp)
 from nebulla_mafia import install as install_mafia, is_mafia_message
-open_mafia = install_mafia(dp, OWNER)
 from nebulla_whoami import install as install_whoami
-open_whoami = install_whoami(dp, OWNER)
 from nebulla_truth_dare import install as install_truth_dare
-open_truth_dare = install_truth_dare(dp, OWNER)
 from nebulla_words import install as install_words
-open_words = install_words(dp, OWNER)
 
-@dp.message(Command('game'), F.chat.type.in_({'group','supergroup'}))
-async def game_menu(m:Message):
-    if not m.from_user: return
-    uid=m.from_user.id
-    await m.answer('🎮 Nebulla Games\n\nОбери гру:',reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text='🎭 Мафія',callback_data=f'gamepick:mafia:{uid}')],
-        [InlineKeyboardButton(text='❓ Хто я?',callback_data=f'gamepick:whoami:{uid}')],
-        [InlineKeyboardButton(text='🎲 Правда чи дія',callback_data=f'gamepick:truthdare:{uid}')],
-        [InlineKeyboardButton(text='🔤 Слова',callback_data=f'gamepick:words:{uid}')],
-        [InlineKeyboardButton(text='❌ Закрити',callback_data=f'gamepick:close:{uid}')]
-    ]))
+GAME_DOCS = "https://nebulla-mafia.duckdns.org/games/"
+GAMES = {
+    "mafia": ("🎭 Мафія", "mafia.html", *install_mafia(dp, OWNER)),
+    "whoami": ("❓ Хто я?", "whoami.html", *install_whoami(dp, OWNER)),
+    "truthdare": ("🎲 Правда чи дія", "truth-or-dare.html", *install_truth_dare(dp, OWNER)),
+    "words": ("🔤 Слова", "words.html", *install_words(dp, OWNER)),
+}
 
-@dp.callback_query(F.data.startswith('gamepick:'))
-async def game_pick(c):
-    if not c.message: return await c.answer()
-    _, choice, uid = c.data.split(':')
-    if str(c.from_user.id)!=uid: return await c.answer('Відкрий власне меню /game',show_alert=True)
-    if choice not in ('mafia','whoami','truthdare','words','close'): return await c.answer()
-    await c.answer()
+
+def game_keyboard(uid, selected=None):
+    if selected:
+        _, page, _, _ = GAMES[selected]
+        rows = [
+            [InlineKeyboardButton(text="▶️ Почати гру", callback_data=f"gamepick:start:{selected}:{uid}"),
+             InlineKeyboardButton(text="⚙️ Налаштування", callback_data=f"gamepick:settings:{selected}:{uid}")],
+            [InlineKeyboardButton(text="📖 Документація", url=GAME_DOCS + page)],
+        ]
+    else:
+        rows = [[InlineKeyboardButton(text=title, callback_data=f"gamepick:{key}:{uid}")]
+                for key, (title, _, _, _) in GAMES.items()]
+        rows.append([InlineKeyboardButton(text="❌ Закрити", callback_data=f"gamepick:close:{uid}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.message(Command("game"), F.chat.type.in_({"group", "supergroup"}))
+async def game_menu(message: Message):
+    if message.from_user:
+        await message.answer("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id))
+
+
+@dp.callback_query(F.data.startswith("gamepick:"))
+async def game_pick(query: CallbackQuery):
+    if not isinstance(query.message, Message):
+        return await query.answer()
+    _, *parts, uid = query.data.split(":")
+    if str(query.from_user.id) != uid:
+        return await query.answer("Відкрий власне меню /game", show_alert=True)
+    if len(parts) == 1 and parts[0] in GAMES:
+        game = parts[0]
+        await query.answer()
+        return await query.message.edit_text(GAMES[game][0], reply_markup=game_keyboard(uid, game))
+    if len(parts) == 2 and parts[1] in GAMES and parts[0] == "settings":
+        await query.answer()
+        return await GAMES[parts[1]][3](query.message, actor=query.from_user)
+    if parts != ["close"] and not (len(parts) == 2 and parts[0] == "start" and parts[1] in GAMES):
+        return await query.answer()
+    await query.answer()
     try:
-        await c.message.delete()
-    except Exception:
-        try: await c.message.edit_reply_markup(reply_markup=None)
-        except Exception: pass
-    if choice=='mafia': await open_mafia(c.message,actor=c.from_user)
-    elif choice=='whoami': await open_whoami(c.message,actor=c.from_user)
-    elif choice=='truthdare': await open_truth_dare(c.message,actor=c.from_user)
-    elif choice=='words': await open_words(c.message,actor=c.from_user)
+        await query.message.delete()
+    except TelegramAPIError:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except TelegramAPIError:
+            pass
+    if parts != ["close"]:
+        await GAMES[parts[1]][2](query.message, actor=query.from_user)
 
 from nebulla_rp import install as install_rp
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
@@ -814,7 +838,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     if owner and page in ('root','owner'):
         rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
     if page in ('root','mafia'):
-        rows.append([InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/'+('mafia.html' if page=='mafia' else ''))])
+        rows.append([InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/'+('games/mafia.html' if page=='mafia' else ''))])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])

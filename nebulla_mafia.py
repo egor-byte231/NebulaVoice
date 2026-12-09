@@ -212,8 +212,9 @@ def install(dp,owner):
             await mafia_answer(m,'Не вдалося доставити звіт. Спробуй пізніше.'); return
         await mafia_answer(m,'✅ Звіт надіслано власнику. Дякуємо за допомогу!')
     @multi.message(Command('mafiasettings'), F.chat.type.in_({'group','supergroup'}))
-    async def mafia_settings(m):
-        if not await settings_admin(m.bot,m.chat.id,m.from_user.id):
+    async def mafia_settings(m, actor=None):
+        actor = actor or m.from_user
+        if not actor or not await settings_admin(m.bot,m.chat.id,actor.id):
             await mafia_answer(m,'Налаштування доступні адміністраторам.'); return
         await mafia_answer(m,'⚙️ Налаштування Nebulla Mafia\nЗміни діють з наступної партії.',reply_markup=settings_keys(m.chat.id))
     @multi.callback_query(F.data.startswith('mafcfg:'))
@@ -281,7 +282,7 @@ def install(dp,owner):
             if room['game'] is None:
                 room['starting']=False
                 me=await bot.get_me()
-                room['join_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f"https://t.me/{me.username}?start=mafia_{room['token']}")],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/')]])
+                room['join_markup']=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f"https://t.me/{me.username}?start=mafia_{room['token']}")],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/games/mafia.html')]])
                 room['deadline']=time.monotonic()+max(15,room.get('deadline_wall',time.time()+120)-time.time())
                 rooms[group]=room
                 await refresh_lobby(bot,group,room)
@@ -468,7 +469,7 @@ def install(dp,owner):
         token=secrets.token_hex(5)
         me=await m.bot.get_me()
         if m.chat.id in rooms: return
-        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/')]])
+        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Приєднатися',url=f'https://t.me/{me.username}?start=mafia_{token}')],[InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/games/mafia.html')]])
         cfg=group_settings(m.chat.id)
         room={'settings':cfg,'token':token,'host':actor.id,'users':{},'game':None,'title':m.chat.title or str(m.chat.id),'deadline':time.monotonic()+cfg['registration'],'deadline_wall':time.time()+cfg['registration'],'join_markup':markup}
         if not claim_game(m.chat.id,room):
@@ -1072,4 +1073,4 @@ def install(dp,owner):
         return await handler(event,data)
     dp.message.outer_middleware(mafia_start_middleware)
     dp.include_router(multi)
-    return multi_open
+    return multi_open, mafia_settings

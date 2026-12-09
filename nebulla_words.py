@@ -21,6 +21,7 @@ GROUPS = {"group", "supergroup"}
 TITLE = "🔤 Слова"
 LOBBY_SECONDS = 120
 TURN_SECONDS = 60
+TURN_CHOICES = (30, 45, 60, 90, 120)
 MAX_PLAYERS = 20
 
 WORDS = tuple(Path(__file__).with_name("words_uk.txt").read_text(encoding="utf-8").split())
@@ -53,6 +54,20 @@ def draw_word(chat_id, previous=None):
         return word
 
 
+
+def turn_seconds(chat, value=None):
+    with closing(sqlite3.connect("state.db", timeout=5)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS words_settings (
+            chat_id INTEGER PRIMARY KEY,
+            turn_seconds INTEGER NOT NULL
+        )""")
+        if value is not None:
+            db.execute("INSERT OR REPLACE INTO words_settings VALUES (?, ?)", (chat, value))
+            return value
+        row = db.execute("SELECT turn_seconds FROM words_settings WHERE chat_id = ?", (chat,)).fetchone()
+        return row[0] if row and row[0] in TURN_CHOICES else TURN_SECONDS
+
+
 def keyboard(*rows):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label, callback_data=f"words:{action}") for label, action in row]
@@ -80,6 +95,7 @@ class Game:
     index: int = 0
     deadline: float = 0
     timer: asyncio.Task | None = None
+    turn_seconds: int = TURN_SECONDS
 
     def lobby_text(self):
         names = player_quote([self.mention(uid) for uid in self.players], html=True)
@@ -108,13 +124,30 @@ def install(dp, owner):
         except TelegramAPIError:
             logging.info("Could not edit Words game message", exc_info=True)
 
-    async def can_manage(bot, location, game, uid):
-        if uid in {game.host, owner}:
+    async def admin(bot, chat, uid):
+        if uid == owner:
             return True
         try:
-            return (await bot.get_chat_member(location[0], uid)).status in {"administrator", "creator"}
+            return (await bot.get_chat_member(chat, uid)).status in {"administrator", "creator"}
         except TelegramAPIError:
             return False
+
+    async def can_manage(bot, location, game, uid):
+        return uid == game.host or await admin(bot, location[0], uid)
+
+    def settings_keys(selected):
+        return keyboard(*[
+            [(f"{'✓ ' if seconds == selected else ''}{seconds} с", f"seconds:{seconds}")]
+            for seconds in TURN_CHOICES
+        ])
+
+    @dp.message(Command("words_settings"), F.chat.type.in_(GROUPS))
+    async def config(message, actor=None):
+        actor = actor or message.from_user
+        if not actor or not await admin(message.bot, message.chat.id, actor.id):
+            return await message.answer("Налаштування доступні адміністраторам.")
+        return await message.answer("⚙️ «Слова» · Тривалість ходу\nЗміни діють з наступної партії.",
+                                    reply_markup=settings_keys(turn_seconds(message.chat.id)))
 
     def cancel_timer(game):
         if game.timer and game.timer is not asyncio.current_task():
@@ -153,7 +186,7 @@ def install(dp, owner):
         uid = game.order[game.index]
         try:
             turn = await send(bot, location, f"{game.mention(uid)} пояснює слово.\n"
-                                             f"Учасники мають {TURN_SECONDS} с, щоб написати відгадку.",
+                                             f"Учасники мають {game.turn_seconds} с, щоб написати відгадку.",
                               parse_mode="HTML", reply_markup=TURN_KEYS)
         except TelegramAPIError:
             return await finish(bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення ходу.")
@@ -163,7 +196,7 @@ def install(dp, owner):
         except sqlite3.Error:
             logging.exception("Could not draw a Words game word")
             return await finish(bot, location, game, "Гру завершено. Бот не зміг вибрати слово.")
-        schedule(location, game, TURN_SECONDS, lambda: resolve(bot, location, game))
+        schedule(location, game, game.turn_seconds, lambda: resolve(bot, location, game))
 
     async def resolve(bot, location, game, guesser=None):
         cancel_timer(game)
@@ -180,6 +213,7 @@ def install(dp, owner):
         await advance(bot, location, game)
 
     async def start(bot, location, game):
+        game.turn_seconds = turn_seconds(location[0])
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
         await close_registration(bot, location[0], game.lobby_id)
@@ -219,11 +253,20 @@ def install(dp, owner):
         if not isinstance(query.message, Message):
             return await query.answer()
         location = room(query.message)
+        uid = query.from_user.id
+        action = query.data.removeprefix("words:")
+        if action.startswith("seconds:"):
+            value = action.removeprefix("seconds:")
+            if value not in {str(seconds) for seconds in TURN_CHOICES}:
+                return await query.answer("Недоступне значення.")
+            if not await admin(query.bot, location[0], uid):
+                return await query.answer("Лише адміністратори.", show_alert=True)
+            selected = turn_seconds(location[0], int(value))
+            await query.answer(f"Тривалість ходу: {selected} с.")
+            return await edit(query.message.edit_reply_markup, reply_markup=settings_keys(selected))
         game = games.get(location)
         if not game:
             return await query.answer("Гру завершено.")
-        uid = query.from_user.id
-        action = query.data.removeprefix("words:")
         mid = query.message.message_id
         async with game.lock:
             if games.get(location) is not game:
@@ -300,4 +343,4 @@ def install(dp, owner):
                 return await send(message.bot, location, "Завершити гру може організатор або адмін.")
             await finish(message.bot, location, game, "🏁 Гру «Слова» завершено.")
 
-    return open_game
+    return open_game, config

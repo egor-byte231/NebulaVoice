@@ -158,8 +158,9 @@ def install(dp, owner):
         await next_turn(bot, location, game)
 
     @dp.message(Command("whoamisettings"), F.chat.type.in_(GROUPS))
-    async def config(message):
-        if not await admin(message.bot, message.chat.id, message.from_user.id):
+    async def config(message, actor=None):
+        actor = actor or message.from_user
+        if not actor or not await admin(message.bot, message.chat.id, actor.id):
             return await message.answer("Лише адміністратори.")
         await message.answer("⚙️ Категорії гри Хто я?", reply_markup=settings(message.chat.id))
 
@@ -299,4 +300,4 @@ def install(dp, owner):
                 return await message.answer("Завершити гру може організатор або адмін.")
             await finish(message.bot, location, game, "🏁 Гру «Хто я?» завершено.")
 
-    return open_game
+    return open_game, config

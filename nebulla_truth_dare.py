@@ -338,8 +338,9 @@ def install(dp, owner):
                              reply_markup=settings_keys(rules(message.chat.id)))
 
     @dp.message(Command("dare_settings"), F.chat.type.in_(GROUPS))
-    async def config(message):
-        if message.from_user and await admin(message.bot, message.chat.id, message.from_user.id):
+    async def config(message, actor=None):
+        actor = actor or message.from_user
+        if actor and await admin(message.bot, message.chat.id, actor.id):
             return await show_settings(message)
         await message.answer("Налаштування доступні адміністраторам.")
 
@@ -517,4 +518,4 @@ def install(dp, owner):
                 return await message.answer("Завершити гру може організатор або адміністратор.")
             await finish(message.bot, room, game, "🏁 Гру «Правда чи дія» завершено.")
 
-    return open_game
+    return open_game, config
