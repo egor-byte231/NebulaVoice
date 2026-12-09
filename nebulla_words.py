@@ -15,7 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 from nebulla_game_format import player_link, player_quote
-from nebulla_registration import close_registration, open_registration
+from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
 
 GROUPS = {"group", "supergroup"}
 TITLE = "🔤 Слова"
@@ -140,9 +140,9 @@ def install(dp, owner):
         await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
-        await edit(bot.edit_message_text, title, chat_id=location[0], message_id=game.lobby_id)
+        release_game(location[0], game)
         if not game.order:
-            return
+            return await send(bot, location, title)
         ranked = sorted(game.order, key=game.scores.get, reverse=True)
         results = player_quote([f"{game.mention(uid)} — {game.scores[uid]}" for uid in ranked], html=True)
         await send(bot, location, f"{title}\n\nРахунок\n{results}", parse_mode="HTML")
@@ -183,8 +183,7 @@ def install(dp, owner):
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
         await close_registration(bot, location[0], game.lobby_id)
-        await edit(bot.edit_message_text, f"{TITLE}\nГра триває. /words_stop — завершити.",
-                   chat_id=location[0], message_id=game.lobby_id)
+        await edit(send, bot, location, f"{TITLE}\nГра триває. /words_stop — завершити.")
         await advance(bot, location, game)
 
     @dp.message(Command("words"), F.chat.type.in_(GROUPS))
@@ -193,14 +192,15 @@ def install(dp, owner):
         if not actor or actor.is_bot:
             return
         location = room(message)
-        if location in games:
-            return await send(message.bot, location, "«Слова» вже відкрито тут.")
         game = Game(actor.id, {actor.id: actor})
+        if not claim_game(location[0], game):
+            return await send(message.bot, location, BUSY_MESSAGE)
         games[location] = game
         try:
             lobby = await send(message.bot, location, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
         except TelegramAPIError:
             games.pop(location, None)
+            release_game(location[0], game)
             raise
         game.lobby_id = lobby.message_id
 

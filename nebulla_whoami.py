@@ -13,7 +13,8 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from nebulla_game_format import player_link, player_quote
-from nebulla_registration import close_registration, open_registration
+from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
+                                  open_registration, release_game, send_registration_message)
 from whoami_categories import CATEGORIES, choose_characters, enabled_categories, set_category
 
 GROUPS = {"group", "supergroup"}
@@ -103,9 +104,9 @@ def install(dp, owner):
         await close_registration(bot, location[0], game.lobby_id)
         if game.turn_id:
             await edit(bot.edit_message_reply_markup, chat_id=location[0], message_id=game.turn_id, reply_markup=None)
-        await edit(bot.edit_message_text, title, chat_id=location[0], message_id=game.lobby_id)
+        release_game(location[0], game)
         if not game.order:
-            return
+            return await send(bot, location, title)
         ranked = sorted(game.order, key=game.scores.get, reverse=True)
         best = game.scores[ranked[0]]
         winners = [game.link(uid) for uid in ranked if game.scores[uid] == best]
@@ -168,13 +169,15 @@ def install(dp, owner):
         if not actor or actor.is_bot:
             return
         location = room(message)
-        if location in games:
-            return await send(message.bot, location, "Гра вже відкрита.")
-        game = games[location] = Game(actor.id)
+        game = Game(actor.id)
+        if not claim_game(location[0], game):
+            return await send(message.bot, location, BUSY_MESSAGE)
+        games[location] = game
         try:
             lobby = await send(message.bot, location, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
         except TelegramAPIError:
             games.pop(location, None)
+            release_game(location[0], game)
             raise
         game.lobby_id = lobby.message_id
 
@@ -224,7 +227,10 @@ def install(dp, owner):
                 if not await admin(query.bot, chat, uid):
                     return await query.answer("Лише адміністратори.", show_alert=True)
                 await query.answer()
-                return await send(query.bot, location, "⚙️ Категорії гри Хто я?", reply_markup=settings(chat))
+                return await send_registration_message(
+                    query.bot, chat, mid,
+                    lambda: send(query.bot, location, "⚙️ Категорії гри Хто я?", reply_markup=settings(chat)),
+                )
             if action == "join":
                 if uid in game.players or len(game.players) >= MAX_PLAYERS:
                     return await query.answer("Ви вже в грі або всі місця зайняті.")
@@ -252,7 +258,8 @@ def install(dp, owner):
                 game.scores = dict.fromkeys(game.order, 0)
                 await query.answer()
                 await close_registration(query.bot, chat, game.lobby_id)
-                await edit(query.message.edit_text, "🎭 Гра почалася! Персонажі інших гравців у ЛС. /whoamistop — завершити.")
+                await edit(send, query.bot, location,
+                           "🎭 Гра почалася! Персонажі інших гравців у ЛС. /whoamistop — завершити.")
                 return await next_turn(query.bot, location, game)
             else:
                 return await query.answer()

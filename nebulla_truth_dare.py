@@ -15,7 +15,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 from nebulla_game_format import player_link, player_quote
-from nebulla_registration import close_registration, open_registration
+from nebulla_registration import (BUSY_MESSAGE, claim_game, close_registration,
+                                  open_registration, release_game, send_registration_message)
 
 GROUPS = {"group", "supergroup"}
 TURN_LIMIT = 10
@@ -192,7 +193,9 @@ def install(dp, owner):
             if game.message:
                 await quietly(bot.edit_message_reply_markup, chat_id=chat, message_id=game.message, reply_markup=None)
             await quietly(bot.unpin_chat_message, chat, message_id=game.panel)
-        await quietly(bot.edit_message_text, text, chat_id=chat, message_id=game.panel)
+            await quietly(bot.edit_message_text, text, chat_id=chat, message_id=game.panel)
+        release_game(chat, game)
+        await quietly(send, bot, room, text)
 
     def count_turn(game):
         uid = game.queue.pop(0)
@@ -258,8 +261,6 @@ def install(dp, owner):
         game.mode_deadline = asyncio.get_running_loop().time() + MODE_VOTE_SECONDS
         schedule(game, room, MODE_VOTE_SECONDS, lambda: close_mode_vote(bot, room, game))
         await close_registration(bot, room[0], lobby_id)
-        await quietly(bot.edit_message_text, f"{TITLE}\nРеєстрацію завершено.",
-                      chat_id=room[0], message_id=lobby_id, reply_markup=None)
         await quietly(bot.pin_chat_message, room[0], game.panel, disable_notification=True)
 
     async def expire_lobby(bot, room, game):
@@ -333,7 +334,7 @@ def install(dp, owner):
         )
 
     async def show_settings(message):
-        await message.answer(f"{SETTINGS} «Правда чи дія»\nЗа 3 штрафи гравець пропускає 1 хід.\nЗміни діють з наступного старту.",
+        return await message.answer(f"{SETTINGS} «Правда чи дія»\nЗа 3 штрафи гравець пропускає 1 хід.\nЗміни діють з наступного старту.",
                              reply_markup=settings_keys(rules(message.chat.id)))
 
     @dp.message(Command("dare_settings"), F.chat.type.in_(GROUPS))
@@ -348,14 +349,15 @@ def install(dp, owner):
         if not actor or actor.is_bot:
             return
         room = key(message)
-        if room in games:
-            return await message.answer("«Правда чи дія» вже відкрита тут.")
         game = Game(actor.id, players={actor.id: Player.from_user(actor)})
+        if not claim_game(room[0], game):
+            return await send(message.bot, room, BUSY_MESSAGE)
         games[room] = game
         try:
             msg = await send(message.bot, room, game.lobby_text(), parse_mode="HTML", reply_markup=LOBBY_KEYS)
         except TelegramAPIError:
             games.pop(room, None)
+            release_game(room[0], game)
             raise
         game.panel = msg.message_id
         async def expire():
@@ -378,7 +380,9 @@ def install(dp, owner):
                 return await query.answer("Лише адміністратори.", show_alert=True)
             await query.answer()
             if action == "settings":
-                return await show_settings(query.message)
+                return await send_registration_message(
+                    query.bot, chat, query.message.message_id, lambda: show_settings(query.message)
+                )
             current = rules(chat)
             changes = {
                 "voting": not current.voting,
@@ -512,6 +516,5 @@ def install(dp, owner):
             if uid != game.host and not await admin(message.bot, room[0], uid):
                 return await message.answer("Завершити гру може організатор або адміністратор.")
             await finish(message.bot, room, game, "🏁 Гру «Правда чи дія» завершено.")
-            await message.answer("🏁 Гру «Правда чи дія» завершено.")
 
     return open_game

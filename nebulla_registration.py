@@ -10,10 +10,25 @@ from dataclasses import dataclass, field
 from aiogram import F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
+from aiogram.types import Message
 
 
 NOTICE_INTERVAL = 30
 EXTENSION = 30
+BUSY_MESSAGE = "У цій групі вже відкрита реєстрація або триває партія. Дочекайтеся її завершення."
+_active_games: dict[int, object] = {}
+
+
+def claim_game(chat, game):
+    if chat in _active_games:
+        return False
+    _active_games[chat] = game
+    return True
+
+
+def release_game(chat, game):
+    if _active_games.get(chat) is game:
+        del _active_games[chat]
 
 
 @dataclass
@@ -24,10 +39,12 @@ class Registration:
     message_id: int
     deadline: float
     expire: Callable[[], Awaitable[None]]
-    notify: Callable[[str], Awaitable[None]] | None = None
+    notify: Callable[[str], Awaitable[Message]] | None = None
     save_deadline: Callable[[float], None] | None = None
+    message_ids: list[int] = field(default_factory=list)
+    save_messages: Callable[[], None] | None = None
     task: asyncio.Task | None = None
-    pin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    io_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pinned: bool = False
 
     @property
@@ -38,11 +55,22 @@ class Registration:
     def active(self):
         return _open.get(self.key) is self
 
+    async def send_and_track(self, operation):
+        async with self.io_lock:
+            if not self.active:
+                return
+            message = await operation()
+            self.message_ids.append(message.message_id)
+            if self.save_messages:
+                self.save_messages()
+
     async def notice(self, text):
         if self.notify:
-            await self.notify(text)
+            await self.send_and_track(lambda: self.notify(text))
         else:
-            await self.bot.send_message(self.chat, text, message_thread_id=self.thread)
+            await self.send_and_track(
+                lambda: self.bot.send_message(self.chat, text, message_thread_id=self.thread)
+            )
 
     async def countdown(self):
         next_notice = time.monotonic() + NOTICE_INTERVAL
@@ -63,9 +91,13 @@ class Registration:
 _open: dict[tuple[int, int, int], Registration] = {}
 
 
-async def open_registration(bot, chat, thread, message_id, deadline, expire, *, notify=None, save_deadline=None):
-    entry = Registration(bot, chat, thread, message_id, deadline, expire, notify, save_deadline)
-    async with entry.pin_lock:
+async def open_registration(bot, chat, thread, message_id, deadline, expire, *,
+                            notify=None, save_deadline=None, message_ids=None, save_messages=None):
+    entry = Registration(
+        bot, chat, thread, message_id, deadline, expire, notify, save_deadline,
+        message_ids if message_ids is not None else [], save_messages,
+    )
+    async with entry.io_lock:
         _open[entry.key] = entry
         entry.task = asyncio.create_task(entry.countdown())
         try:
@@ -75,18 +107,31 @@ async def open_registration(bot, chat, thread, message_id, deadline, expire, *, 
             logging.info("Could not pin game registration %s/%s", chat, message_id)
 
 
-async def close_registration(bot, chat, message_id):
+async def send_registration_message(bot, chat, lobby_id, operation):
+    entry = _open.get((id(bot), chat, lobby_id))
+    if entry:
+        await entry.send_and_track(operation)
+
+
+async def close_registration(bot, chat, message_id, *, delete=True):
     entry = _open.pop((id(bot), chat, message_id), None)
     if entry is None:
-        return
-    if entry.task and entry.task is not asyncio.current_task():
-        entry.task.cancel()
-    async with entry.pin_lock:
+        return False
+    async with entry.io_lock:
+        if entry.task and entry.task is not asyncio.current_task():
+            entry.task.cancel()
         if entry.pinned:
             try:
                 await bot.unpin_chat_message(chat, message_id=message_id)
             except TelegramAPIError:
                 logging.info("Could not unpin game registration %s/%s", chat, message_id)
+        if delete:
+            for mid in dict.fromkeys([message_id, *entry.message_ids]):
+                try:
+                    await bot.delete_message(chat, mid)
+                except TelegramAPIError:
+                    logging.info("Could not delete game registration message %s/%s", chat, mid)
+    return True
 
 
 def install(dp):
@@ -94,24 +139,34 @@ def install(dp):
     async def clear_registration_pins(bot):
         entries = [entry for entry in _open.values() if entry.bot is bot]
         for entry in entries:
-            await close_registration(bot, entry.chat, entry.message_id)
+            await close_registration(bot, entry.chat, entry.message_id, delete=entry.save_deadline is None)
+
+    def is_registration_pin(message):
+        return (id(message.bot), message.chat.id, message.pinned_message.message_id) in _open
+
+    @dp.message(F.chat.type.in_({"group", "supergroup"}), F.pinned_message, is_registration_pin)
+    async def track_registration_pin(message):
+        entry = _open.get((id(message.bot), message.chat.id, message.pinned_message.message_id))
+        if not entry:
+            return
+        async with entry.io_lock:
+            if entry.active:
+                entry.message_ids.append(message.message_id)
+                if entry.save_messages:
+                    entry.save_messages()
+            else:
+                try:
+                    await message.delete()
+                except TelegramAPIError:
+                    logging.info("Could not delete registration pin notice %s/%s", message.chat.id, message.message_id)
 
     @dp.message(Command("extend"), F.chat.type.in_({"group", "supergroup"}))
     async def extend(message):
-        thread = message.message_thread_id if message.is_topic_message else None
         now = time.monotonic()
-        entries = [entry for entry in _open.values()
-                   if entry.bot is message.bot and entry.chat == message.chat.id
-                   and entry.thread == thread and now < entry.deadline]
-        replied = message.reply_to_message
-        if replied:
-            target = next((entry for entry in entries if entry.message_id == replied.message_id), None)
-        else:
-            target = entries[0] if len(entries) == 1 else None
+        target = next((entry for entry in _open.values()
+                       if entry.bot is message.bot and entry.chat == message.chat.id and now < entry.deadline), None)
         if target is None:
-            if entries:
-                return await message.reply("Відповідай командою /extend на повідомлення потрібної реєстрації.")
-            return await message.reply("Тут немає відкритої реєстрації.")
+            return await message.reply("У цій групі немає відкритої реєстрації.")
         deadline = target.deadline + EXTENSION
         if target.save_deadline:
             target.save_deadline(deadline)
