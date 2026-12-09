@@ -91,6 +91,31 @@ async def mafia_send(bot,*args,**kwargs):
 async def mafia_answer(message,*args,**kwargs):
     return mark_mafia_message(await message.answer(*args,**kwargs))
 
+def invite_history(chat, selected=None):
+    with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS mafia_invite_history (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, uid INTEGER NOT NULL)')
+        if selected is not None:
+            conn.executemany('INSERT INTO mafia_invite_history(chat,uid) VALUES (?,?)',[(chat,uid) for uid in selected])
+            conn.execute('DELETE FROM mafia_invite_history WHERE chat=? AND id NOT IN (SELECT id FROM mafia_invite_history WHERE chat=? ORDER BY id DESC LIMIT 20)',(chat,chat))
+        return [r[0] for r in conn.execute('SELECT uid FROM mafia_invite_history WHERE chat=? ORDER BY id DESC LIMIT 20',(chat,))]
+
+async def select_invite_members(bot,chat):
+    with sqlite3.connect('state.db') as roster:
+        candidates=roster.execute('SELECT user_id,name FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()
+    recent=invite_history(chat)
+    rank={uid:recent.index(uid) for uid in set(recent)}
+    random.shuffle(candidates)
+    candidates.sort(key=lambda row: (row[0] in rank,-rank.get(row[0],0)))
+    selected=[]
+    for uid,name in candidates:
+        try:
+            member=await bot.get_chat_member(chat,uid)
+            if member.user.is_bot or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): continue
+            selected.append((uid,member.user.full_name or name,''))
+        except Exception: continue
+        if len(selected)==3: break
+    return selected
+
 def install(dp,owner):
     db_path=os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')
     def pack(v):
@@ -315,22 +340,9 @@ def install(dp,owner):
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
                 _,_,due,sent,previous,used=db.execute('SELECT * FROM mafia_invite_state WHERE chat=?',(group,)).fetchone()
-            with sqlite3.connect('state.db') as roster:
-                candidates=roster.execute("SELECT user_id,name,'' FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC",(group,)).fetchall()
             if sent or not due<=minute<1260 or group in rooms: continue
-            previous=set(json.loads(previous))
-            candidates=[row for row in candidates if row[0] not in previous]
-            random.shuffle(candidates)
-            selected=[]
-            target=random.choice((2,3))
-            for uid,name,link in candidates:
-                try:
-                    member=await bot.get_chat_member(group,uid)
-                    if member.status in ('left','kicked') or not getattr(member,'is_member',True) or member.user.is_bot: continue
-                except Exception: continue
-                selected.append((uid,member.user.full_name or name,link))
-                if len(selected)>=target: break
-            if len(selected)<2 or group in rooms or not invites_enabled(): continue
+            selected=await select_invite_members(bot,group)
+            if not selected or group in rooms or not invites_enabled(): continue
             used=json.loads(used)
             choices=[i for i in range(len(invite_phrases)) if i not in used]
             if not choices: used=[]; choices=list(range(len(invite_phrases)))
@@ -342,6 +354,7 @@ def install(dp,owner):
                 body=invite_phrases[idx].format(users=names)
                 try:
                     msg=await mafia_send(bot,group,body,parse_mode='HTML',disable_web_page_preview=True)
+                    invite_history(group,[uid for uid,_,_ in selected])
                 except Exception:
                     logging.exception('Mafia daily invite failed for %s',group)
                     continue
