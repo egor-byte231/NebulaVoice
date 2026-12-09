@@ -4544,7 +4544,10 @@ async def run_audio_load_inner(m,config,progress):
     with tempfile.TemporaryDirectory() as d:
         src=Path(d)/'source'
         p=Path(d)/'normalized.ogg'
-        await asyncio.wait_for(bot.download(item,destination=src),30)
+        if getattr(m,'owner_web_audio',None) is not None:
+            src.write_bytes(m.owner_web_audio)
+        else:
+            await asyncio.wait_for(bot.download(item,destination=src),30)
         proc=await asyncio.create_subprocess_exec('ffmpeg','-nostdin','-loglevel','error','-i',str(src),'-vn','-af','highpass=f=60,atempo=0.85,volume=5dB,alimiter=limit=0.95:level=0:latency=1,apad=pad_dur=1','-ac','1','-ar','48000','-c:a','libopus','-b:a','96k',str(p),stderr=asyncio.subprocess.DEVNULL)
         try:
             code=await asyncio.wait_for(proc.wait(),30)
@@ -6019,11 +6022,25 @@ async def owner_panel_action(action, payload=None):
         try:
             raw=payload.get('body','')
             hours=float(payload.get('hours',0))
-            if not isinstance(raw,str) or not raw.strip() or len(raw.encode('utf-16-le'))//2>3700 or not 0<=hours<=720: raise ValueError()
+            if not isinstance(raw,str) or (not raw.strip() and not payload.get('_media')) or len(raw.encode('utf-16-le'))//2>3700 or not 0<=hours<=720: raise ValueError()
             body,entities=broadcast_parse_links(raw,[])
         except (ValueError,TypeError): return view('Некоректний текст або час закріплення.')
+        media=payload.get('_media')
+        kind=payload.get('kind','text')
+        file_id=None
+        if media:
+            if kind not in ('photo','video','animation','audio') or len(body.encode('utf-16-le'))//2>700: return view('Недопустимий тип або підпис понад 700 символів.')
+            from aiogram.types import BufferedInputFile
+            upload=BufferedInputFile(media,filename=payload.get('_filename','media'))
+            try:
+                sent=await getattr(bot,'send_'+kind)(OWNER,upload,caption=body,caption_entities=entities,parse_mode=None)
+                file_id=sent.photo[-1].file_id if kind=='photo' else getattr(sent,kind).file_id
+            except Exception:
+                logging.exception('Owner media preview failed')
+                return view('Telegram не прийняв файл.')
+        else: kind='text'
         nonce=secrets.token_hex(16)
-        owner_web_broadcast={'nonce':nonce,'stage':'preview','body':body,'entities':entities,'kind':'text','pin_hours':hours}
+        owner_web_broadcast={'nonce':nonce,'stage':'preview','body':body,'entities':entities,'kind':kind,'file_id':file_id,'pin_hours':hours}
         group_body,_=broadcast_body(owner_web_broadcast,hours,time.time()+hours*3600)
         return {'text':'Групи:\n'+group_body+'\n\nОсобисті повідомлення:\n'+body,'buttons':[{'label':'Підтвердити глобальну розсилку','action':'broadcast:confirm:'+nonce},{'label':'Скасувати','action':'broadcast:discard'}]}
     if action=='broadcast:discard':
@@ -6052,6 +6069,47 @@ async def owner_panel_action(action, payload=None):
                 owner_web_broadcast_status='Помилка розсилки; перевір логи.'
         owner_web_broadcast_task=asyncio.create_task(deliver())
         return await owner_panel_action('owner:broadcast')
+    if action=='audio:upload' and testing_enabled():
+        if load_task and not load_task.done(): return view('Тест уже триває.',load_menu())
+        media=payload.get('_media')
+        if not media or len(media)>10*1024*1024: return view('Обери аудіо до 10 МБ.')
+        if load_config['kind']!='audio' or (load_config['mode']=='selected' and not load_config['routes']): return view('Обери аудіотест і моделі.',load_menu())
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/'audio'
+            source.write_bytes(media)
+            proc=await asyncio.create_subprocess_exec('ffprobe','-v','error','-select_streams','a:0','-show_entries','stream=duration:format=duration','-of','json',str(source),stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+            try: out,_=await asyncio.wait_for(proc.communicate(),15)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return view('Не вдалося перевірити аудіо.')
+            try:
+                info=json.loads(out)
+                if not info.get('streams'): raise ValueError()
+                duration=float(info.get('format',{}).get('duration') or info['streams'][0]['duration'])
+                if not 0<duration<=600: raise ValueError()
+            except (ValueError,KeyError,TypeError): return view('Потрібен аудіофайл тривалістю до 10 хвилин.')
+        if load_task and not load_task.done(): return view('Тест уже триває.',load_menu())
+        owner_web_load_status='Підготовка аудіо…'
+        owner_web_load_report.clear()
+        class AudioProgress:
+            async def edit_text(self,body,**kwargs):
+                global owner_web_load_status
+                owner_web_load_status=body
+        class AudioMessage:
+            owner_web_audio=media
+            owner_web_report=True
+            voice=SimpleNamespace(duration=duration,file_size=len(media))
+            video_note=None
+            chat=SimpleNamespace(id=OWNER,type='private')
+            async def reply(self,body,**kwargs):
+                global owner_web_load_status
+                owner_web_load_status=body
+                return AudioProgress()
+            answer=reply
+        load_task=asyncio.create_task(safe_audio_load(AudioMessage(),{**load_config,'routes':sorted(load_config['routes'])}))
+        return await owner_panel_action('owner:load')
     if action.startswith('owner:load') and testing_enabled():
         if action=='owner:load:custom':
             return {**view('Введи кількість від 1 до 1000.'),'load_count':load_config['count']}
@@ -6104,7 +6162,8 @@ async def owner_panel_action(action, payload=None):
             load_task=asyncio.create_task(execute())
             return await owner_panel_action('owner:load')
         if action=='owner:load:run':
-            # Audio upload still uses the existing Telegram workflow.
+            return {**view('Обери аудіофайл до 10 МБ для реального тесту.'),'audio_upload':True}
+            # Legacy audio workflow.
             msg=await bot.send_message(OWNER,'⚡ Запуск тесту з Owner Panel')
             await load_action(SimpleNamespace(data=action,message=msg,answer=ack))
             return view('Перевір особисті повідомлення бота: там прогрес або запит тестового аудіо.',load_menu())
