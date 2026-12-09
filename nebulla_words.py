@@ -390,7 +390,7 @@ def install(dp, owner):
         if not game or not game.turn_id or not game.word or not message.from_user or message.sender_chat:
             return False
         uid = message.from_user.id
-        return (uid in game.players and uid != game.order[game.index]
+        return (uid in game.order and uid != game.order[game.index]
                 and asyncio.get_running_loop().time() < game.deadline
                 and normalize(message.text) == game.word)
 
