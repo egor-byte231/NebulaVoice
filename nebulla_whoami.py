@@ -44,7 +44,7 @@ def install(dp, owner):
         if chat in games: return await m.answer("Гра вже відкрита.")
         g={"host":m.from_user.id,"users":{},"phase":"lobby","serial":0}
         games[chat]=g
-        msg=await m.answer("🎭 Хто я?\nРеєстрація: 2–20 гравців.\nУчасники: 0\nВідкрийте бота в ЛС перед вступом.",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")]))
+        msg=await m.answer("🎭 Хто я?\nРеєстрація: 2–20 гравців.\nУчасники: 0\nВідкрийте бота в ЛС перед вступом.",reply_markup=kb([("➕ Вступити","wa:join"),("➖ Вийти","wa:leave")],[("▶️ Почати","wa:start"),("❌ Скасувати","wa:stop")],[("⚙️ Категорії","wa:settings")]))
         g["message"]=msg.message_id
         async def expire():
             await asyncio.sleep(120)
@@ -56,6 +56,14 @@ def install(dp, owner):
     async def callback(q):
         if not q.message: return await q.answer()
         chat=q.message.chat.id; uid=q.from_user.id; action=q.data[3:]
+        if action=="settings":
+            g=games.get(chat)
+            if not g or g["phase"]!="lobby" or q.message.message_id!=g.get("message"):
+                return await q.answer("Реєстрацію закрито")
+            if not await admin(q.bot,chat,uid):
+                return await q.answer("Лише адміністратори",show_alert=True)
+            await q.answer()
+            return await q.message.answer("⚙️ Категорії гри Хто я?",reply_markup=settings(chat))
         if action.startswith("cat:"):
             if not await admin(q.bot,chat,uid): return await q.answer("Лише адміністратори",show_alert=True)
             try:
