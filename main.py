@@ -41,6 +41,8 @@ from nebulla_whoami import install as install_whoami
 open_whoami = install_whoami(dp, OWNER)
 from nebulla_truth_dare import install as install_truth_dare
 open_truth_dare = install_truth_dare(dp, OWNER)
+from nebulla_words import install as install_words
+open_words = install_words(dp, OWNER)
 
 @dp.message(Command('game'), F.chat.type.in_({'group','supergroup'}))
 async def game_menu(m:Message):
@@ -50,6 +52,7 @@ async def game_menu(m:Message):
         [InlineKeyboardButton(text='🎭 Мафія',callback_data=f'gamepick:mafia:{uid}')],
         [InlineKeyboardButton(text='❓ Хто я?',callback_data=f'gamepick:whoami:{uid}')],
         [InlineKeyboardButton(text='🎲 Правда чи дія',callback_data=f'gamepick:truthdare:{uid}')],
+        [InlineKeyboardButton(text='🔤 Слова',callback_data=f'gamepick:words:{uid}')],
         [InlineKeyboardButton(text='❌ Закрити',callback_data=f'gamepick:close:{uid}')]
     ]))
 
@@ -58,7 +61,7 @@ async def game_pick(c):
     if not c.message: return await c.answer()
     _, choice, uid = c.data.split(':')
     if str(c.from_user.id)!=uid: return await c.answer('Відкрий власне меню /game',show_alert=True)
-    if choice not in ('mafia','whoami','truthdare','close'): return await c.answer()
+    if choice not in ('mafia','whoami','truthdare','words','close'): return await c.answer()
     await c.answer()
     try:
         await c.message.delete()
@@ -68,6 +71,7 @@ async def game_pick(c):
     if choice=='mafia': await open_mafia(c.message,actor=c.from_user)
     elif choice=='whoami': await open_whoami(c.message,actor=c.from_user)
     elif choice=='truthdare': await open_truth_dare(c.message,actor=c.from_user)
+    elif choice=='words': await open_words(c.message,actor=c.from_user)
 
 from nebulla_rp import install as install_rp
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
