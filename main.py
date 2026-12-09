@@ -1416,16 +1416,22 @@ async def mafia_now(m:Message):
         chats.update(chat for chat,present in membership.items() if present and chat<0)
         chats.difference_update(chat for chat,present in membership.items() if not present)
         ok=failed=skipped=0
+        details=[]
         for chat in sorted(chats):
             try:
                 info=await bot.get_chat(chat)
                 if info.type not in ('group','supergroup'):
+                    details.append(f'{info.title or chat} ({chat}): тип {info.type}')
+                    logging.info('Mafia invite skipped chat=%s title=%s type=%s',chat,info.title,info.type)
                     skipped+=1
                     continue
                 from nebulla_mafia import select_invite_members, invite_history
                 from html import escape
                 selected=await select_invite_members(bot,chat)
                 if not selected:
+                    count=db.execute('SELECT COUNT(*) FROM group_roster WHERE chat=? AND present=1',(chat,)).fetchone()[0]
+                    details.append(f'{info.title or chat} ({chat}): у базі {count}, доступних для тегу 0')
+                    logging.info('Mafia invite skipped chat=%s title=%s roster=%s eligible=0',chat,info.title,count)
                     skipped+=1
                     continue
                 names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
@@ -1436,7 +1442,7 @@ async def mafia_now(m:Message):
                 failed+=1
                 logging.warning('Manual Mafia invitation failed for %s',chat)
             await asyncio.sleep(.15)
-        await m.answer(f'🎭 Запрошення: надіслано {ok}, помилок {failed}, пропущено {skipped}.')
+        await m.answer(f'🎭 Запрошення: надіслано {ok}, помилок {failed}, пропущено {skipped}.'+ ('\n\n'+ '\n'.join(details) if details else ''),parse_mode=None)
 
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.forward_origin)
 async def diag_forward(m:Message):
