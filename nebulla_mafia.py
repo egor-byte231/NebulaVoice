@@ -337,8 +337,21 @@ def install(dp,owner):
             with invite_db() as db:
                 claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
             if claimed:
-                try: await mafia_send(bot,group,invite_phrases[idx].format(users=names),parse_mode='HTML',disable_web_page_preview=True)
-                except Exception: logging.exception('Mafia daily invite failed for %s',group)
+                body=invite_phrases[idx].format(users=names)
+                try:
+                    msg=await mafia_send(bot,group,body,parse_mode='HTML',disable_web_page_preview=True)
+                except Exception:
+                    logging.exception('Mafia daily invite failed for %s',group)
+                    continue
+                try:
+                    chat=msg.chat
+                    url=(f'https://t.me/{chat.username}/{msg.message_id}' if chat.username else f'https://t.me/c/{str(group)[4:]}/{msg.message_id}' if str(group).startswith('-100') else None)
+                    stamp=datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%H:%M')
+                    report=f'📨 <b>Надіслано запрошення в Mafia</b>\n\n👥 Група: {escape(chat.title or str(group))}\n🆔 ID: {group}\n🕒 Час: {stamp} (Київ)\n\n📝 Текст повідомлення:\n\n{body}'
+                    markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔗 Перейти до повідомлення',url=url)]]) if url else None
+                    await bot.send_message(owner,report,parse_mode='HTML',reply_markup=markup,disable_web_page_preview=True)
+                except Exception:
+                    logging.exception('Mafia invite owner report failed for %s',group)
     invite_task=None
     async def invite_loop(bot):
         while True:
