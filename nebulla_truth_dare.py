@@ -259,13 +259,13 @@ def install(dp, owner):
         await message.answer(f"{SETTINGS} «Правда чи дія»\nЗміни діють з наступного старту.",
                              reply_markup=settings_keys(rules(message.chat.id)))
 
-    @dp.message(Command("pravdasettings"), F.chat.type.in_(GROUPS))
+    @dp.message(Command("dare_settings"), F.chat.type.in_(GROUPS))
     async def config(message):
         if message.from_user and await admin(message.bot, message.chat.id, message.from_user.id):
             return await show_settings(message)
         await message.answer("Налаштування доступні адміністраторам.")
 
-    @dp.message(Command("pravda"), F.chat.type.in_(GROUPS))
+    @dp.message(Command("dare"), F.chat.type.in_(GROUPS))
     async def open_game(message, actor=None):
         actor = actor or message.from_user
         if not actor or actor.is_bot:
@@ -282,7 +282,7 @@ def install(dp, owner):
             raise
         game.panel = msg.message_id
         schedule(game, room, LOBBY_SECONDS, lambda: finish(
-            message.bot, room, game, "Реєстрацію закрито. /pravda — відкрити знову."
+            message.bot, room, game, "Реєстрацію закрито. /dare — відкрити знову."
         ))
 
     @dp.callback_query(F.data.startswith("td:"))
@@ -344,7 +344,7 @@ def install(dp, owner):
                         random.shuffle(game.decks[kind])
                     await query.answer()
                     game.phase = "waiting"
-                    await quietly(query.message.edit_text, f"{TITLE}\nГра триває. /pravdastop — завершити.",
+                    await quietly(query.message.edit_text, f"{TITLE}\nГра триває. /dare_stop — завершити.",
                                   reply_markup=INFO_KEYS)
                     return await next_turn(query.bot, room, game)
                 else:
@@ -408,7 +408,7 @@ def install(dp, owner):
             if game.phase == "answer":
                 await resolve(message.bot, room, game)
 
-    @dp.message(Command("pravdastop"), F.chat.type.in_(GROUPS))
+    @dp.message(Command("dare_stop"), F.chat.type.in_(GROUPS))
     async def stop(message):
         room = key(message)
         game = games.get(room)
