@@ -1415,6 +1415,13 @@ async def mafia_now(m:Message):
         membership=dict(db.execute('SELECT chat,present FROM publication_membership'))
         chats.update(chat for chat,present in membership.items() if present and chat<0)
         chats.difference_update(chat for chat,present in membership.items() if not present)
+        parts=(m.text or '').split(maxsplit=1)
+        if len(parts)>1:
+            raw=parts[1].strip()
+            if not re.fullmatch(r'-?[0-9]+',raw):
+                return await m.answer('Використання: /mafianow -1001234567890')
+            target=int(raw) if raw.startswith('-') else int('-100'+raw)
+            chats={target}
         ok=failed=skipped=0
         details=[]
         total=len(chats)
