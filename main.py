@@ -6016,7 +6016,11 @@ async def owner_panel_action(action):
         page=min(len(pages)-1,int(action.rsplit(':',1)[-1]) if action!='owner:ai' else 0)
         return view(pages[page],text_stats_menu(page,len(pages)))
     if action=='owner:vireonix': return view(await vireonix_report())
-    if action=='owner:questions': return view(*question_settings_view())
+    if action=='owner:questions':
+        data=view(*question_settings_view())
+        data['question_values']=list(question_schedule())
+        data['buttons']=[b for b in data['buttons'] if b['action'] in ('owner:questions:default','home')]
+        return data
     if action=='owner:questions:default':
         question_save((0,420,2,30,90))
         return view(*question_settings_view())
@@ -6029,6 +6033,28 @@ async def owner_panel_action(action):
         async def ack(*args,**kwargs): return None
         await owner_action(SimpleNamespace(data=action,from_user=SimpleNamespace(id=OWNER),message=PanelMessage(),answer=ack))
         return await owner_panel_action('home')
+    if action=='owner:tts' or re.fullmatch(r'owner:(?:slots|audiohost)(?::[0-9]{1,3})?',action) or re.fullmatch(r'owner:drafts:[0-9]{1,6}',action) or (testing_enabled() and re.fullmatch(r'owner:test(?:menu|pick):(?:audio|text)(?::[^\n]{0,60})?',action)):
+        from types import SimpleNamespace
+        captured={}
+        class PanelCapture:
+            chat=SimpleNamespace(id=OWNER,type='private')
+            async def edit_text(self,body,**kwargs):
+                captured.update(view(body,kwargs.get('reply_markup')))
+            async def edit_reply_markup(self,**kwargs):
+                captured.update(view('',kwargs.get('reply_markup')))
+        async def ack(*args,**kwargs):
+            if args: captured.update(view(args[0]))
+        await owner_action(SimpleNamespace(data=action,from_user=SimpleNamespace(id=OWNER),message=PanelCapture(),answer=ack))
+        return captured or view('Немає даних або недопустиме значення.')
+    if action.startswith('question:set:'):
+        parts=action.split(':')
+        if len(parts)!=7: return view('Невірні параметри.')
+        try: start,end,limit,lo,hi=map(int,parts[2:])
+        except ValueError: return view('Невірні параметри.')
+        if not (0<=start<1440 and 0<=end<1440 and 0<=limit<=100 and 1<=lo<=hi<=1440):
+            return view('Невірні параметри.')
+        question_save((start,end,limit,lo,hi))
+        return await owner_panel_action('owner:questions')
     # Preserve complex Telegram workflows until their native forms are migrated.
     allowed={b.callback_data for row in owner_menu().inline_keyboard for b in row}
     allowed.update({'owner:questions:'+x for x in ('interval','lo','hi','start','end','limit')})
