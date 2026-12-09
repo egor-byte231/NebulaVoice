@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from aiogram import F
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
@@ -61,7 +61,7 @@ LOBBY_KEYS = keyboard(
     [("➕ Вступити", "join"), ("➖ Вийти", "leave")],
     [("▶️ Почати", "start"), ("❌ Скасувати", "cancel")],
 )
-TURN_KEYS = keyboard([("⏭ Пропустити слово", "skip")])
+TURN_KEYS = keyboard([("👁 Подивитись слово", "show"), ("⏭ Пропустити слово", "skip")])
 
 
 @dataclass
@@ -81,7 +81,7 @@ class Game:
     def lobby_text(self):
         names = "\n".join(user.full_name[:60] for user in self.players.values())
         return (f"{TITLE}\nРеєстрація · 2–{MAX_PLAYERS} гравців · 2 хв\n"
-                "Відкрийте Nebulla в особистих повідомленнях і натисніть Start, щоб отримувати слова.\n\n"
+                "Ведучий побачить слово через кнопку під повідомленням ходу.\n\n"
                 f"Учасники: {len(self.players)}\n{names}").rstrip()
 
     def mention(self, uid):
@@ -145,30 +145,19 @@ def install(dp, owner):
         await send(bot, location, f"{title}\n\nРахунок\n{results}", parse_mode="HTML")
 
     async def advance(bot, location, game):
-        while game.index < len(game.order):
-            uid = game.order[game.index]
-            word = game.words[game.index]
-            try:
-                await bot.send_message(uid, f"{TITLE}\nТвоє слово — {word.upper()}\n\n"
-                                           "Опиши його в групі своїми словами. Не називай слово або його форми.")
-            except (TelegramBadRequest, TelegramForbiddenError):
-                await send(bot, location, f"{game.mention(uid)}, бот не зміг надіслати тобі слово в особисті повідомлення. "
-                                          "Хід пропущено.", parse_mode="HTML")
-                game.index += 1
-                continue
-            try:
-                turn = await send(bot, location, f"{TITLE} · {game.index + 1}/{len(game.order)}\n\n"
-                                                f"{game.mention(uid)}, опиши слово в чаті. "
-                                                f"Решта учасників мають {TURN_SECONDS} с, щоб написати відгадку.",
-                                  parse_mode="HTML", reply_markup=TURN_KEYS)
-            except TelegramAPIError:
-                return await finish(bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення ходу.")
-            game.turn_id = turn.message_id
-            schedule(location, game, TURN_SECONDS, lambda: resolve(bot, location, game, timed_out=True))
-            return
-        await finish(bot, location, game, "🏁 Гру «Слова» завершено.")
+        if game.index == len(game.order):
+            return await finish(bot, location, game, "🏁 Гру «Слова» завершено.")
+        uid = game.order[game.index]
+        try:
+            turn = await send(bot, location, f"{game.mention(uid)} пояснює слово.\n"
+                                             f"Учасники мають {TURN_SECONDS} с, щоб написати відгадку.",
+                              parse_mode="HTML", reply_markup=TURN_KEYS)
+        except TelegramAPIError:
+            return await finish(bot, location, game, "Гру завершено. Бот не зміг надіслати повідомлення ходу.")
+        game.turn_id = turn.message_id
+        schedule(location, game, TURN_SECONDS, lambda: resolve(bot, location, game))
 
-    async def resolve(bot, location, game, guesser=None, timed_out=False):
+    async def resolve(bot, location, game, guesser=None):
         cancel_timer(game)
         turn, game.turn_id = game.turn_id, 0
         word = game.words[game.index]
@@ -177,17 +166,15 @@ def install(dp, owner):
         if guesser is not None:
             game.scores[guesser] += 1
             text = f"✅ {game.mention(guesser)} відгадує слово <b>{word}</b> і отримує +1 бал."
-        elif timed_out:
-            text = f"⌛ Час вичерпано. Слово — <b>{word}</b>."
         else:
-            text = f"⏭ Хід пропущено. Слово — <b>{word}</b>."
+            text = f"⌛ Час вичерпано. Слово — <b>{word}</b>."
         await send(bot, location, text, parse_mode="HTML")
         await advance(bot, location, game)
 
     async def start(bot, location, game):
         game.order = list(game.players)
         game.scores = dict.fromkeys(game.order, 0)
-        game.words = random.sample(WORDS, len(game.order))
+        game.words = random.sample(WORDS, len(WORDS))
         await edit(bot.edit_message_text, f"{TITLE}\nГра триває. /words_stop — завершити.",
                    chat_id=location[0], message_id=game.lobby_id)
         await advance(bot, location, game)
@@ -230,13 +217,19 @@ def install(dp, owner):
         async with game.lock:
             if games.get(location) is not game:
                 return await query.answer("Гру завершено.")
-            if action == "skip":
-                if not game.turn_id or mid != game.turn_id:
-                    return await query.answer("Цей хід уже закінчився.")
+            if action in {"show", "skip"}:
+                if not game.turn_id or mid != game.turn_id or asyncio.get_running_loop().time() >= game.deadline:
+                    return await query.answer("Цей хід уже закінчився.", show_alert=True)
                 if uid != game.order[game.index]:
-                    return await query.answer("Слово може пропустити гравець, який його описує.")
-                await query.answer()
-                return await resolve(query.bot, location, game)
+                    return await query.answer("Слово доступне лише тому, хто його пояснює.", show_alert=True)
+                word = game.words[game.index]
+                if action == "show":
+                    return await query.answer(f"Ваше слово: {word}", show_alert=True)
+                if len(game.words) <= len(game.order):
+                    return await query.answer("У цій партії закінчились слова для заміни.", show_alert=True)
+                new_word = game.words.pop()
+                game.words[game.index] = new_word
+                return await query.answer(f"Ви змінили слово: {word} на {new_word}", show_alert=True)
             if game.order or mid != game.lobby_id:
                 return await query.answer("Реєстрацію закрито.")
             if action == "join":
