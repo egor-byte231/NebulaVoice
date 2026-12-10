@@ -97,6 +97,7 @@ async def run_call(message, text, db):
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
     cfg = settings(db, chat_id)
+    # Large groups use at least ten mentions per message.
     began = time.monotonic()
     errors = []
     count = target = batches = 0
@@ -152,6 +153,9 @@ async def run_call(message, text, db):
             recent = {row[0]: row[1] for row in db.execute(
                 "SELECT user_id, seen FROM nebulla_call_activity WHERE chat_id=?", (chat_id,))}
             ids = sorted((uid for uid in ids if uid in recent), key=lambda uid: recent[uid], reverse=True)[:cfg['limit']]
+        group_size = len(users)
+        if group_size >= 200:
+            cfg["batch"] = max(10, cfg["batch"])
         target = len(ids)
         stage = "Підготовка заклику"
         prefix = html.escape(text.strip())
