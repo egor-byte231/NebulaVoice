@@ -377,7 +377,10 @@ def install(dp,owner):
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
                 _,_,due,sent,previous,used=db.execute('SELECT * FROM mafia_invite_state WHERE chat=?',(group,)).fetchone()
-            if sent or not due<=minute<1260 or group in rooms: continue
+            with invite_db() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS mafia_invite_daily_guard (chat INTEGER PRIMARY KEY, last_sent REAL NOT NULL)")
+                last=db.execute("SELECT last_sent FROM mafia_invite_daily_guard WHERE chat=?",(group,)).fetchone()
+            if sent or (last and time.time()-last[0]<86400) or not due<=minute<1260 or group in rooms: continue
             selected=await select_invite_members(bot,group)
             if not selected or group in rooms or not invites_enabled(): continue
             used=json.loads(used)
@@ -388,6 +391,9 @@ def install(dp,owner):
             with invite_db() as db:
                 claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
             if claimed:
+                with invite_db() as db:
+                    guard=db.execute("INSERT INTO mafia_invite_daily_guard(chat,last_sent) VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET last_sent=excluded.last_sent WHERE mafia_invite_daily_guard.last_sent<=excluded.last_sent-86400",(group,time.time())).rowcount
+                if not guard: continue
                 body=invite_phrases[idx]+'\n'+names
                 try:
                     msg=await mafia_send(bot,group,body,parse_mode='HTML',disable_web_page_preview=True)
