@@ -8449,6 +8449,17 @@ async def process_music_job(m:Message,status=None):
         except sqlite3.Error:
             logging.exception('Could not record music search statistics')
 
+@dp.message(Command('calltest'), F.chat.type.in_({'group','supergroup'}), F.from_user.id == OWNER)
+async def owner_call_test(m: Message):
+    filler = '\n'.join(['🌟 🔥 💎 🌙 ⚡ 🎯 🍀 🎵'] * 12)
+    mention = f'<a href="tg://user?id={OWNER}">🔔</a>'
+    sent = await m.reply(
+        f'🧪 Тест заклику\n\n<blockquote expandable>{filler}\n{mention}</blockquote>',
+        parse_mode='HTML',
+    )
+    kinds = [getattr(e.type, 'value', e.type) for e in (sent.entities or [])]
+    logging.info('Owner call test: chat=%s message=%s entities=%s', m.chat.id, sent.message_id, kinds)
+
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
     global load_count_wait
