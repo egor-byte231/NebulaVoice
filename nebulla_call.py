@@ -66,6 +66,14 @@ async def run_call(message, text, db):
     if chat_id in _active:
         return
     cfg = settings(db, chat_id)
+    try:
+        member = await message.bot.get_chat_member(chat_id, message.bot.id)
+    except Exception:
+        return await message.reply("⚠️ Не вдалося перевірити права бота. Перевірте налаштування групи.")
+    if member.status not in ("administrator", "creator"):
+        return await message.reply("⚠️ Для закликів Nebulla потрібні права адміністратора групи. Надайте їх і повторіть команду.")
+    if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
+        return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
     event = asyncio.Event()
     _active[chat_id] = event
     try:
