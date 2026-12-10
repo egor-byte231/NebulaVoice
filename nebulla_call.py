@@ -6,6 +6,8 @@ import os
 import random
 import time
 import json
+import math
+from aiogram.types import ForceReply
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from aiogram.exceptions import TelegramRetryAfter
@@ -74,8 +76,16 @@ async def run_call(message, text, db):
         return await message.reply("⚠️ Для закликів Nebulla потрібні права адміністратора групи. Надайте їх і повторіть команду.")
     if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
         return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
+    if chat_id in _active:
+        return await message.reply("Заклик уже триває.")
+    schema(db)
+    row = db.execute("SELECT until FROM nebulla_call_cooldown WHERE chat_id=?", (chat_id,)).fetchone()
+    remaining = math.ceil(row[0]-time.time()) if row else 0
+    if remaining > 0:
+        return await message.reply(f"⏳ {message.from_user.first_name}, спробуй знову через {remaining} сек.", parse_mode=None)
     event = asyncio.Event()
     _active[chat_id] = event
+    started = False
     try:
         from telethon import TelegramClient
         from telethon.sessions import MemorySession
@@ -110,8 +120,9 @@ async def run_call(message, text, db):
         opening = await message.reply(
             "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — вимкнути заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
         )
-        await lifecycle(opening, cfg, True)
-        if await wait_or_stop(event, cfg['delay']):
+        started = True
+        await lifecycle(opening, cfg, True, db)
+        if await wait_or_stop(event, max(3.2, cfg['delay'])):
             return
         for start in range(0, len(ids), cfg['batch']):
             if event.is_set():
@@ -136,7 +147,7 @@ async def run_call(message, text, db):
                         message_thread_id=message.message_thread_id if message.is_topic_message else None,
                         reply_parameters=ReplyParameters(message_id=message.message_id, allow_sending_without_reply=False),
                     )
-                    await lifecycle(sent, cfg, False)
+                    await lifecycle(sent, cfg, False, db)
                     break
                 except TelegramRetryAfter as exc:
                     if attempt:
@@ -152,6 +163,9 @@ async def run_call(message, text, db):
         logging.exception("Nebulla call failed")
         await message.reply("Не вдалося завершити заклик.")
     finally:
+        if started:
+            with db:
+                db.execute("INSERT OR REPLACE INTO nebulla_call_cooldown VALUES (?,?)", (chat_id,time.time()+60))
         _active.pop(chat_id, None)
 
 DEFAULTS = dict(access="admin", pin="off", pin_time=60, limit=0, delete=0, delay=0, batch=5)
@@ -159,6 +173,8 @@ _pending = {}
 _tasks = set()
 
 def schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_cooldown (chat_id INTEGER PRIMARY KEY, until REAL)")
+    db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_cleanup (chat_id INTEGER, message_id INTEGER, action TEXT, due REAL, PRIMARY KEY(chat_id,message_id,action))")
     db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_settings (chat_id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_activity (chat_id INTEGER, user_id INTEGER, seen REAL, PRIMARY KEY(chat_id,user_id))")
 
@@ -176,8 +192,6 @@ def save(db, chat, key, value):
 async def allowed(bot, chat, user, mode):
     if not user or user.is_bot:
         return False
-    if user.id == int(os.environ["OWNER_ID"]):
-        return True
     if mode == "all":
         return True
     try:
@@ -261,9 +275,10 @@ async def callback(c, db):
         if key not in RANGES:
             return await c.answer()
         lo,hi=RANGES[key]
-        _pending[(chat,c.from_user.id)]=(key,time.monotonic()+120)
+        
         unit="осіб" if key in ("limit","batch") else "секунд"
-        await c.message.edit_text(LABELS[key]+"\n\n"+DESCRIPTIONS[key]+f"\n\nНадішли число від {lo} до {hi} ({unit}).",reply_markup=keyboard([[("⬅️ Скасувати","params")]]),parse_mode=None)
+        prompt = await c.message.reply(LABELS[key]+"\n\n"+DESCRIPTIONS[key]+f"\n\nВідповідай на це повідомлення числом від {lo} до {hi} ({unit}).",reply_markup=ForceReply(selective=True),parse_mode=None)
+        _pending[(chat,c.from_user.id)]=(key,time.monotonic()+120,prompt.message_id)
     elif "=" in action:
         key,value=action.split("=",1)
         if key in CHOICES and value in [v for _,v in CHOICES[key]]:
@@ -286,14 +301,16 @@ async def observe(message, db):
     pending=_pending.get((chat,user))
     if not pending or not message.text:
         return False
-    key,expiry=pending
+    key,expiry,prompt_id=pending
     if time.monotonic()>expiry:
         _pending.pop((chat,user),None)
         return False
     if not await is_chat_owner(message.bot,chat,message.from_user):
         _pending.pop((chat,user),None)
         return False
-    if not message.text.strip().isdigit():
+    if not message.reply_to_message or message.reply_to_message.message_id != prompt_id:
+        return False
+    if not message.text.strip().isascii() or not message.text.strip().isdigit() or len(message.text.strip()) > 7:
         return False
     value=int(message.text.strip())
     lo,hi=RANGES[key]
@@ -305,7 +322,7 @@ async def observe(message, db):
     await message.reply("✅ Збережено: "+LABELS[key]+" — "+display(key,value)+"\n\n"+menu_text(db,chat,"params"),reply_markup=menu(db,chat,"params"),parse_mode=None)
     return True
 
-async def lifecycle(message,cfg,opening):
+async def lifecycle(message,cfg,opening,db):
     pin=cfg["pin"]=="all" or (opening and cfg["pin"]=="start")
     if pin:
         try:
@@ -313,17 +330,30 @@ async def lifecycle(message,cfg,opening):
         except Exception:
             pin=False
             logging.exception("Call pin failed")
-    async def later(delay,delete):
-        await asyncio.sleep(delay)
+    with db:
+        for delay,action in [(cfg["pin_time"] if pin else 0,"unpin"),(cfg["delete"],"delete")]:
+            if delay:
+                db.execute("INSERT OR REPLACE INTO nebulla_call_cleanup VALUES (?,?,?,?)",(message.chat.id,message.message_id,action,time.time()+delay))
+
+async def cleanup_worker(bot,db):
+    schema(db)
+    while True:
         try:
-            if delete:
-                await message.delete()
-            else:
-                await message.bot.unpin_chat_message(message.chat.id,message.message_id)
+            rows=db.execute("SELECT chat_id,message_id,action FROM nebulla_call_cleanup WHERE due<=? ORDER BY due LIMIT 100",(time.time(),)).fetchall()
+            for chat,mid,action in rows:
+                try:
+                    if action=="delete":
+                        await bot.delete_message(chat,mid)
+                    else:
+                        await bot.unpin_chat_message(chat,mid)
+                except TelegramRetryAfter as exc:
+                    with db:
+                        db.execute("UPDATE nebulla_call_cleanup SET due=? WHERE chat_id=? AND message_id=? AND action=?",(time.time()+exc.retry_after+1,chat,mid,action))
+                    continue
+                except Exception:
+                    logging.warning("Call cleanup failed",exc_info=True)
+                with db:
+                    db.execute("DELETE FROM nebulla_call_cleanup WHERE chat_id=? AND message_id=? AND action=?",(chat,mid,action))
         except Exception:
-            logging.debug("Call cleanup failed",exc_info=True)
-    for delay,delete in [(cfg["pin_time"] if pin else 0,False),(cfg["delete"],True)]:
-        if delay:
-            task=asyncio.create_task(later(delay,delete))
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
+            logging.exception("Call cleanup worker failed")
+        await asyncio.sleep(1)
