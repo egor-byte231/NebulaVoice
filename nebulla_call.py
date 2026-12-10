@@ -108,7 +108,7 @@ async def run_call(message, text, db):
         if not ids:
             return await message.reply("Немає учасників для заклику.")
         opening = await message.reply(
-            "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — зупинити заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
+            "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — вимкнути заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
         )
         await lifecycle(opening, cfg, True)
         if await wait_or_stop(event, cfg['delay']):
@@ -127,7 +127,6 @@ async def run_call(message, text, db):
                 for uid, emoji in zip(batch, random.choices(_EMOJI, k=len(batch)))
             )
             body = f"{prefix}\n\n{mentions}" if prefix else mentions
-            body += "\n\n<blockquote>!стоп — зупинити заклик</blockquote>"
             for attempt in range(2):
                 if event.is_set():
                     return
@@ -221,12 +220,20 @@ def menu(db,chat,section="root"):
         return keyboard([[("👮 Права доступу","access")],[("📢 Налаштування заклику","params")],[("✖️ Закрити","close")]])
     return keyboard([[(LABELS[k],k)] for k in ("pin","pin_time","limit","delete","delay","batch")]+[[("⬅️ Назад","back")]])
 
+async def is_chat_owner(bot, chat, user):
+    if not user or user.is_bot:
+        return False
+    try:
+        return (await bot.get_chat_member(chat, user.id)).status == "creator"
+    except Exception:
+        return False
+
 async def callback(c, db):
     if not c.message or c.message.chat.type not in ("group","supergroup"):
         return await c.answer("Відкрий налаштування у групі.", show_alert=True)
     chat=c.message.chat.id
-    if not await allowed(c.bot,chat,c.from_user,"admin"):
-        return await c.answer("Лише адміністратори.",show_alert=True)
+    if not await is_chat_owner(c.bot,chat,c.from_user):
+        return await c.answer("Налаштування доступні лише власнику чату.",show_alert=True)
     action=c.data.split(":",1)[1]
     async def show(section):
         await c.message.edit_text(menu_text(db,chat,section),reply_markup=menu(db,chat,section),parse_mode=None)
@@ -283,7 +290,7 @@ async def observe(message, db):
     if time.monotonic()>expiry:
         _pending.pop((chat,user),None)
         return False
-    if not await allowed(message.bot,chat,message.from_user,"admin"):
+    if not await is_chat_owner(message.bot,chat,message.from_user):
         _pending.pop((chat,user),None)
         return False
     if not message.text.strip().isdigit():
