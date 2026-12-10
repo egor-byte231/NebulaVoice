@@ -66,7 +66,7 @@ async def run_call(message, text, db):
         return
     chat_id = message.chat.id
     if chat_id in _active:
-        return
+        return await message.reply("Заклик уже триває.")
     cfg = settings(db, chat_id)
     try:
         member = await message.bot.get_chat_member(chat_id, message.bot.id)
@@ -155,7 +155,7 @@ async def run_call(message, text, db):
                     if await wait_or_stop(event, exc.retry_after + 1):
                         return
             if start + cfg['batch'] < len(ids):
-                if await wait_or_stop(event, cfg['delay']):
+                if await wait_or_stop(event, max(3.2, cfg['delay'])):
                     return
         if not event.is_set():
             await message.reply('Заклик завершено!')
@@ -163,10 +163,12 @@ async def run_call(message, text, db):
         logging.exception("Nebulla call failed")
         await message.reply("Не вдалося завершити заклик.")
     finally:
-        if started:
-            with db:
-                db.execute("INSERT OR REPLACE INTO nebulla_call_cooldown VALUES (?,?)", (chat_id,time.time()+60))
-        _active.pop(chat_id, None)
+        try:
+            if started:
+                with db:
+                    db.execute("INSERT OR REPLACE INTO nebulla_call_cooldown VALUES (?,?)", (chat_id,time.time()+60))
+        finally:
+            _active.pop(chat_id, None)
 
 DEFAULTS = dict(access="admin", pin="off", pin_time=60, limit=0, delete=0, delay=0, batch=5)
 _pending = {}
@@ -277,7 +279,7 @@ async def callback(c, db):
         lo,hi=RANGES[key]
         
         unit="осіб" if key in ("limit","batch") else "секунд"
-        prompt = await c.message.reply(LABELS[key]+"\n\n"+DESCRIPTIONS[key]+f"\n\nВідповідай на це повідомлення числом від {lo} до {hi} ({unit}).",reply_markup=ForceReply(selective=True),parse_mode=None)
+        prompt = await c.message.reply(LABELS[key]+"\n\n"+DESCRIPTIONS[key]+f"\n\nВідповідай на це повідомлення числом від {lo} до {hi} ({unit}).",reply_markup=ForceReply(selective=False),parse_mode=None)
         _pending[(chat,c.from_user.id)]=(key,time.monotonic()+120,prompt.message_id)
     elif "=" in action:
         key,value=action.split("=",1)
