@@ -838,6 +838,8 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
             pending.append(button)
             if len(pending)==2: rows.append(pending); pending=[]
     if pending: rows.append(pending)
+    if page=='root' and chat_id is not None and chat_id<0:
+        rows.append([InlineKeyboardButton(text='📢 Заклики',callback_data='ncall:menu')])
     if owner and page in ('root','owner'):
         rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
     if page in ('root','mafia'):
@@ -895,6 +897,18 @@ async def help_command(m:Message):
     access=await help_access(m.chat,m.from_user)
     body,keyboard=help_view('root',access,m.from_user.id,chat_id=m.chat.id)
     await m.reply(body,parse_mode=None,reply_markup=keyboard)
+
+@dp.callback_query(F.data.startswith('ncall:'))
+async def call_settings_callback(c:CallbackQuery):
+    from nebulla_call import callback
+    return await callback(c, db)
+
+@dp.message.outer_middleware()
+async def call_activity_middleware(handler,event,data):
+    from nebulla_call import observe
+    if isinstance(event, Message) and await observe(event, db):
+        return
+    return await handler(event,data)
 
 @dp.callback_query(F.data.startswith('helpnav:'))
 async def help_navigation(c:CallbackQuery):
@@ -8457,10 +8471,8 @@ async def text_message(m:Message):
         return await set_call_preference(m, db, raw.strip().casefold().lstrip('!') == 'рег')
     if group and raw.strip().casefold() == '!стоп':
         from nebulla_call import stop_call
-        return await stop_call(m)
+        return await stop_call(m, db)
     if group and call_match:
-        if m.from_user.id != OWNER or m.sender_chat:
-            return
         from nebulla_call import run_call
         return await run_call(m, call_match.group(1) or '', db)
     if group and re.search(r'(?<!\w)(?:ирис|іріс|ірис)(?!\w)', raw, re.I):
