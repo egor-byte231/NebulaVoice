@@ -190,59 +190,83 @@ async def allowed(bot, chat, user, mode):
 def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data="ncall:"+v) for t,v in row] for row in rows])
 
-def menu(db, chat):
-    c = settings(db, chat)
-    access = {"admin":"Адміністратори","owner":"Власник групи","all":"Усі"}
-    pin = {"off":"Вимкнено","start":"Початок","all":"Усі повідомлення"}
-    return keyboard([
-        [("Доступ: "+access[c["access"]],"access")],
-        [("Закріплення: "+pin[c["pin"]],"pin")],
-        [("Час закріплення: "+str(c["pin_time"])+" с","pin_time")],
-        [("Активні: "+str(c["limit"] or "Усі"),"limit")],
-        [("Автовидалення: "+str(c["delete"] or "Вимкнено"),"delete")],
-        [("Затримка: "+str(c["delay"] or "Не встановлено"),"delay")],
-        [("Згадок: "+str(c["batch"]),"batch")],
-        [("Закрити","close")],
-    ])
-
+LABELS = {"access":"👮 Хто може запускати заклик","pin":"📌 Закріплення повідомлень","pin_time":"⏱ Тривалість закріплення","limit":"👥 Кількість активних учасників","delete":"🗑 Автовидалення","delay":"⏳ Затримка між повідомленнями","batch":"🔔 Згадок в одному повідомленні"}
+DESCRIPTIONS = {
+    "access":"Вибери, хто може запускати та зупиняти заклики.",
+    "pin":"Вибери, які повідомлення бот закріплюватиме.",
+    "pin_time":"Через скільки секунд бот відкріпить повідомлення?",
+    "limit":"Скільки останніх активних учасників згадувати? Або вибери всіх.",
+    "delete":"Через скільки секунд видаляти повідомлення заклику?",
+    "delay":"Скільки секунд чекати між повідомленнями заклику?",
+    "batch":"Скільки людей згадувати в одному повідомленні?"
+}
 RANGES = {"pin_time":(1,86400),"limit":(1,1000000),"delete":(1,60),"delay":(1,60),"batch":(1,25)}
+CHOICES = {"access":[("Адміністратори","admin"),("Власник групи","owner"),("Усі","all")],"pin":[("Вимкнено","off"),("Лише початок","start"),("Кожне повідомлення","all")]}
+PRESETS = {"pin_time":[30,60,120,300],"limit":[10,25,50,100],"delete":[5,10,30,60],"delay":[1,5,10,30,60],"batch":[1,5,10,15,20,25]}
+
+def display(key,value):
+    if key in CHOICES:
+        return dict((v,k) for k,v in CHOICES[key])[value]
+    if not value:
+        return "Усі" if key=="limit" else "Не встановлено" if key=="delay" else "Вимкнено"
+    return str(value)+(" с" if key in ("pin_time","delete","delay") else " осіб")
+
+def menu_text(db,chat,section="root"):
+    c=settings(db,chat)
+    keys=["access"] if section=="root" else ["pin","pin_time","limit","delete","delay","batch"]
+    return ("⚙️ Налаштування закликів" if section=="root" else "📢 Параметри заклику")+"\n\n"+"\n".join(LABELS[k]+": "+display(k,c[k]) for k in keys)
+
+def menu(db,chat,section="root"):
+    if section=="root":
+        return keyboard([[("👮 Права доступу","access")],[("📢 Налаштування заклику","params")],[("✖️ Закрити","close")]])
+    return keyboard([[(LABELS[k],k)] for k in ("pin","pin_time","limit","delete","delay","batch")]+[[("⬅️ Назад","back")]])
 
 async def callback(c, db):
     if not c.message or c.message.chat.type not in ("group","supergroup"):
         return await c.answer("Відкрий налаштування у групі.", show_alert=True)
-    chat = c.message.chat.id
-    if not await allowed(c.bot, chat, c.from_user, "admin"):
-        return await c.answer("Лише адміністратори.", show_alert=True)
-    action = c.data.split(":",1)[1]
-    if action == "menu":
-        await c.message.answer("⚙️ Налаштування закликів", reply_markup=menu(db,chat))
-    elif action == "close":
+    chat=c.message.chat.id
+    if not await allowed(c.bot,chat,c.from_user,"admin"):
+        return await c.answer("Лише адміністратори.",show_alert=True)
+    action=c.data.split(":",1)[1]
+    async def show(section):
+        await c.message.edit_text(menu_text(db,chat,section),reply_markup=menu(db,chat,section),parse_mode=None)
+    if action=="menu":
+        await c.message.answer(menu_text(db,chat),reply_markup=menu(db,chat),parse_mode=None)
+    elif action=="close":
         await c.message.delete()
-    elif action in ("access","pin"):
-        choices = [("Адміністратори","admin"),("Власник групи","owner"),("Усі","all")] if action=="access" else [("Вимкнено","off"),("Лише початок","start"),("Кожне повідомлення","all")]
-        await c.message.edit_reply_markup(reply_markup=keyboard([[(label,action+"="+value)] for label,value in choices]+[[("Назад","back")]]))
-    elif action in RANGES:
-        rows = [[("Ввести число","input="+action)]]
-        if action in ("limit","delete","delay"):
-            rows.append([("Усі" if action=="limit" else "Вимкнено",action+"=0")])
-        rows.append([("Назад","back")])
-        await c.message.edit_reply_markup(reply_markup=keyboard(rows))
+    elif action in ("back","params"):
+        _pending.pop((chat,c.from_user.id),None)
+        await show("root" if action=="back" else "params")
+    elif action in LABELS:
+        value=settings(db,chat)[action]
+        if action in CHOICES:
+            rows=[[(("✓ " if value==v else "")+label,action+"="+v)] for label,v in CHOICES[action]]
+        else:
+            buttons=[(("✓ " if value==v else "")+display(action,v),action+"="+str(v)) for v in PRESETS[action]]
+            rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+            if action in ("limit","delete","delay"):
+                rows.append([(("✓ " if not value else "")+display(action,0),action+"=0")])
+            rows.append([("✏️ Ввести свою кількість" if action in ("limit","batch") else "✏️ Ввести свій час","input="+action)])
+        rows.append([("⬅️ Назад","back" if action=="access" else "params")])
+        await c.message.edit_text(LABELS[action]+"\n\n"+DESCRIPTIONS[action]+"\n\nПоточне значення: "+display(action,value),reply_markup=keyboard(rows),parse_mode=None)
     elif action.startswith("input="):
         key=action.split("=")[1]
         if key not in RANGES:
             return await c.answer()
         lo,hi=RANGES[key]
-        _pending[(chat,c.from_user.id)] = (key,time.monotonic()+120)
-        await c.message.answer(f"Введи число від {lo} до {hi}.")
+        _pending[(chat,c.from_user.id)]=(key,time.monotonic()+120)
+        unit="осіб" if key in ("limit","batch") else "секунд"
+        await c.message.edit_text(LABELS[key]+"\n\n"+DESCRIPTIONS[key]+f"\n\nНадішли число від {lo} до {hi} ({unit}).",reply_markup=keyboard([[("⬅️ Скасувати","params")]]),parse_mode=None)
     elif "=" in action:
         key,value=action.split("=",1)
-        if (key=="access" and value in ("admin","owner","all")) or (key=="pin" and value in ("off","start","all")):
+        if key in CHOICES and value in [v for _,v in CHOICES[key]]:
             save(db,chat,key,value)
-        elif key in ("limit","delete","delay") and value=="0":
-            save(db,chat,key,0)
-        await c.message.edit_reply_markup(reply_markup=menu(db,chat))
-    elif action=="back":
-        await c.message.edit_reply_markup(reply_markup=menu(db,chat))
+        elif key in RANGES and value.isdigit():
+            n=int(value)
+            lo,hi=RANGES[key]
+            if lo<=n<=hi or (n==0 and key in ("limit","delete","delay")):
+                save(db,chat,key,n)
+        await show("root" if key=="access" else "params")
     await c.answer()
 
 async def observe(message, db):
@@ -267,11 +291,11 @@ async def observe(message, db):
     value=int(message.text.strip())
     lo,hi=RANGES[key]
     if not lo<=value<=hi:
-        await message.reply(f"Введи число від {lo} до {hi}.")
+        await message.reply(f"{LABELS[key]}: введи значення від {lo} до {hi}.")
         return True
     save(db,chat,key,value)
     _pending.pop((chat,user),None)
-    await message.reply("Збережено!",reply_markup=menu(db,chat))
+    await message.reply("✅ Збережено: "+LABELS[key]+" — "+display(key,value)+"\n\n"+menu_text(db,chat,"params"),reply_markup=menu(db,chat,"params"),parse_mode=None)
     return True
 
 async def lifecycle(message,cfg,opening):
