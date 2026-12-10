@@ -132,13 +132,21 @@ async def run_call(message, text, db):
         stage = "Підключення MTProto та отримання учасників"
         from telethon import TelegramClient
         from telethon.sessions import MemorySession
+        from telethon.errors import FloodWaitError
         client = TelegramClient(
             MemorySession(), int(os.environ["TELEGRAM_API_ID"]),
-            os.environ["TELEGRAM_API_HASH"], receive_updates=False,
+            os.environ["TELEGRAM_API_HASH"], receive_updates=False, flood_sleep_threshold=0,
         )
         try:
-            await client.start(bot_token=os.environ["BOT_TOKEN"])
-            users = await client.get_participants(chat_id)
+            while True:
+                try:
+                    await client.start(bot_token=os.environ["BOT_TOKEN"])
+                    users = await client.get_participants(chat_id)
+                    break
+                except FloodWaitError as exc:
+                    errors.append(call_error("MTProto FloodWait",exc))
+                    if await wait_or_stop(event, exc.seconds + 1):
+                        return
         finally:
             await client.disconnect()
         ids = list(dict.fromkeys(u.id for u in users
@@ -188,7 +196,7 @@ async def run_call(message, text, db):
                 for uid, emoji in zip(batch, random.choices(_EMOJI, k=len(batch)))
             )
             body = f"{prefix}\n\n{mentions}" if prefix else mentions
-            for attempt in range(2):
+            while True:
                 if event.is_set():
                     return
                 try:
@@ -204,8 +212,6 @@ async def run_call(message, text, db):
                     break
                 except TelegramRetryAfter as exc:
                     errors.append(call_error("Обмеження Telegram, очікування повтору",exc))
-                    if attempt:
-                        raise
                     if await wait_or_stop(event, exc.retry_after + 1):
                         return
             if start + cfg['batch'] < len(ids):
@@ -389,7 +395,18 @@ async def lifecycle(message,cfg,opening,db,errors):
     pin=cfg["pin"]=="all" or (opening and cfg["pin"]=="start")
     if pin:
         try:
-            await message.bot.pin_chat_message(message.chat.id,message.message_id,disable_notification=True)
+            while True:
+                try:
+                    await message.bot.pin_chat_message(message.chat.id,message.message_id,disable_notification=True)
+                    break
+                except TelegramRetryAfter as exc:
+                    errors.append(call_error("Очікування закріплення",exc))
+                    event = _active.get(message.chat.id)
+                    if event is not None and await wait_or_stop(event,exc.retry_after+1):
+                        pin=False
+                        break
+                    if event is None:
+                        await asyncio.sleep(exc.retry_after+1)
         except Exception as exc:
             errors.append(call_error("Закріплення повідомлення",exc))
             pin=False
