@@ -59,6 +59,35 @@ async def set_call_preference(message, db, enabled):
         await message.reply(f"🔕 {name}, тебе більше не згадуватимуть під час закликів у цьому чаті.\n\nЩоб повернутися до закликів, напиши «рег».", parse_mode=None)
 
 
+async def report_call(message, status, count, target, batches, errors, elapsed):
+    chat = message.chat
+    user = message.from_user
+    link = getattr(message, "url", None)
+    if not link and chat.type == "supergroup":
+        link = f"https://t.me/c/{str(chat.id)[4:]}/{message.message_id}"
+    body = (
+        f"📊 Звіт про заклик\n\nЧат: {chat.title or chat.id}\nID чату: {chat.id}\n"
+        f"Ініціатор: {user.full_name if user else 'Невідомий'}\n"
+        f"ID ініціатора: {user.id if user else '—'}\n"
+        f"Запит: {link or 'Посилання недоступне'}\nID повідомлення: {message.message_id}\n"
+        f"Статус: {status}\nЗгадано: {count} із {target}\n"
+        f"Повідомлень зі згадками: {batches}\nТривалість: {elapsed:.1f} с\n\n"
+        + ("⚠️ Помилки та попередження:\n" + "\n".join(errors) if errors else "✅ Помилок немає.")
+    )
+    try:
+        for start in range(0,len(body),1800):
+            await message.bot.send_message(int(os.environ["OWNER_ID"]),body[start:start+1800],parse_mode=None)
+    except Exception:
+        logging.exception("Call report delivery failed")
+
+def call_error(stage, exc):
+    detail = str(exc)
+    for key in ("BOT_TOKEN", "TELEGRAM_API_HASH", "TELEGRAM_API_ID"):
+        secret = os.environ.get(key)
+        if secret:
+            detail = detail.replace(secret, "[REDACTED]")
+    return f"{stage}: {type(exc).__name__}: {detail}"
+
 async def run_call(message, text, db):
     if (not message.from_user or message.sender_chat
             or not await allowed(message.bot, message.chat.id, message.from_user, settings(db, message.chat.id)['access'])
@@ -68,13 +97,25 @@ async def run_call(message, text, db):
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
     cfg = settings(db, chat_id)
+    began = time.monotonic()
+    errors = []
+    count = target = batches = 0
+    status = "Не розпочато"
+    async def report():
+        await report_call(message,status,count,target,batches,errors,time.monotonic()-began)
     try:
         member = await message.bot.get_chat_member(chat_id, message.bot.id)
-    except Exception:
+    except Exception as exc:
+        errors.append(call_error("Перевірка прав бота",exc))
+        await report()
         return await message.reply("⚠️ Не вдалося перевірити права бота. Перевірте налаштування групи.")
     if member.status not in ("administrator", "creator"):
+        errors.append("Перевірка прав: бот не є адміністратором групи.")
+        await report()
         return await message.reply("⚠️ Для закликів Nebulla потрібні права адміністратора групи. Надайте їх і повторіть команду.")
     if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
+        errors.append("Перевірка прав: відсутнє право закріплення повідомлень.")
+        await report()
         return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
@@ -87,6 +128,7 @@ async def run_call(message, text, db):
     _active[chat_id] = event
     started = False
     try:
+        stage = "Підключення MTProto та отримання учасників"
         from telethon import TelegramClient
         from telethon.sessions import MemorySession
         client = TelegramClient(
@@ -110,18 +152,22 @@ async def run_call(message, text, db):
             recent = {row[0]: row[1] for row in db.execute(
                 "SELECT user_id, seen FROM nebulla_call_activity WHERE chat_id=?", (chat_id,))}
             ids = sorted((uid for uid in ids if uid in recent), key=lambda uid: recent[uid], reverse=True)[:cfg['limit']]
+        target = len(ids)
+        stage = "Підготовка заклику"
         prefix = html.escape(text.strip())
         if len(text.encode("utf-16-le")) // 2 > 3950:
+            errors.append("Текст заклику перевищує допустиму довжину.")
             return await message.reply("Текст заклику надто довгий.")
         if event.is_set():
             return
         if not ids:
             return await message.reply("Немає учасників для заклику.")
+        stage = "Надсилання початкового повідомлення"
         opening = await message.reply(
             "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — вимкнути заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
         )
         started = True
-        await lifecycle(opening, cfg, True, db)
+        await lifecycle(opening, cfg, True, db, errors)
         if await wait_or_stop(event, max(3.2, cfg['delay'])):
             return
         for start in range(0, len(ids), cfg['batch']):
@@ -142,14 +188,18 @@ async def run_call(message, text, db):
                 if event.is_set():
                     return
                 try:
+                    stage = "Надсилання згадок"
                     sent = await message.bot.send_message(
                         chat_id, body, parse_mode="HTML",
                         message_thread_id=message.message_thread_id if message.is_topic_message else None,
                         reply_parameters=ReplyParameters(message_id=message.message_id, allow_sending_without_reply=False),
                     )
-                    await lifecycle(sent, cfg, False, db)
+                    count += len(batch)
+                    batches += 1
+                    await lifecycle(sent, cfg, False, db, errors)
                     break
                 except TelegramRetryAfter as exc:
+                    errors.append(call_error("Обмеження Telegram, очікування повтору",exc))
                     if attempt:
                         raise
                     if await wait_or_stop(event, exc.retry_after + 1):
@@ -158,8 +208,12 @@ async def run_call(message, text, db):
                 if await wait_or_stop(event, max(3.2, cfg['delay'])):
                     return
         if not event.is_set():
+            stage = "Надсилання повідомлення про завершення"
             await message.reply('Заклик завершено!')
-    except Exception:
+            status = "Завершено"
+    except Exception as exc:
+        status = "Помилка"
+        errors.append(call_error(stage,exc))
         logging.exception("Nebulla call failed")
         await message.reply("Не вдалося завершити заклик.")
     finally:
@@ -169,6 +223,9 @@ async def run_call(message, text, db):
                     db.execute("INSERT OR REPLACE INTO nebulla_call_cooldown VALUES (?,?)", (chat_id,time.time()+60))
         finally:
             _active.pop(chat_id, None)
+            if event.is_set() and status != "Помилка":
+                status = "Зупинено"
+            await report()
 
 DEFAULTS = dict(access="admin", pin="off", pin_time=60, limit=0, delete=0, delay=0, batch=5)
 _pending = {}
@@ -324,12 +381,13 @@ async def observe(message, db):
     await message.reply("✅ Збережено: "+LABELS[key]+" — "+display(key,value)+"\n\n"+menu_text(db,chat,"params"),reply_markup=menu(db,chat,"params"),parse_mode=None)
     return True
 
-async def lifecycle(message,cfg,opening,db):
+async def lifecycle(message,cfg,opening,db,errors):
     pin=cfg["pin"]=="all" or (opening and cfg["pin"]=="start")
     if pin:
         try:
             await message.bot.pin_chat_message(message.chat.id,message.message_id,disable_notification=True)
-        except Exception:
+        except Exception as exc:
+            errors.append(call_error("Закріплення повідомлення",exc))
             pin=False
             logging.exception("Call pin failed")
     with db:
@@ -352,8 +410,12 @@ async def cleanup_worker(bot,db):
                     with db:
                         db.execute("UPDATE nebulla_call_cleanup SET due=? WHERE chat_id=? AND message_id=? AND action=?",(time.time()+exc.retry_after+1,chat,mid,action))
                     continue
-                except Exception:
+                except Exception as exc:
                     logging.warning("Call cleanup failed",exc_info=True)
+                    try:
+                        await bot.send_message(int(os.environ["OWNER_ID"]), f"⚠️ Помилка після заклику\nЧат: {chat}\nПовідомлення: {mid}\n"+call_error(action,exc),parse_mode=None)
+                    except Exception:
+                        logging.exception("Cleanup error report failed")
                 with db:
                     db.execute("DELETE FROM nebulla_call_cleanup WHERE chat_id=? AND message_id=? AND action=?",(chat,mid,action))
         except Exception:
