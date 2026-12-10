@@ -8451,14 +8451,41 @@ async def process_music_job(m:Message,status=None):
 
 @dp.message(Command('calltest'), F.chat.type.in_({'group','supergroup'}), F.from_user.id == OWNER)
 async def owner_call_test(m: Message):
+    # Keep the experiment isolated from production groups.
+    if m.chat.id != -1005816672951:
+        return await m.reply('Тест доступний лише в тестовій групі.')
+    from telethon import TelegramClient
+    from telethon.sessions import MemorySession
+    from telethon.errors import FloodWaitError
+    client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
+                            os.environ['TELEGRAM_API_HASH'], receive_updates=False,
+                            flood_sleep_threshold=0)
+    try:
+        await client.start(bot_token=os.environ['BOT_TOKEN'])
+        users = await client.get_participants(m.chat.id)
+    except FloodWaitError as exc:
+        return await m.reply(f'Обмеження Telegram: {exc.seconds} сек.')
+    except Exception:
+        logging.exception('Call test participant retrieval failed')
+        return await m.reply('Не вдалося отримати учасників тестової групи.')
+    finally:
+        await client.disconnect()
+    from nebulla_call import ensure_call_preferences
+    with db:
+        ensure_call_preferences(db)
+    excluded = {row[0] for row in db.execute(
+        'SELECT user_id FROM nebulla_call_optout WHERE chat_id=?', (m.chat.id,))}
+    ids = list(dict.fromkeys(u.id for u in users if not u.bot and not u.deleted and u.id not in excluded))
+    if not ids:
+        return await m.reply('Немає учасників для тесту.')
     filler = '\n'.join(['🌟 🔥 💎 🌙 ⚡ 🎯 🍀 🎵'] * 12)
-    mention = f'<a href="tg://user?id={OWNER}">🔔</a>'
-    sent = await m.reply(
-        f'🧪 Тест заклику\n\n<blockquote expandable>{filler}\n{mention}</blockquote>',
-        parse_mode='HTML',
-    )
-    kinds = [getattr(e.type, 'value', e.type) for e in (sent.entities or [])]
-    logging.info('Owner call test: chat=%s message=%s entities=%s', m.chat.id, sent.message_id, kinds)
+    for start in range(0, len(ids), 50):
+        mentions = ' '.join(f'<a href="tg://user?id={uid}">🔔</a>' for uid in ids[start:start+50])
+        sent = await m.bot.send_message(m.chat.id,
+            f'🧪 Тест заклику\n\n<blockquote expandable>{filler}\n{mentions}</blockquote>',
+            parse_mode='HTML')
+        kinds = [getattr(e.type, 'value', e.type) for e in (sent.entities or [])]
+        logging.info('Owner call test: chat=%s message=%s entities=%s', m.chat.id, sent.message_id, kinds)
 
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
