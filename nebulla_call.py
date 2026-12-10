@@ -41,7 +41,7 @@ async def run_call(message, text):
         if not ids:
             return await message.reply("Немає учасників для заклику.")
         await message.reply(
-            f"📢 Розпочинаю заклик!\n\n👥 Учасників до згадування: {len(ids)}"
+            "📢 Розпочинаю заклик!"
         )
         await asyncio.sleep(3.2)
         for start in range(0, len(ids), 5):
