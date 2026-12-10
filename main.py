@@ -8452,6 +8452,9 @@ async def text_message(m:Message):
     
     raw=m.text or ''
     call_match = re.fullmatch(r'!(?:калл|заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
+    if group and raw.strip().casefold() in {'рег', 'анрег', '!рег', '!анрег'}:
+        from nebulla_call import set_call_preference
+        return await set_call_preference(m, db, raw.strip().casefold().lstrip('!') == 'рег')
     if group and raw.strip().casefold() == '!стоп':
         from nebulla_call import stop_call
         return await stop_call(m)
@@ -8459,7 +8462,7 @@ async def text_message(m:Message):
         if m.from_user.id != OWNER or m.sender_chat:
             return
         from nebulla_call import run_call
-        return await run_call(m, call_match.group(1) or '')
+        return await run_call(m, call_match.group(1) or '', db)
     if group and re.search(r'(?<!\w)(?:ирис|іріс|ірис)(?!\w)', raw, re.I):
         from aiogram.types import ReactionTypeEmoji
         try:
