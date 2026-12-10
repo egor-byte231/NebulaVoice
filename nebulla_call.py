@@ -30,7 +30,31 @@ async def wait_or_stop(event, seconds):
 _EMOJI = "🌸 🐈 🍒 🦋 🍀 🐼 🍓 🐬 🌙 🐝 🐸 🍉 🦊 🐢 🍋 ⭐ 🐧 🌻 🐳 🍄".split()
 
 
-async def run_call(message, text):
+def ensure_call_preferences(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nebulla_call_optout (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    )""")
+
+
+async def set_call_preference(message, db, enabled):
+    if not message.from_user or message.from_user.is_bot or message.sender_chat:
+        return
+    chat_id, user_id = message.chat.id, message.from_user.id
+    with db:
+        ensure_call_preferences(db)
+        if enabled:
+            db.execute("DELETE FROM nebulla_call_optout WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+        else:
+            db.execute("INSERT OR IGNORE INTO nebulla_call_optout VALUES (?, ?)", (chat_id, user_id))
+    name = message.from_user.first_name
+    if enabled:
+        await message.reply(f"🔔 {name}, тебе знову включено до загальних закликів!", parse_mode=None)
+    else:
+        await message.reply(f"🔕 {name}, тебе більше не згадуватимуть під час закликів у цьому чаті.\n\nЩоб повернутися до закликів, напиши «рег».", parse_mode=None)
+
+
+async def run_call(message, text, db):
     if (not message.from_user or message.sender_chat
             or message.from_user.id != int(os.environ["OWNER_ID"])
             or message.chat.type not in ("group", "supergroup")):
@@ -54,6 +78,12 @@ async def run_call(message, text):
             await client.disconnect()
         ids = list(dict.fromkeys(u.id for u in users
                                  if not u.bot and not u.deleted))
+        with db:
+            ensure_call_preferences(db)
+        excluded = {row[0] for row in db.execute(
+            "SELECT user_id FROM nebulla_call_optout WHERE chat_id=?", (chat_id,)
+        )}
+        ids = [uid for uid in ids if uid not in excluded]
         prefix = html.escape(text.strip())
         if len(text.encode("utf-16-le")) // 2 > 3950:
             return await message.reply("Текст заклику надто довгий.")
@@ -69,7 +99,12 @@ async def run_call(message, text):
         for start in range(0, len(ids), 5):
             if event.is_set():
                 return
-            batch = ids[start:start + 5]
+            excluded = {row[0] for row in db.execute(
+                "SELECT user_id FROM nebulla_call_optout WHERE chat_id=?", (chat_id,)
+            )}
+            batch = [uid for uid in ids[start:start + 5] if uid not in excluded]
+            if not batch:
+                continue
             mentions = " ".join(
                 f'<a href="tg://user?id={uid}">{emoji}</a>'
                 for uid, emoji in zip(batch, random.sample(_EMOJI, len(batch)))
