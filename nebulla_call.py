@@ -202,10 +202,15 @@ async def run_call(message, text, db):
             batch = [uid for uid in ids[start:start + cfg['batch']] if uid not in excluded]
             if not batch:
                 continue
-            mentions = " ".join(
+            links = [
                 f'<a href="tg://user?id={uid}">{emoji}</a>'
                 for uid, emoji in zip(batch, random.choices(_EMOJI, k=len(batch)))
-            )
+            ]
+            if len(links) >= 30:
+                rows = [" ".join(links[i:i+5]) for i in range(0, len(links), 5)]
+                mentions = "<blockquote expandable>" + "\n".join(rows) + "</blockquote>"
+            else:
+                mentions = " ".join(links)
             body = f"{prefix}\n\n{mentions}" if prefix else mentions
             while True:
                 if event.is_set():
