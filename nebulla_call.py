@@ -38,6 +38,12 @@ async def run_call(message, text):
         prefix = html.escape(text.strip())
         if len(text.encode("utf-16-le")) // 2 > 4000:
             return await message.reply("Текст заклику надто довгий.")
+        if not ids:
+            return await message.reply("Немає учасників для заклику.")
+        await message.reply(
+            f"📢 Розпочинаю заклик!\n\n👥 Учасників до згадування: {len(ids)}"
+        )
+        await asyncio.sleep(3.2)
         for start in range(0, len(ids), 5):
             batch = ids[start:start + 5]
             mentions = " ".join(
