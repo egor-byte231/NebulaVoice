@@ -8451,6 +8451,12 @@ async def text_message(m:Message):
 
     
     raw=m.text or ''
+    call_match = re.fullmatch(r'!(?:калл|заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
+    if group and call_match:
+        if m.from_user.id != OWNER or m.sender_chat:
+            return
+        from nebulla_call import run_call
+        return await run_call(m, call_match.group(1) or '')
     if group and re.search(r'(?<!\w)(?:ирис|іріс|ірис)(?!\w)', raw, re.I):
         from aiogram.types import ReactionTypeEmoji
         try:
