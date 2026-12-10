@@ -145,6 +145,9 @@ async def run_call(message, text, db):
                     break
                 except FloodWaitError as exc:
                     errors.append(call_error("MTProto FloodWait",exc))
+                    if exc.seconds > 30:
+                        status = "Завершено через обмеження Telegram"
+                        return
                     if await wait_or_stop(event, exc.seconds + 1):
                         return
         finally:
@@ -181,8 +184,10 @@ async def run_call(message, text, db):
             "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — вимкнути заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
         )
         started = True
-        await lifecycle(opening, cfg, True, db, errors)
-        if await wait_or_stop(event, max(3.2, cfg['delay'])):
+        if await lifecycle(opening, cfg, True, db, errors):
+            status = "Завершено через обмеження Telegram"
+            return
+        if await wait_or_stop(event, cfg['delay']):
             return
         for start in range(0, len(ids), cfg['batch']):
             if event.is_set():
@@ -210,19 +215,27 @@ async def run_call(message, text, db):
                     )
                     count += len(batch)
                     batches += 1
-                    await lifecycle(sent, cfg, False, db, errors)
+                    if await lifecycle(sent, cfg, False, db, errors):
+                        status = "Завершено через обмеження Telegram"
+                        return
                     break
                 except TelegramRetryAfter as exc:
                     errors.append(call_error("Обмеження Telegram, очікування повтору",exc))
+                    if exc.retry_after > 30:
+                        status = "Завершено через обмеження Telegram"
+                        return
                     if await wait_or_stop(event, exc.retry_after + 1):
                         return
             if start + cfg['batch'] < len(ids):
-                if await wait_or_stop(event, max(3.2, cfg['delay'])):
+                if await wait_or_stop(event, cfg['delay']):
                     return
         if not event.is_set():
             stage = "Надсилання повідомлення про завершення"
             await message.reply('Заклик завершено!')
             status = "Завершено"
+    except TelegramRetryAfter as exc:
+        status = "Завершено через обмеження Telegram"
+        errors.append(call_error(stage,exc))
     except Exception as exc:
         status = "Помилка"
         errors.append(call_error(stage,exc))
@@ -397,6 +410,7 @@ async def observe(message, db):
     return True
 
 async def lifecycle(message,cfg,opening,db,errors):
+    limited=False
     pin=cfg["pin"]=="all" or (opening and cfg["pin"]=="start")
     if pin:
         try:
@@ -406,6 +420,10 @@ async def lifecycle(message,cfg,opening,db,errors):
                     break
                 except TelegramRetryAfter as exc:
                     errors.append(call_error("Очікування закріплення",exc))
+                    if exc.retry_after > 30:
+                        limited=True
+                        pin=False
+                        break
                     event = _active.get(message.chat.id)
                     if event is not None and await wait_or_stop(event,exc.retry_after+1):
                         pin=False
@@ -420,6 +438,8 @@ async def lifecycle(message,cfg,opening,db,errors):
         for delay,action in [(cfg["pin_time"] if pin else 0,"unpin"),(cfg["delete"],"delete")]:
             if delay:
                 db.execute("INSERT OR REPLACE INTO nebulla_call_cleanup VALUES (?,?,?,?)",(message.chat.id,message.message_id,action,time.time()+delay))
+
+    return limited
 
 async def cleanup_worker(bot,db):
     schema(db)
