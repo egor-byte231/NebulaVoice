@@ -116,6 +116,13 @@ from collections import deque
 _chat_manager_flood={}
 _chat_manager_albums={}
 @dp.message.outer_middleware()
+async def call_activity_middleware(handler,event,data):
+    from nebulla_call import observe
+    if isinstance(event, Message) and await observe(event, db):
+        return
+    return await handler(event,data)
+
+@dp.message.outer_middleware()
 async def chat_manager_moderation(handler,event,data):
     if event.chat.type not in ('group','supergroup') or not event.from_user or event.from_user.is_bot or event.sender_chat:
         return await handler(event,data)
@@ -902,13 +909,6 @@ async def help_command(m:Message):
 async def call_settings_callback(c:CallbackQuery):
     from nebulla_call import callback
     return await callback(c, db)
-
-@dp.message.outer_middleware()
-async def call_activity_middleware(handler,event,data):
-    from nebulla_call import observe
-    if isinstance(event, Message) and await observe(event, db):
-        return
-    return await handler(event,data)
 
 @dp.callback_query(F.data.startswith('helpnav:'))
 async def help_navigation(c:CallbackQuery):
