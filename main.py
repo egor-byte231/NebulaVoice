@@ -8452,6 +8452,9 @@ async def text_message(m:Message):
     
     raw=m.text or ''
     call_match = re.fullmatch(r'!(?:калл|заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
+    if group and raw.strip().casefold() == '!стоп':
+        from nebulla_call import stop_call
+        return await stop_call(m)
     if group and call_match:
         if m.from_user.id != OWNER or m.sender_chat:
             return
