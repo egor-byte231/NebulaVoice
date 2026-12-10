@@ -8465,7 +8465,7 @@ async def text_message(m:Message):
 
     
     raw=m.text or ''
-    call_match = re.fullmatch(r'!(?:калл|заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
+    call_match = re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
     if group and raw.strip().casefold() in {'рег', 'анрег', '!рег', '!анрег'}:
         from nebulla_call import set_call_preference
         return await set_call_preference(m, db, raw.strip().casefold().lstrip('!') == 'рег')
@@ -9053,6 +9053,8 @@ async def main():
     db.commit()
     logging.info('Local SQLite mode; cloud text worker disabled')
     tasks=[asyncio.create_task(worker(i)) for i in range(40)]
+    from nebulla_call import cleanup_worker
+    tasks.append(asyncio.create_task(cleanup_worker(bot, db)))
     tasks.append(asyncio.create_task(history_capture_worker()))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
