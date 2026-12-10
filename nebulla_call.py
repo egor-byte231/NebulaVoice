@@ -165,7 +165,11 @@ async def run_call(message, text, db):
                 "SELECT user_id, seen FROM nebulla_call_activity WHERE chat_id=?", (chat_id,))}
             ids = sorted((uid for uid in ids if uid in recent), key=lambda uid: recent[uid], reverse=True)[:cfg['limit']]
         group_size = len(users)
-        if group_size >= 400:
+        if group_size >= 1000:
+            cfg["batch"] = max(50, cfg["batch"])
+        elif group_size >= 500:
+            cfg["batch"] = max(25, cfg["batch"])
+        elif group_size >= 400:
             cfg["batch"] = max(15, cfg["batch"])
         elif group_size >= 200:
             cfg["batch"] = max(10, cfg["batch"])
