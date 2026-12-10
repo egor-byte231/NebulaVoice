@@ -56,7 +56,7 @@ async def set_call_preference(message, db, enabled):
     if enabled:
         await message.reply(f"🔔 {name}, тебе знову включено до загальних закликів!", parse_mode=None)
     else:
-        await message.reply(f"🔕 {name}, тебе більше не згадуватимуть під час закликів у цьому чаті.\n\nЩоб повернутися до закликів, напиши «рег».", parse_mode=None)
+        await message.reply(f"🔕 {name}, тебе не згадуватимуть до твого наступного повідомлення в цьому чаті.\n\nПісля наступного повідомлення згадки відновляться автоматично. Також можеш написати «рег».", parse_mode=None)
 
 
 async def report_call(message, status, count, target, batches, errors, elapsed):
@@ -162,7 +162,9 @@ async def run_call(message, text, db):
                 "SELECT user_id, seen FROM nebulla_call_activity WHERE chat_id=?", (chat_id,))}
             ids = sorted((uid for uid in ids if uid in recent), key=lambda uid: recent[uid], reverse=True)[:cfg['limit']]
         group_size = len(users)
-        if group_size >= 200:
+        if group_size >= 400:
+            cfg["batch"] = max(15, cfg["batch"])
+        elif group_size >= 200:
             cfg["batch"] = max(10, cfg["batch"])
         target = len(ids)
         stage = "Підготовка заклику"
@@ -367,6 +369,9 @@ async def observe(message, db):
     schema(db)
     with db:
         db.execute("INSERT OR REPLACE INTO nebulla_call_activity VALUES (?,?,?)",(chat,user,time.time()))
+        ensure_call_preferences(db)
+        if (message.text or "").strip().casefold() not in ("анрег", "!анрег"):
+            db.execute("DELETE FROM nebulla_call_optout WHERE chat_id=? AND user_id=?", (chat,user))
     pending=_pending.get((chat,user))
     if not pending or not message.text:
         return False
