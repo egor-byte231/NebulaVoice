@@ -205,6 +205,7 @@ async def chat_manager_moderation(handler,event,data):
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.new_chat_members)
 async def chat_manager_welcome(m):
     from nebulla_chat_flags import option
+    if not option(m.chat.id,'welcome_enabled',1): return
     template=option(m.chat.id,'welcome_text','')
     if not template: return
     for user in m.new_chat_members:
@@ -6977,6 +6978,8 @@ async def roster_membership(event):
                 bot_member = await event.bot.get_chat_member(event.chat.id, event.bot.id)
                 if bot_member.status not in ('administrator','creator'):
                     return
+                from nebulla_chat_flags import option
+                if not option(event.chat.id,'join_notice_enabled',1): return
                 name = html.escape(new.user.full_name)
                 await event.bot.send_message(
                     event.chat.id,
