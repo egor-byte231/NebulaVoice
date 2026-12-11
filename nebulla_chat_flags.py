@@ -11,6 +11,28 @@ def option(chat,key,default):
         row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,key)).fetchone()
         return type(default)(row[0]) if row else default
 
+
+async def trusted_linked_sender(message):
+    """Only manually sent posts from the current, explicitly trusted linked channel."""
+    sender=getattr(message,'sender_chat',None)
+    if not sender or message.chat.type not in ('group','supergroup') or sender.type!='channel' or getattr(message,'is_automatic_forward',False):
+        return False
+    try:
+        if option(message.chat.id,'trusted_linked_channel_id',0)!=sender.id:
+            return False
+        group=await message.bot.get_chat(message.chat.id)
+        return getattr(group,'linked_chat_id',None)==sender.id
+    except Exception:
+        import logging
+        logging.warning('Trusted linked channel verification failed: chat=%s',message.chat.id,exc_info=True)
+        return False
+
+async def group_sender_admin(message):
+    sender=getattr(message,'sender_chat',None)
+    if not sender or message.chat.type not in ('group','supergroup') or getattr(message,'is_automatic_forward',False):
+        return False
+    return sender.id==message.chat.id or await trusted_linked_sender(message)
+
 AD_DOMAINS={
  'telegram':('t.me','telegram.me','telegram.org'),
  'discord':('discord.gg','discord.com','discordapp.com'),
