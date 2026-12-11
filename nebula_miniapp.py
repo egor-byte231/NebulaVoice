@@ -484,17 +484,6 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        # The owner approves the exact linked channel shown in the UI, never an arbitrary ID.
-        if action=='set' and key=='trusted_linked_channel_id':
-            if type(value) is not int or value>0: raise web.HTTPBadRequest()
-            if value:
-                try:
-                    current_group=await self.bot.get_chat(chat)
-                    if getattr(current_group,'linked_chat_id',None)!=value:
-                        return web.json_response({'error':'Прив’язаний канал змінився. Оновіть налаштування та повторіть спробу.'},status=409)
-                    if current_group.type!='supergroup': raise ValueError()
-                except Exception:
-                    return web.json_response({'error':'Не вдалося перевірити прив’язаний канал.'},status=409)
         if action in ('approve_all', 'decline_all'):
             try:
                 result = await protection.process_requests(self.bot, chat, approve=action == 'approve_all')
@@ -569,12 +558,7 @@ class MiniApp:
             defaults={'welcome_enabled':1,'join_notice_enabled':1,'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
             defaults.update(protection.DEFAULTS)
             if action=='set':
-                if key=='trusted_linked_channel_id':
-                    if value:
-                        c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
-                    else:
-                        c.execute('DELETE FROM chat_manager_options WHERE chat=? AND key=?',(chat,key))
-                elif key in protection.DEFAULTS:
+                if key in protection.DEFAULTS:
                     toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
                               'raid_ban': 'antiraid', 'captcha_seconds': 'captcha',
                               'approval_admins': 'restrict_approvals'}.get(key)
@@ -652,8 +636,6 @@ class MiniApp:
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
-            trusted_row=c.execute("SELECT value FROM chat_manager_options WHERE chat=? AND key='trusted_linked_channel_id'",(chat,)).fetchone()
-            trusted_id=int(trusted_row[0]) if trusted_row else 0
             protection.normalize_modes(settings)
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
@@ -675,7 +657,6 @@ class MiniApp:
         if linked_id:
             try: linked_title=(await self.bot.get_chat(linked_id)).title or ''
             except Exception: pass
-        settings['trust_linked_channel']=bool(linked_id and trusted_id==linked_id)
         me=await self.bot.get_me()
         member=await self.bot.get_chat_member(chat,me.id)
         permissions={k:bool(getattr(member,k,False)) or member.status=='creator' for k in ('can_delete_messages','can_restrict_members','can_manage_topics','can_pin_messages','can_invite_users')}
@@ -708,7 +689,7 @@ class MiniApp:
             except TelegramAPIError:
                 logging.exception('Could not load approval administrators for chat %s', chat)
         join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'captcha_supported': group.type == 'supergroup'}
-        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':trusted_id}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
