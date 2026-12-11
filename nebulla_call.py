@@ -21,7 +21,8 @@ def anonymous_group_sender(message):
     return bool(sender and message.chat.type in ('group','supergroup') and sender.id==message.chat.id)
 
 async def message_allowed(message,mode):
-    if anonymous_group_sender(message):
+    from nebulla_chat_flags import group_sender_admin
+    if message.sender_chat and await group_sender_admin(message):
         if mode=='owner':
             await message.reply("Для режиму «Власник групи» напишіть команду від особистого профілю.")
             return False
@@ -75,14 +76,15 @@ async def set_call_preference(message, db, enabled):
 
 async def report_call(message, status, count, target, batches, errors, elapsed):
     chat = message.chat
-    user = None if anonymous_group_sender(message) else message.from_user
+    user = None if message.sender_chat else message.from_user
+    sender_label=('Анонімний адміністратор групи' if anonymous_group_sender(message) else 'Канал: '+(message.sender_chat.title or str(message.sender_chat.id))) if message.sender_chat else 'Невідомий'
     link = getattr(message, "url", None)
     if not link and chat.type == "supergroup":
         link = f"https://t.me/c/{str(chat.id)[4:]}/{message.message_id}"
     body = (
         f"📊 Звіт про заклик\n\nЧат: {chat.title or chat.id}\nID чату: {chat.id}\n"
-        f"Ініціатор: {user.full_name if user else 'Анонімний адміністратор групи'}\n"
-        f"ID ініціатора: {user.id if user else '—'}\n"
+        f"Ініціатор: {user.full_name if user else sender_label}\n"
+        f"ID ініціатора: {user.id if user else message.sender_chat.id if message.sender_chat else '—'}\n"
         f"Запит: {link or 'Посилання недоступне'}\nID повідомлення: {message.message_id}\n"
         f"Статус: {status}\nЗгадано: {count} із {target}\n"
         f"Повідомлень зі згадками: {batches}\nТривалість: {elapsed:.1f} с\n\n"
@@ -136,7 +138,7 @@ async def run_call(message, text, db):
     row = db.execute("SELECT until FROM nebulla_call_cooldown WHERE chat_id=?", (chat_id,)).fetchone()
     remaining = math.ceil(row[0]-time.time()) if row else 0
     if remaining > 0:
-        name='Адміністратор' if anonymous_group_sender(message) else message.from_user.first_name
+        name='Адміністратор' if message.sender_chat else message.from_user.first_name
         return await message.reply(f"⏳ {name}, спробуй знову через {remaining} сек.", parse_mode=None)
     event = asyncio.Event()
     _active[chat_id] = event
