@@ -21,6 +21,10 @@ BUSY_MESSAGE = "У цій групі вже відкрита реєстраці�
 _active_games: dict[int, tuple[object, Callable[[Message], Awaitable[None]]]] = {}
 
 
+def game_active(chat):
+    return chat in _active_games
+
+
 def claim_game(chat, game, leave):
     if chat in _active_games:
         return False
