@@ -35,6 +35,13 @@ import nebulla_join_protection as join_protection
 dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'group', 'supergroup'}))
 dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
+# Route anonymous game shortcuts before individual game handlers.
+@dp.message(Command('mafiagame','mafiasettings','whoami','whoamisettings','dare','dare_settings','words','words_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: anonymous_group_sender(m))
+async def anonymous_game_shortcut(message:Message):
+    cmd=message.text.split()[0].split('@')[0].lstrip('/')
+    key={'mafiagame':'mafia','mafiasettings':'mafia','whoami':'whoami','whoamisettings':'whoami','dare':'truthdare','dare_settings':'truthdare','words':'words','words_settings':'words'}[cmd]
+    await message.reply(GAMES[key][0]+' — натисніть кнопку зі свого акаунта.',reply_markup=game_keyboard('anon',key))
+
 from nebulla_registration import install as install_registration
 install_registration(dp)
 from nebulla_mafia import install as install_mafia, is_mafia_message
@@ -68,8 +75,10 @@ def game_keyboard(uid, selected=None):
 
 @dp.message(Command("game"), F.chat.type.in_({"group", "supergroup"}))
 async def game_menu(message: Message):
-    if message.from_user:
-        await message.answer("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id))
+    if anonymous_group_sender(message):
+        return await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard('anon'))
+    if message.from_user and not message.from_user.is_bot and not message.sender_chat:
+        await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id))
 
 
 @dp.callback_query(F.data.startswith("gamepick:"))
@@ -77,7 +86,18 @@ async def game_pick(query: CallbackQuery):
     if not isinstance(query.message, Message):
         return await query.answer()
     _, *parts, uid = query.data.split(":")
-    if str(query.from_user.id) != uid:
+    if uid == 'anon':
+        if query.message.chat.type not in ('group','supergroup'):
+            return await query.answer("Недійсне меню.",show_alert=True)
+        try:
+            member=await query.bot.get_chat_member(query.message.chat.id,query.from_user.id)
+            if member.status not in ('creator','administrator'):
+                return await query.answer("Це меню відкрив анонімний адміністратор. Напиши /game.",show_alert=True)
+        except Exception:
+            logging.exception('Anonymous game menu permission check failed: chat=%s uid=%s',query.message.chat.id,query.from_user.id)
+            return await query.answer("Не вдалося перевірити права адміністратора.",show_alert=True)
+        uid=str(query.from_user.id)
+    elif str(query.from_user.id) != uid:
         return await query.answer("Відкрий власне меню /game", show_alert=True)
     if (len(parts) == 1 and parts[0] in GAMES) or (
         len(parts) == 2 and parts[0] == "return" and parts[1] in GAMES
@@ -919,9 +939,13 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
 @dp.message(Command('help'))
 async def help_command(m:Message):
     overview_user(m)
-    if not m.from_user: return
-    access=await help_access(m.chat,m.from_user)
-    body,keyboard=help_view('root',access,m.from_user.id,chat_id=m.chat.id)
+    if anonymous_group_sender(m):
+        access=(False,True,False)
+        body,keyboard=help_view('root',access,0,chat_id=m.chat.id)
+    else:
+        if not m.from_user: return
+        access=await help_access(m.chat,m.from_user)
+        body,keyboard=help_view('root',access,m.from_user.id,chat_id=m.chat.id)
     await m.reply(body,parse_mode=None,reply_markup=keyboard)
 
 @dp.callback_query(F.data.startswith('ncall:'))
@@ -3930,7 +3954,7 @@ UNRECOGNIZABLE_AUDIO='⚠️ Через шум або нечітке мовле�
 async def deliver_transcript(m,status,result,voice_question=None):
     if not enabled(): return await mark_disabled(status)
     result=correct_transcript_spelling(result)
-    if m.from_user and not m.from_user.is_bot and not m.sender_chat and history_allowed(m):
+    if (anonymous_group_sender(m) or (m.from_user and not m.from_user.is_bot and not m.sender_chat)) and history_allowed(m):
         if result.strip() and result.strip() not in ('Мовлення не виявлено',UNRECOGNIZABLE_AUDIO):
             history_enqueue(m,('[Голосове] ' if m.voice else '[Кружечок] ')+result,'audio')
         else:
@@ -4098,7 +4122,10 @@ def validate_audio_result(j):
 @dp.message(F.voice | F.video_note)
 async def voice(m:Message):
     from nebulla_chat_flags import allowed
-    if not allowed(m.chat.id,'voice' if m.voice else 'circle'): return
+    kind='voice' if m.voice else 'circle'
+    if not allowed(m.chat.id,kind):
+        logging.info('Audio skipped: chat=%s message=%s reason=%s_disabled',m.chat.id,m.message_id,kind)
+        return
     global audio_load_wait,load_task
     if testing_enabled() and m.from_user and m.from_user.id==OWNER and m.chat.type=='private' and audio_load_wait:
         if load_task and not load_task.done(): return await m.reply('Тест уже триває.')
@@ -4106,11 +4133,18 @@ async def voice(m:Message):
         audio_load_wait=None
         load_task=asyncio.create_task(safe_audio_load(m,config))
         return await m.reply('Тест аудіо запущено.')
-    if m.from_user and m.from_user.is_bot: return
+    if not anonymous_group_sender(m) and (not m.from_user or m.from_user.is_bot or m.sender_chat):
+        logging.info('Audio skipped: chat=%s message=%s reason=unsupported_sender',m.chat.id,m.message_id)
+        return
     if not enabled(): return await m.reply(DISABLED)
     item=m.voice or m.video_note
     from nebulla_chat_flags import option
-    if item.duration < option(m.chat.id,'audio_min',0): return
+    duration=item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration
+    minimum=option(m.chat.id,'audio_min',0)
+    if duration < minimum:
+        logging.info('Audio skipped: chat=%s message=%s reason=too_short duration=%s minimum=%s',m.chat.id,m.message_id,duration,minimum)
+        return
+    logging.info('Audio accepted: chat=%s message=%s kind=%s anonymous=%s',m.chat.id,m.message_id,kind,anonymous_group_sender(m))
     if (item.file_size or 0)>10*1024*1024: return await m.reply('Файл завеликий (10 МБ).')
     if waiting.qsize()>=50: return await m.reply('Черга заповнена. Повтори пізніше.')
     from aiogram.types import ReplyParameters
@@ -6632,6 +6666,7 @@ def history_stats(chat):
         return {}
 
 def history_author(m):
+    if anonymous_group_sender(m): return 'Анонімний адміністратор групи'
     author=m.from_user.full_name or 'Учасник'
     if m.from_user.username: author+=' (@'+m.from_user.username+')'
     return author+' [ID:'+str(m.from_user.id)+']'
@@ -6687,7 +6722,7 @@ def history_capture_observe(event):
     if event.chat.type in ('private','group','supergroup'):
         chat=event.chat.id
         history_count(chat,'received')
-        if not event.from_user or event.from_user.is_bot or event.sender_chat:
+        if not anonymous_group_sender(event) and (not event.from_user or event.from_user.is_bot or event.sender_chat):
             history_count(chat,'skipped_sender')
         elif not history_allowed(event):
             history_count(chat,'skipped_disabled_or_no_notice')
@@ -6725,7 +6760,8 @@ async def read_history(chat,before=None,diagnostic=None):
     return [f"[Повідомлення #{r['message_id']}] {r['line']}" for r in reversed(rows)]
 
 async def group_admin(m):
-    if not m.from_user or m.sender_chat: return False
+    if anonymous_group_sender(m): return True
+    if not m.from_user or m.from_user.is_bot or m.sender_chat: return False
     try:
         member=await bot.get_chat_member(m.chat.id,m.from_user.id)
         return member.status in ('administrator','creator')
@@ -8113,6 +8149,8 @@ async def send_premium_invoice(chat,buyer):
 @dp.message(Command('premium'),F.chat.type.in_({'group','supergroup','private'}))
 async def premium_offer(m:Message):
     overview_user(m)
+    if anonymous_group_sender(m):
+        return await m.reply('Підтвердьте покупку зі свого акаунта.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Придбати Premium для групи',callback_data='quota_premium')]]))
     if m.chat.type!='private' and not await group_admin(m): return await m.reply('Придбати Premium для групи може адміністратор.')
     try:
         await send_premium_invoice(m.chat.id,m.from_user.id)
@@ -8540,8 +8578,20 @@ async def text_message(m:Message):
         load_config[field]=int(m.text)
         return await m.reply('Кількість: '+str(load_config[field]),reply_markup=load_menu())
     if anonymous_group_sender(m):
-        return await handle_ai_text(m,m.text or '')
-    if not m.from_user or m.from_user.is_bot: return
+        raw=m.text or ''
+        if raw.strip().casefold()=='!стоп':
+            from nebulla_call import stop_call
+            return await stop_call(m,db)
+        match=re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?',raw.strip(),re.I|re.S)
+        if match:
+            from nebulla_call import run_call
+            return await run_call(m,match.group(1) or '',db)
+        if raw.strip().casefold() in {'рег','анрег','!рег','!анрег'}:
+            return await m.reply('Для особистих налаштувань згадок напиши від свого профілю.')
+        if raw.casefold()=='бот':
+            return await m.reply('Тут! 💜')
+        return await handle_ai_text(m,raw)
+    if not m.from_user or m.from_user.is_bot or m.sender_chat: return
     group=m.chat.type!='private'
     chat=m.chat.id
 
