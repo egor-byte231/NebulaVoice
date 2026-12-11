@@ -492,8 +492,7 @@ class MiniApp:
                     current_group=await self.bot.get_chat(chat)
                     if getattr(current_group,'linked_chat_id',None)!=value:
                         return web.json_response({'error':'Прив’язаний канал змінився. Оновіть налаштування та повторіть спробу.'},status=409)
-                    channel=await self.bot.get_chat(value)
-                    if channel.type!='channel': raise ValueError()
+                    if current_group.type!='supergroup': raise ValueError()
                 except Exception:
                     return web.json_response({'error':'Не вдалося перевірити прив’язаний канал.'},status=409)
         if action in ('approve_all', 'decline_all'):
