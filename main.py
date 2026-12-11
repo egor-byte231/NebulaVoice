@@ -290,14 +290,16 @@ db.commit()
 async def owner_join_info(m: Message, command):
     if m.chat.type not in ('group','supergroup'):
         return await m.reply('Використовуй /info у потрібній групі.')
-    if not m.from_user or m.sender_chat:
-        return await m.reply('Команда доступна лише адміністраторам групи з особистого акаунта.')
-    try:
-        requester = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
-        if requester.status not in ('administrator','creator'):
+    anonymous=anonymous_group_sender(m)
+    if not anonymous:
+        if not m.from_user or m.sender_chat:
             return await m.reply('Команда доступна лише адміністраторам групи.')
-    except Exception:
-        return await m.reply('Не вдалося перевірити права адміністратора.')
+        try:
+            requester = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
+            if requester.status not in ('administrator','creator'):
+                return await m.reply('Команда доступна лише адміністраторам групи.')
+        except Exception:
+            return await m.reply('Не вдалося перевірити права адміністратора.')
     try:
         admin = (await m.bot.get_chat_member(m.chat.id, m.bot.id)).status in ('administrator','creator')
     except Exception:
@@ -325,6 +327,8 @@ async def owner_join_info(m: Message, command):
         uid = m.reply_to_message.from_user.id
     if uid is None:
         return await m.reply('Не вдалося визначити користувача. Спробуй /info у відповідь на його повідомлення.')
+    if anonymous:
+        return await m.reply('Натисніть кнопку, щоб отримати інформацію приватно після перевірки прав.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='ℹ️ Отримати інформацію',callback_data=f'joininfo:{uid}')]]))
     body = join_info_body(m.chat, uid)
     try:
         sent = await m.bot.send_message(m.from_user.id,body,parse_mode=None,disable_web_page_preview=True,reply_markup=join_info_keyboard(m.chat.id,uid))
