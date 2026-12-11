@@ -55,7 +55,18 @@ async def channel_action_prompt(m,action):
 
 @dp.message(Command('ai_on','ai_off','ai_stats','questions_on','questions_off','morning_on','morning_off','top_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: group_chat_sender(m) and not anonymous_group_sender(m))
 async def channel_admin_command(m:Message):
-    await channel_action_prompt(m,m.text.split()[0].split('@')[0].lstrip('/').lower())
+    from nebulla_chat_flags import trusted_linked_sender
+    action=m.text.split()[0].split('@')[0].lstrip('/').lower()
+    if not await trusted_linked_sender(m):
+        return await channel_action_prompt(m,action)
+    if action.startswith('ai_'): return await group_ai_control(m)
+    if action.startswith('questions_'): return await icebreaker_control(m)
+    if action=='top_settings': return await social_top_settings(m)
+    if action in ('morning_on','morning_off'):
+        with db:
+            if action=='morning_off': db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(m.chat.id,))
+            else: db.execute('DELETE FROM morning_disabled WHERE chat=?',(m.chat.id,))
+        return await m.reply('Ранкові привітання: '+('увімкнено' if action=='morning_on' else 'вимкнено'))
 
 @dp.callback_query(F.data.startswith('channelact:'))
 async def channel_action_confirm(q:CallbackQuery):
@@ -6830,7 +6841,8 @@ async def read_history(chat,before=None,diagnostic=None):
     return [f"[Повідомлення #{r['message_id']}] {r['line']}" for r in reversed(rows)]
 
 async def group_admin(m):
-    if anonymous_group_sender(m): return True
+    from nebulla_chat_flags import group_sender_admin
+    if m.sender_chat: return await group_sender_admin(m)
     if not m.from_user or m.from_user.is_bot or m.sender_chat: return False
     try:
         member=await bot.get_chat_member(m.chat.id,m.from_user.id)
@@ -8649,8 +8661,11 @@ async def text_message(m:Message):
         return await m.reply('Кількість: '+str(load_config[field]),reply_markup=load_menu())
     if group_chat_sender(m):
         raw=m.text or ''
-        if not anonymous_group_sender(m) and (raw.strip().casefold()=='!стоп' or re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?',raw.strip(),re.I|re.S)):
-            return await channel_action_prompt(m,'call')
+        if raw.strip().casefold()=='!стоп' or re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?',raw.strip(),re.I|re.S):
+            from nebulla_chat_flags import group_sender_admin
+            from nebulla_call import settings as call_settings
+            if call_settings(db,m.chat.id)['access']=='owner' or not await group_sender_admin(m):
+                return await channel_action_prompt(m,'call')
         if raw.strip().casefold()=='!стоп':
             from nebulla_call import stop_call
             return await stop_call(m,db)
