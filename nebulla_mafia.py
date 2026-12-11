@@ -14,7 +14,7 @@ from collections import Counter
 from types import SimpleNamespace
 from nebulla_game_format import (pin_game_card, player_link, player_quote, send_game_card,
                                  settings_back_key, settings_with_back, unpin_game_card)
-from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game
+from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, open_registration, release_game, game_active
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
@@ -309,21 +309,21 @@ def install(dp,owner):
             room['task']=asyncio.create_task(multi_run(bot,group,room,restored=True))
     multi.startup.register(restore_multi)
     invite_phrases = [
-        '🎭 давайте зіграємо партію в мафію! /game',
-        '🌙 як щодо того, щоб зіграти в мафію? /game',
-        '🕵️ може, зіграємо сьогодні в мафію? /game',
-        '🎩 запрошую вас зіграти партію в мафію! /game',
-        '😏 давно не грали в мафію. Може, виправимо це? /game',
-        '🔥 збирайте друзів і погнали грати в мафію! /game',
-        '👀 є бажання зіграти в мафію? /game',
-        '🖤 пропоную зіграти кілька партій у мафію! /game',
-        '🎮 хто готовий зіграти в мафію? /game',
-        '🍿 нудьгуєте? Давайте зіграємо в мафію! /game',
-        '😈 настав час зіграти в мафію та перевірити свої навички! /game',
-        '🃏 як вам ідея зіграти партію в мафію? /game',
-        '🌃 давайте проведемо час за грою в мафію! /game',
-        '⚡ відкладайте справи, час грати в мафію! /game',
-        '🏆 зіграємо в мафію та дізнаємося, хто з вас найхитріший? /game',
+        '🎮 Давайте зіграємо разом!',
+        '🎲 Як щодо гри сьогодні?',
+        '🔥 Збирайте друзів, час грати!',
+        '👀 Хто готовий до гри?',
+        '😏 Давно не грали? Може, виправимо це?',
+        '🌟 Обирайте гру та долучайтеся!',
+        '🃏 Перевіримо, хто сьогодні переможе?',
+        '🍿 Нудьгуєте? Давайте пограємо!',
+        '⚡ Час для ігрової перерви!',
+        '🏆 Хто сьогодні стане переможцем?',
+        '🌙 Як щодо веселої гри з друзями?',
+        '🎯 Готові перевірити свої навички?',
+        '💜 Зіграємо кілька раундів?',
+        '🎉 Збираємо компанію для гри!',
+        '✨ Обирайте улюблену гру Nebulla!',
     ]
     def invite_db():
         db=sqlite3.connect(db_path)
@@ -345,8 +345,8 @@ def install(dp,owner):
             return bool(row[0]) if row else True
     def invite_menu():
         enabled=invites_enabled()
-        return ('🎭 Щоденні запрошення: '+('увімкнено' if enabled else 'вимкнено'), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Вимкнути' if enabled else 'Увімкнути',callback_data='mafinvite:off' if enabled else 'mafinvite:on')]]))
-    @multi.message(Command('mafiainvites'), F.chat.type=='private')
+        return ('🎮 Щоденні запрошення в ігри: '+('увімкнено' if enabled else 'вимкнено'), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Вимкнути' if enabled else 'Увімкнути',callback_data='mafinvite:off' if enabled else 'mafinvite:on')]]))
+    @multi.message(Command('mafiainvites','gameinvites'), F.chat.type=='private')
     async def invite_settings(m):
         if not m.from_user or m.from_user.id!=owner: return
         body,markup=invite_menu()
@@ -372,7 +372,7 @@ def install(dp,owner):
         with sqlite3.connect('state.db') as roster:
             chats=roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1').fetchall()
         for (group,) in chats:
-            if not allowed(group,'mafia'): continue
+            if game_active(group): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
@@ -380,9 +380,9 @@ def install(dp,owner):
             with invite_db() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS mafia_invite_daily_guard (chat INTEGER PRIMARY KEY, last_sent REAL NOT NULL)")
                 last=db.execute("SELECT last_sent FROM mafia_invite_daily_guard WHERE chat=?",(group,)).fetchone()
-            if sent or (last and time.time()-last[0]<86400) or not due<=minute<1260 or group in rooms: continue
+            if sent or (last and time.time()-last[0]<86400) or not due<=minute<1260 or group in rooms or game_active(group): continue
             selected=await select_invite_members(bot,group)
-            if not selected or group in rooms or not invites_enabled(): continue
+            if not selected or group in rooms or game_active(group) or not invites_enabled(): continue
             used=json.loads(used)
             choices=[i for i in range(len(invite_phrases)) if i not in used]
             if not choices: used=[]; choices=list(range(len(invite_phrases)))
@@ -394,27 +394,29 @@ def install(dp,owner):
                 with invite_db() as db:
                     guard=db.execute("INSERT INTO mafia_invite_daily_guard(chat,last_sent) VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET last_sent=excluded.last_sent WHERE mafia_invite_daily_guard.last_sent<=excluded.last_sent-86400",(group,time.time())).rowcount
                 if not guard: continue
-                body=invite_phrases[idx]+'\n'+names
+                games=['❓ Хто я?', '🎲 Правда чи дія', '🔤 Слова']
+                if allowed(group,'mafia'): games.insert(0,'🎭 Мафія')
+                body=invite_phrases[idx]+'\n\n'+'\n'.join(games)+'\n\nОбрати гру: /game\n\n'+names
                 try:
-                    msg=await mafia_send(bot,group,body,parse_mode='HTML',disable_web_page_preview=True)
+                    msg=await bot.send_message(group,body,parse_mode='HTML',disable_web_page_preview=True)
                     invite_history(group,[uid for uid,_,_ in selected])
                 except Exception:
-                    logging.exception('Mafia daily invite failed for %s',group)
+                    logging.exception('Daily games invite failed for %s',group)
                     continue
                 try:
                     chat=msg.chat
                     url=(f'https://t.me/{chat.username}/{msg.message_id}' if chat.username else f'https://t.me/c/{str(group)[4:]}/{msg.message_id}' if str(group).startswith('-100') else None)
                     stamp=datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%H:%M')
-                    report=f'📨 <b>Надіслано запрошення в Mafia</b>\n\n👥 Група: {escape(chat.title or str(group))}\n🆔 ID: {group}\n🕒 Час: {stamp} (Київ)\n\n📝 Текст повідомлення:\n\n{body}'
+                    report=f'📨 <b>Надіслано запрошення в ігри Nebulla</b>\n\n👥 Група: {escape(chat.title or str(group))}\n🆔 ID: {group}\n🕒 Час: {stamp} (Київ)\n\n📝 Текст повідомлення:\n\n{body}'
                     markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔗 Перейти до повідомлення',url=url)]]) if url else None
                     await bot.send_message(owner,report,parse_mode='HTML',reply_markup=markup,disable_web_page_preview=True)
                 except Exception:
-                    logging.exception('Mafia invite owner report failed for %s',group)
+                    logging.exception('Games invite owner report failed for %s',group)
     invite_task=None
     async def invite_loop(bot):
         while True:
             try: await invite_tick(bot)
-            except Exception: logging.exception('Mafia invite scheduler')
+            except Exception: logging.exception('Games invite scheduler')
             await asyncio.sleep(30)
     async def start_invites(bot, **kwargs):
         nonlocal invite_task
