@@ -137,6 +137,71 @@ async def select_invite_members(bot,chat):
     logging.info('Mafia selection chat=%s mode=%s selected=%s',chat,'api' if admin else 'roster',len(selected))
     return selected
 
+GAME_INVITE_PHRASES = [
+    "🚨 Увага! У чаті зафіксовано критичний рівень нудьги.\n\nЛікування: {games}.\n\n💊 Рецепт: /game",
+    "😂 Пропоную замінити безкінечне гортання чату на щось веселіше.\n\n{lines}\n\nХто зі мною? /game",
+    "🍿 Попкорн готовий. Не вистачає лише гравців!\n\n{games} — обирайте, що до душі.\n/game",
+    "🦥 Хто сьогодні встановив рекорд з нічогонероблення? Час його побити в одній з ігор: {games}.\n\n/game",
+    "🤭 Сьогодні дозволяю вам відкласти всі справи заради гри. Але тільки ненадовго!\n\n{lines}\n\n/game",
+    "😅 У чаті стільки талантів, а ігри самі себе не зіграють.\n\n{games}.\n🎮 /game",
+    "🛋 Диван почекає, а весела компанія вже тут. Зіграємо?\n\n{lines}\n\n/game",
+    "😏 Ну що, герої клавіатури, покажете свої здібності?\n\n{lines}\n\nЧекаю вас у /game.",
+    "👀 Хтось тут дуже впевнено роздає поради. Перевіримо, як ви граєте?\n\n{games} — /game.",
+    "😎 Багато говорити легко. А от перемогти — інша справа.\n\nОбирайте: {games}.\n\n/game",
+    "🤨 Є тут люди, які вміють програвати без слів «мені просто не пощастило»?\n\n{lines}\n/game",
+    "😏 Ставлю на те, що після першої партії хтось попросить реванш.\n\n{games}.\n\n/game",
+    "👑 Ну що, хто сьогодні претендує на звання легенди чату?\n\n{lines}\n\nПочинаємо через /game.",
+    "🙃 Ви точно не боїтеся програти своїм друзям? Тоді обирайте: {games}.\n\n/game",
+    "🥺 Я тут цілий день розшифровую голосові та відповідаю на питання… Може, хоча б пограємо разом?\n\n{games} — /game.",
+    "💜 Мені теж хочеться трохи відпочити від серйозних розмов. Складете компанію?\n\n{lines}\n\n/game",
+    "🤖 Я принесла ігри, а ви принесіть гарний настрій.\n\n{games}.\n\nЗустрінемося в /game.",
+    "🎮 Я вже готова грати! Хто ще приєднається?\n\n{lines}\n/game",
+    "🥹 Не залишайте мене саму з цілою колекцією ігор.\n\nОбирайте: {games}.\n\n/game",
+    "💬 Сьогодні хочу почути не тільки ваші голосові, а й радість від перемоги.\n\n{lines}\n\n/game",
+    "💜 З вами навіть найпростіша гра може перетворитися на цілу історію. Спробуємо?\n\n{games} — /game.",
+    "🏆 Хто тут найхитріший, найрозумніший і найсміливіший?\n\nПеревіримо в іграх Nebulla: {games}.\n\n/game",
+    "⚡ Пропоную дружнє змагання. Без виправдань, тільки гра!\n\n{lines}\n\n/game",
+    "🎯 Зберіть команду, оберіть гру та покажіть, на що здатні.\n\n{games}.\n/game",
+    "🔥 Хто готовий кинути виклик друзям? Обирайте гру, а переможця визначимо разом.\n\n{lines}\n/game",
+    "🥇 Перемога сама в руки не прийде. Час показати майстерність!\n\n{games} — /game.",
+    "💪 Потрібні сміливці для дружнього змагання. Є охочі?\n\n{lines}\n\n/game",
+    "🎮 Один раунд. Одна компанія. Багато приводів для реваншу.\n\n{games} — /game.",
+    "🗿 Знову сидите в чаті й займаєтесь невідомо чим?\n\nХоча б зіграйте: {games}.\n\n/game",
+    "🙄 Так, меми чудові. Але може вже й пограємо?\n\n{lines}\n\n/game",
+    "☕ Чат активно обговорює все на світі, крім того, у що сьогодні зіграти.\n\nВаріанти: {games}.\n/game",
+    "😌 Можна ще годину вирішувати, чим зайнятися. А можна просто написати /game.\n\n{lines}",
+    "🤷 Ну так, ігри самі не запустяться. Дивно, правда?\n\n{games}.\n\n/game",
+    "🫠 Якщо знову хтось скаже «мені нудно», покажіть йому це повідомлення.\n\n{lines}\n/game",
+    "😑 Навіть я, бот, придумала, чим зайнятися сьогодні. Ваша черга обирати.\n\n{games} — /game.",
+    "💜 Народ, може, сьогодні пограємо?\n\n{games} — обирайте, що вам до душі.\n\n/game",
+    "🎲 Хто має вільні кілька хвилин? Збираймося на гру!\n\n{lines}\n\n/game",
+    "🌸 Гарна компанія вже є, залишилося обрати гру.\n\n{games}.\n/game",
+    "😊 Давайте зробимо цей день трохи веселішим!\n\n{lines}\n\n/game",
+    "🍀 Запрошую всіх охочих провести час разом. Обирайте будь-яку гру: {games}.\n\n/game",
+    "🎉 Є пропозиція: зіграти разом і трохи відволіктися від буденності.\n\n{lines}\n/game",
+    "🫶 Неважливо, новачок ти чи досвідчений гравець. Приєднуйся!\n\n{games} — /game.",
+    "😈 Час перевірити вашу дружбу на міцність. Ну що, ризикнете?\n\n{lines}\n\n/game",
+    "😏 Хто першим попросить реванш? Робіть ставки подумки й обирайте гру.\n\n{games}.\n/game",
+    "🔥 Сьогодні дружба дружбою, а перемога перемогою.\n\n{lines}\n\n/game",
+    "👊 Досить розминатися в чаті. Переходимо до справжнього змагання!\n\n{games} — /game.",
+    "😈 Обережно: після гри може з'явитися новий привід підколювати друзів.\n\n{lines}\n/game",
+    "😜 Збирайте компанію. Відмазки на кшталт «я не вмію» сьогодні не приймаються — навчимося разом.\n\n{games}.\n/game",
+    "💥 Готові до веселого хаосу? Тоді обирайте, з чого почати.\n\n{lines}\n\n/game",
+    "😂 Пропоную партію, після якої в чаті ще довго згадуватимуть найсмішніші моменти.\n\n{games} — /game.",
+]
+
+def game_invite_body(chat, selected, index=None):
+    """Render the same invitation for scheduled and manual delivery."""
+    from nebulla_chat_flags import allowed
+    games=['❓ Хто я?', '🎲 Правда чи дія', '🔤 Слова']
+    if allowed(chat,'mafia'): games.insert(0,'🎭 Мафія')
+    plain_games=[name.split(' ',1)[1] for name in games]
+    phrase=random.choice(GAME_INVITE_PHRASES) if index is None else GAME_INVITE_PHRASES[index]
+    invitation=phrase.format(games=', '.join(plain_games),lines='\n'.join(games))
+    names=player_quote([player_link(name,uid) for uid,name,_ in selected],html=True)
+    return escape(invitation)+'\n\n'+names
+
+
 def install(dp,owner):
     db_path=os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')
     def pack(v):
@@ -308,58 +373,6 @@ def install(dp,owner):
             await cleanup_lobby(bot,group,room)
             room['task']=asyncio.create_task(multi_run(bot,group,room,restored=True))
     multi.startup.register(restore_multi)
-    invite_phrases = [
-        "🚨 Увага! У чаті зафіксовано критичний рівень нудьги.\n\nЛікування: {games}.\n\n💊 Рецепт: /game",
-        "😂 Пропоную замінити безкінечне гортання чату на щось веселіше.\n\n{lines}\n\nХто зі мною? /game",
-        "🍿 Попкорн готовий. Не вистачає лише гравців!\n\n{games} — обирайте, що до душі.\n/game",
-        "🦥 Хто сьогодні встановив рекорд з нічогонероблення? Час його побити в одній з ігор: {games}.\n\n/game",
-        "🤭 Сьогодні дозволяю вам відкласти всі справи заради гри. Але тільки ненадовго!\n\n{lines}\n\n/game",
-        "😅 У чаті стільки талантів, а ігри самі себе не зіграють.\n\n{games}.\n🎮 /game",
-        "🛋 Диван почекає, а весела компанія вже тут. Зіграємо?\n\n{lines}\n\n/game",
-        "😏 Ну що, герої клавіатури, покажете свої здібності?\n\n{lines}\n\nЧекаю вас у /game.",
-        "👀 Хтось тут дуже впевнено роздає поради. Перевіримо, як ви граєте?\n\n{games} — /game.",
-        "😎 Багато говорити легко. А от перемогти — інша справа.\n\nОбирайте: {games}.\n\n/game",
-        "🤨 Є тут люди, які вміють програвати без слів «мені просто не пощастило»?\n\n{lines}\n/game",
-        "😏 Ставлю на те, що після першої партії хтось попросить реванш.\n\n{games}.\n\n/game",
-        "👑 Ну що, хто сьогодні претендує на звання легенди чату?\n\n{lines}\n\nПочинаємо через /game.",
-        "🙃 Ви точно не боїтеся програти своїм друзям? Тоді обирайте: {games}.\n\n/game",
-        "🥺 Я тут цілий день розшифровую голосові та відповідаю на питання… Може, хоча б пограємо разом?\n\n{games} — /game.",
-        "💜 Мені теж хочеться трохи відпочити від серйозних розмов. Складете компанію?\n\n{lines}\n\n/game",
-        "🤖 Я принесла ігри, а ви принесіть гарний настрій.\n\n{games}.\n\nЗустрінемося в /game.",
-        "🎮 Я вже готова грати! Хто ще приєднається?\n\n{lines}\n/game",
-        "🥹 Не залишайте мене саму з цілою колекцією ігор.\n\nОбирайте: {games}.\n\n/game",
-        "💬 Сьогодні хочу почути не тільки ваші голосові, а й радість від перемоги.\n\n{lines}\n\n/game",
-        "💜 З вами навіть найпростіша гра може перетворитися на цілу історію. Спробуємо?\n\n{games} — /game.",
-        "🏆 Хто тут найхитріший, найрозумніший і найсміливіший?\n\nПеревіримо в іграх Nebulla: {games}.\n\n/game",
-        "⚡ Пропоную дружнє змагання. Без виправдань, тільки гра!\n\n{lines}\n\n/game",
-        "🎯 Зберіть команду, оберіть гру та покажіть, на що здатні.\n\n{games}.\n/game",
-        "🔥 Хто готовий кинути виклик друзям? Обирайте гру, а переможця визначимо разом.\n\n{lines}\n/game",
-        "🥇 Перемога сама в руки не прийде. Час показати майстерність!\n\n{games} — /game.",
-        "💪 Потрібні сміливці для дружнього змагання. Є охочі?\n\n{lines}\n\n/game",
-        "🎮 Один раунд. Одна компанія. Багато приводів для реваншу.\n\n{games} — /game.",
-        "🗿 Знову сидите в чаті й займаєтесь невідомо чим?\n\nХоча б зіграйте: {games}.\n\n/game",
-        "🙄 Так, меми чудові. Але може вже й пограємо?\n\n{lines}\n\n/game",
-        "☕ Чат активно обговорює все на світі, крім того, у що сьогодні зіграти.\n\nВаріанти: {games}.\n/game",
-        "😌 Можна ще годину вирішувати, чим зайнятися. А можна просто написати /game.\n\n{lines}",
-        "🤷 Ну так, ігри самі не запустяться. Дивно, правда?\n\n{games}.\n\n/game",
-        "🫠 Якщо знову хтось скаже «мені нудно», покажіть йому це повідомлення.\n\n{lines}\n/game",
-        "😑 Навіть я, бот, придумала, чим зайнятися сьогодні. Ваша черга обирати.\n\n{games} — /game.",
-        "💜 Народ, може, сьогодні пограємо?\n\n{games} — обирайте, що вам до душі.\n\n/game",
-        "🎲 Хто має вільні кілька хвилин? Збираймося на гру!\n\n{lines}\n\n/game",
-        "🌸 Гарна компанія вже є, залишилося обрати гру.\n\n{games}.\n/game",
-        "😊 Давайте зробимо цей день трохи веселішим!\n\n{lines}\n\n/game",
-        "🍀 Запрошую всіх охочих провести час разом. Обирайте будь-яку гру: {games}.\n\n/game",
-        "🎉 Є пропозиція: зіграти разом і трохи відволіктися від буденності.\n\n{lines}\n/game",
-        "🫶 Неважливо, новачок ти чи досвідчений гравець. Приєднуйся!\n\n{games} — /game.",
-        "😈 Час перевірити вашу дружбу на міцність. Ну що, ризикнете?\n\n{lines}\n\n/game",
-        "😏 Хто першим попросить реванш? Робіть ставки подумки й обирайте гру.\n\n{games}.\n/game",
-        "🔥 Сьогодні дружба дружбою, а перемога перемогою.\n\n{lines}\n\n/game",
-        "👊 Досить розминатися в чаті. Переходимо до справжнього змагання!\n\n{games} — /game.",
-        "😈 Обережно: після гри може з'явитися новий привід підколювати друзів.\n\n{lines}\n/game",
-        "😜 Збирайте компанію. Відмазки на кшталт «я не вмію» сьогодні не приймаються — навчимося разом.\n\n{games}.\n/game",
-        "💥 Готові до веселого хаосу? Тоді обирайте, з чого почати.\n\n{lines}\n\n/game",
-        "😂 Пропоную партію, після якої в чаті ще довго згадуватимуть найсмішніші моменти.\n\n{games} — /game.",
-    ]
     def invite_db():
         db=sqlite3.connect(db_path)
         db.execute('CREATE TABLE IF NOT EXISTS mafia_invite_users (chat INTEGER, uid INTEGER, name TEXT, link TEXT, seen REAL, PRIMARY KEY(chat,uid))')
@@ -422,21 +435,16 @@ def install(dp,owner):
             selected=await select_invite_members(bot,group)
             if not selected or group in rooms or game_active(group) or not invites_enabled(): continue
             used=json.loads(used)
-            choices=[i for i in range(len(invite_phrases)) if i not in used]
-            if not choices: used=[]; choices=list(range(len(invite_phrases)))
+            choices=[i for i in range(len(GAME_INVITE_PHRASES)) if i not in used]
+            if not choices: used=[]; choices=list(range(len(GAME_INVITE_PHRASES)))
             idx=random.choice(choices)
-            names=player_quote([player_link(name,uid) for uid,name,_ in selected],html=True)
             with invite_db() as db:
                 claimed=db.execute('UPDATE mafia_invite_state SET sent=1,previous=?,used=? WHERE chat=? AND day=? AND sent=0',(json.dumps([u for u,_,_ in selected]),json.dumps(used+[idx]),group,day)).rowcount
             if claimed:
                 with invite_db() as db:
                     guard=db.execute("INSERT INTO mafia_invite_daily_guard(chat,last_sent) VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET last_sent=excluded.last_sent WHERE mafia_invite_daily_guard.last_sent<=excluded.last_sent-86400",(group,time.time())).rowcount
                 if not guard: continue
-                games=['❓ Хто я?', '🎲 Правда чи дія', '🔤 Слова']
-                if allowed(group,'mafia'): games.insert(0,'🎭 Мафія')
-                plain_games=[name.split(' ',1)[1] for name in games]
-                invitation=invite_phrases[idx].format(games=', '.join(plain_games),lines='\n'.join(games))
-                body=escape(invitation)+'\n\n'+names
+                body=game_invite_body(group,selected,idx)
                 try:
                     msg=await bot.send_message(group,body,parse_mode='HTML',disable_web_page_preview=True)
                     invite_history(group,[uid for uid,_,_ in selected])
