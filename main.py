@@ -102,9 +102,8 @@ async def channel_action_confirm(q:CallbackQuery):
             else: db.execute('DELETE FROM morning_disabled WHERE chat=?',(source.chat.id,))
         return await source.reply('Ранкові привітання: '+('увімкнено' if action=='morning_on' else 'вимкнено'))
     elif action=='top_settings':
-        access=await help_access(source.chat,q.from_user)
-        body,keyboard=help_view('admin_top',access,q.from_user.id,chat_id=source.chat.id)
-        return await source.reply(body,parse_mode=None,reply_markup=keyboard)
+        confirmed=source.model_copy(update={'from_user':q.from_user,'sender_chat':None})
+        return await social_top_settings(confirmed)
 
 from nebulla_registration import install as install_registration
 install_registration(dp)
@@ -6555,9 +6554,7 @@ async def top_delete_later(bot,chat,message,ttl):
 
 @dp.message(Command('top_settings'),F.chat.type.in_({'group','supergroup'}))
 async def social_top_settings(m:Message):
-    if not m.from_user: return
-    member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
-    if member.status not in ('administrator','creator'): return await m.reply('Лише адміністратори та власник групи.')
+    if not await group_admin(m): return await m.reply('Лише адміністратори та власник групи.')
     ttl=top_ttl(m.chat.id)
     parts=m.text.split(maxsplit=1)
     if len(parts)==1:
@@ -6640,6 +6637,7 @@ def social_group_keyboard():
 
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower() in ('зп','баланс')))
 async def social_group_money(m:Message):
+    if group_chat_sender(m): return await m.reply('Для особистого балансу та зарплати напишіть від свого профілю.')
     if not m.from_user or m.from_user.is_bot or m.sender_chat: return
     uid=m.from_user.id
     now=int(time.time())
@@ -8594,7 +8592,7 @@ async def process_music_job(m:Message,status=None):
             with db:
                 if return_music_stats: db.execute(
                     'INSERT OR IGNORE INTO music_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                    (m.chat.id, m.message_id, m.from_user.id,
+                    (m.chat.id, m.message_id, m.sender_chat.id if group_chat_sender(m) else m.from_user.id,
                      'private' if m.chat.type == 'private' else 'group',
                      requested_at, outcome, provider, round((time.monotonic() - started) * 1000)),
                 )
@@ -8716,8 +8714,6 @@ def ai_speaker_name(m):
 async def handle_ai_text(m,raw):
     anonymous=group_chat_sender(m)
     if not anonymous and (not m.from_user or m.from_user.is_bot or m.sender_chat): return
-    if anonymous and not (re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I) or re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)',raw,re.I) or (m.reply_to_message and m.reply_to_message.from_user and m.reply_to_message.from_user.id==bot.id)):
-        return
     group=m.chat.type!='private'
     chat=m.chat.id
     reply=m.reply_to_message
