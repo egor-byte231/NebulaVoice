@@ -1508,7 +1508,7 @@ async def broadcast_action(c:CallbackQuery):
 
 mafia_now_lock=asyncio.Lock()
 
-@dp.message(Command('mafianow'),F.chat.type=='private',F.from_user.id==OWNER)
+@dp.message(Command('gamenow','mafianow'),F.chat.type=='private',F.from_user.id==OWNER)
 async def mafia_now(m:Message):
     if mafia_now_lock.locked(): return await m.answer('Запрошення вже надсилаються.')
     async with mafia_now_lock:
@@ -1522,21 +1522,21 @@ async def mafia_now(m:Message):
         if len(parts)>1:
             raw=parts[1].strip()
             if not re.fullmatch(r'-?[0-9]+',raw):
-                return await m.answer('Використання: /mafianow -1001234567890')
+                return await m.answer('Використання: /gamenow -1001234567890')
             target=int(raw) if raw.startswith('-') else int('-100'+raw)
             chats={target}
         ok=failed=skipped=0
         details=[]
         total=len(chats)
-        progress=await m.answer(f'🎭 Розсилка Mafia: 0/{total}',parse_mode=None)
+        progress=await m.answer(f'🎮 Запрошення в ігри: 0/{total}',parse_mode=None)
         async def refresh():
             done=ok+failed+skipped
             filled=10*done//max(1,total)
-            body=f'🎭 Розсилка Mafia — {done}/{total}\n'+ '█'*filled+'░'*(10-filled)+f' {100*done//max(1,total)}%\n\n✅ Надіслано: {ok}\n❌ Помилки: {failed}\n⏭ Пропущено: {skipped}\n\n'+'\n'.join(details)
+            body=f'🎮 Запрошення в ігри — {done}/{total}\n'+ '█'*filled+'░'*(10-filled)+f' {100*done//max(1,total)}%\n\n✅ Надіслано: {ok}\n❌ Помилки: {failed}\n⏭ Пропущено: {skipped}\n\n'+'\n'.join(details)
             try:
                 await progress.edit_text(body[:4000],parse_mode=None)
             except Exception:
-                logging.warning('Mafia progress edit failed',exc_info=True)
+                logging.warning('Game invitation progress edit failed',exc_info=True)
         for chat in sorted(chats):
             title=str(chat)
             try:
@@ -1544,29 +1544,38 @@ async def mafia_now(m:Message):
                 title=info.title or str(chat)
                 if info.type not in ('group','supergroup'):
                     details.append(f'⏭ {title} ({chat}): тип {info.type}')
-                    logging.info('Mafia invite skipped chat=%s title=%s type=%s',chat,info.title,info.type)
+                    logging.info('Game invitation skipped chat=%s title=%s type=%s',chat,info.title,info.type)
                     skipped+=1
                     await refresh()
                     continue
-                from nebulla_mafia import select_invite_members, invite_history
-                from html import escape
+                from nebulla_mafia import select_invite_members, invite_history, game_invite_body
+                from nebulla_registration import game_active
+                if game_active(chat):
+                    details.append(f'⏭ {title} ({chat}): триває гра або реєстрація')
+                    skipped+=1
+                    await refresh()
+                    continue
                 selected=await select_invite_members(bot,chat)
                 if not selected:
                     count=db.execute('SELECT COUNT(*) FROM group_roster WHERE chat=? AND present=1',(chat,)).fetchone()[0]
                     details.append(f'⏭ {title} ({chat}): у базі {count}, доступних для тегу 0')
-                    logging.info('Mafia invite skipped chat=%s title=%s roster=%s eligible=0',chat,info.title,count)
+                    logging.info('Game invitation skipped chat=%s title=%s roster=%s eligible=0',chat,info.title,count)
                     skipped+=1
                     await refresh()
                     continue
-                names=', '.join(f'<a href="tg://user?id={uid}">{escape(name)}</a>' for uid,name,_ in selected)
-                await bot.send_message(chat,'🎭 '+names+'! Хто готовий зіграти в Mafia? Збираємо всіх охочих! Починайте гру командою /mafiagame.',parse_mode='HTML')
+                if game_active(chat):
+                    details.append(f'⏭ {title} ({chat}): почалася гра або реєстрація')
+                    skipped+=1
+                    await refresh()
+                    continue
+                await bot.send_message(chat,game_invite_body(chat,selected),parse_mode='HTML',disable_web_page_preview=True)
                 invite_history(chat,[uid for uid,_,_ in selected])
                 ok+=1
                 details.append(f'✅ {title} ({chat}) — тегів: {len(selected)}')
             except Exception as exc:
                 failed+=1
                 details.append(f'❌ {title} ({chat}): {type(exc).__name__}: {str(exc)[:150]}')
-                logging.warning('Manual Mafia invitation failed for %s',chat,exc_info=True)
+                logging.warning('Manual game invitation failed for %s',chat,exc_info=True)
             await refresh()
             await asyncio.sleep(1.1)
         if not total: await refresh()
@@ -6183,7 +6192,7 @@ async def owner_panel_action(action, payload=None):
         return {'text':plain,'buttons':buttons}
     if action=='home':
         data=view('Панель власника',owner_menu())
-        data['buttons'].append({'label':'🎭 Запрошення Mafia','action':'invites'})
+        data['buttons'].append({'label':'🎭 Запрошення в ігри','action':'invites'})
         return data
     if action in ('invites','invites:on','invites:off'):
         with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
@@ -6191,7 +6200,7 @@ async def owner_panel_action(action, payload=None):
             if action!='invites': conn.execute('INSERT OR REPLACE INTO mafia_invite_config VALUES (1,?)',(int(action=='invites:on'),))
             row=conn.execute('SELECT enabled FROM mafia_invite_config WHERE id=1').fetchone()
         on=bool(row[0]) if row else True
-        return {'text':'Запрошення Mafia: '+('увімкнено' if on else 'вимкнено'),'buttons':[{'label':'Вимкнути' if on else 'Увімкнути','action':'invites:off' if on else 'invites:on'},{'label':'⬅️ Головна','action':'home'}]}
+        return {'text':'Запрошення в ігри: '+('увімкнено' if on else 'вимкнено'),'buttons':[{'label':'Вимкнути' if on else 'Увімкнути','action':'invites:off' if on else 'invites:on'},{'label':'⬅️ Головна','action':'home'}]}
     if action=='owner:broadcast':
         return {**view(owner_web_broadcast_status or 'Створи текстове оповіщення.'),'broadcast_form':True}
     if action=='broadcast:preview':
