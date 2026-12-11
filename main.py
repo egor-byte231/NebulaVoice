@@ -36,11 +36,75 @@ dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'gr
 dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
 # Route anonymous game shortcuts before individual game handlers.
-@dp.message(Command('mafiagame','mafiasettings','whoami','whoamisettings','dare','dare_settings','words','words_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: anonymous_group_sender(m))
+@dp.message(Command('mafiagame','mafiasettings','whoami','whoamisettings','dare','dare_settings','words','words_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: group_chat_sender(m))
 async def anonymous_game_shortcut(message:Message):
     cmd=message.text.split()[0].split('@')[0].lstrip('/')
     key={'mafiagame':'mafia','mafiasettings':'mafia','whoami':'whoami','whoamisettings':'whoami','dare':'truthdare','dare_settings':'truthdare','words':'words','words_settings':'words'}[cmd]
-    await message.reply(GAMES[key][0]+' — натисніть кнопку зі свого акаунта.',reply_markup=game_keyboard('anon',key))
+    await message.reply(GAMES[key][0]+' — натисніть кнопку зі свого акаунта.',reply_markup=game_keyboard('anon' if anonymous_group_sender(message) else 'channel',key))
+
+_channel_actions={}
+async def channel_action_prompt(m,action):
+    import secrets
+    now=time.monotonic()
+    for key,entry in list(_channel_actions.items()):
+        if entry[0]<=now: _channel_actions.pop(key,None)
+    if len(_channel_actions)>=2000: _channel_actions.pop(next(iter(_channel_actions)))
+    token=secrets.token_hex(8)
+    _channel_actions[token]=(now+120,m,action)
+    await m.reply('Підтвердьте дію зі свого акаунта. Права перевіряються при натисканні.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✅ Підтвердити',callback_data='channelact:'+token)]]))
+
+@dp.message(Command('ai_on','ai_off','ai_stats','questions_on','questions_off','morning_on','morning_off','top_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: group_chat_sender(m) and not anonymous_group_sender(m))
+async def channel_admin_command(m:Message):
+    await channel_action_prompt(m,m.text.split()[0].split('@')[0].lstrip('/').lower())
+
+@dp.callback_query(F.data.startswith('channelact:'))
+async def channel_action_confirm(q:CallbackQuery):
+    token=q.data.split(':',1)[1]
+    entry=_channel_actions.get(token)
+    if not entry or entry[0]<=time.monotonic():
+        _channel_actions.pop(token,None)
+        return await q.answer('Час підтвердження минув. Повторіть команду.',show_alert=True)
+    _,source,action=entry
+    if not isinstance(q.message,Message) or q.message.chat.id!=source.chat.id or q.from_user.is_bot:
+        return await q.answer('Недоступно.',show_alert=True)
+    try:
+        member=await q.bot.get_chat_member(source.chat.id,q.from_user.id)
+        if member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member):
+            return await q.answer('Недоступно.',show_alert=True)
+        if action=='call':
+            from nebulla_call import allowed,settings
+            if not await allowed(q.bot,source.chat.id,q.from_user,settings(db,source.chat.id)['access']):
+                return await q.answer('Недостатньо прав для заклику.',show_alert=True)
+        elif member.status not in ('creator','administrator'):
+            return await q.answer('Лише адміністратори групи.',show_alert=True)
+    except Exception:
+        logging.exception('Channel action permission check failed: chat=%s',source.chat.id)
+        return await q.answer('Не вдалося перевірити права.',show_alert=True)
+    if _channel_actions.pop(token,None) is None:
+        return await q.answer('Дію вже підтверджено.',show_alert=True)
+    await q.answer()
+    try: await q.message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError: pass
+    if action=='call':
+        from nebulla_call import run_call,stop_call
+        # The real user explicitly authorized the action by pressing the button.
+        confirmed=source.model_copy(update={'from_user':q.from_user,'sender_chat':None})
+        raw=(source.text or '').strip()
+        if raw.casefold()=='!стоп': return await stop_call(confirmed,db)
+        match=re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?',raw,re.I|re.S)
+        if match: return await run_call(confirmed,match.group(1) or '',db)
+    elif action in ('ai_on','ai_off','ai_stats','questions_on','questions_off'):
+        confirmed=source.model_copy(update={'from_user':q.from_user,'sender_chat':None,'text':'/'+action})
+        return await (group_ai_control(confirmed) if action.startswith('ai_') else icebreaker_control(confirmed))
+    elif action in ('morning_on','morning_off'):
+        with db:
+            if action=='morning_off': db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(source.chat.id,))
+            else: db.execute('DELETE FROM morning_disabled WHERE chat=?',(source.chat.id,))
+        return await source.reply('Ранкові привітання: '+('увімкнено' if action=='morning_on' else 'вимкнено'))
+    elif action=='top_settings':
+        access=await help_access(source.chat,q.from_user)
+        body,keyboard=help_view('admin_top',access,q.from_user.id,chat_id=source.chat.id)
+        return await source.reply(body,parse_mode=None,reply_markup=keyboard)
 
 from nebulla_registration import install as install_registration
 install_registration(dp)
@@ -75,8 +139,8 @@ def game_keyboard(uid, selected=None):
 
 @dp.message(Command("game"), F.chat.type.in_({"group", "supergroup"}))
 async def game_menu(message: Message):
-    if anonymous_group_sender(message):
-        return await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard('anon'))
+    if group_chat_sender(message):
+        return await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard('anon' if anonymous_group_sender(message) else 'channel'))
     if message.from_user and not message.from_user.is_bot and not message.sender_chat:
         await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id))
 
@@ -96,6 +160,10 @@ async def game_pick(query: CallbackQuery):
         except Exception:
             logging.exception('Anonymous game menu permission check failed: chat=%s uid=%s',query.message.chat.id,query.from_user.id)
             return await query.answer("Не вдалося перевірити права адміністратора.",show_alert=True)
+        uid=str(query.from_user.id)
+    elif uid=='channel':
+        if query.message.chat.type not in ('group','supergroup') or query.from_user.is_bot:
+            return await query.answer("Недійсне меню.",show_alert=True)
         uid=str(query.from_user.id)
     elif str(query.from_user.id) != uid:
         return await query.answer("Відкрий власне меню /game", show_alert=True)
@@ -129,7 +197,7 @@ async def chat_manager_command(m):
     # An anonymous post may receive a public handoff; private /start and API
     # still verify the actual Telegram account is the current group creator.
     if m.sender_chat:
-        if m.sender_chat.id!=m.chat.id: return
+        if not group_chat_sender(m): return
     else:
         if not m.from_user: return
         try:
@@ -290,7 +358,7 @@ db.commit()
 async def owner_join_info(m: Message, command):
     if m.chat.type not in ('group','supergroup'):
         return await m.reply('Використовуй /info у потрібній групі.')
-    anonymous=anonymous_group_sender(m)
+    anonymous=group_chat_sender(m)
     if not anonymous:
         if not m.from_user or m.sender_chat:
             return await m.reply('Команда доступна лише адміністраторам групи.')
@@ -943,7 +1011,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
 @dp.message(Command('help'))
 async def help_command(m:Message):
     overview_user(m)
-    if anonymous_group_sender(m):
+    if group_chat_sender(m):
         access=(False,True,False)
         body,keyboard=help_view('root',access,0,chat_id=m.chat.id)
     else:
@@ -3958,7 +4026,7 @@ UNRECOGNIZABLE_AUDIO='⚠️ Через шум або нечітке мовле�
 async def deliver_transcript(m,status,result,voice_question=None):
     if not enabled(): return await mark_disabled(status)
     result=correct_transcript_spelling(result)
-    if (anonymous_group_sender(m) or (m.from_user and not m.from_user.is_bot and not m.sender_chat)) and history_allowed(m):
+    if (group_chat_sender(m) or (m.from_user and not m.from_user.is_bot and not m.sender_chat)) and history_allowed(m):
         if result.strip() and result.strip() not in ('Мовлення не виявлено',UNRECOGNIZABLE_AUDIO):
             history_enqueue(m,('[Голосове] ' if m.voice else '[Кружечок] ')+result,'audio')
         else:
@@ -4137,7 +4205,7 @@ async def voice(m:Message):
         audio_load_wait=None
         load_task=asyncio.create_task(safe_audio_load(m,config))
         return await m.reply('Тест аудіо запущено.')
-    if not anonymous_group_sender(m) and (not m.from_user or m.from_user.is_bot or m.sender_chat):
+    if not group_chat_sender(m) and (not m.from_user or m.from_user.is_bot or m.sender_chat):
         logging.info('Audio skipped: chat=%s message=%s reason=unsupported_sender',m.chat.id,m.message_id)
         return
     if not enabled(): return await m.reply(DISABLED)
@@ -6670,7 +6738,7 @@ def history_stats(chat):
         return {}
 
 def history_author(m):
-    if anonymous_group_sender(m): return 'Анонімний адміністратор групи'
+    if group_chat_sender(m): return ai_speaker_name(m)
     author=m.from_user.full_name or 'Учасник'
     if m.from_user.username: author+=' (@'+m.from_user.username+')'
     return author+' [ID:'+str(m.from_user.id)+']'
@@ -6726,7 +6794,7 @@ def history_capture_observe(event):
     if event.chat.type in ('private','group','supergroup'):
         chat=event.chat.id
         history_count(chat,'received')
-        if not anonymous_group_sender(event) and (not event.from_user or event.from_user.is_bot or event.sender_chat):
+        if not group_chat_sender(event) and (not event.from_user or event.from_user.is_bot or event.sender_chat):
             history_count(chat,'skipped_sender')
         elif not history_allowed(event):
             history_count(chat,'skipped_disabled_or_no_notice')
@@ -7839,7 +7907,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     older_slang='\n'.join(line for line in older_slang.splitlines() if line.split(' — ',1)[0] not in {x.split(' — ',1)[0] for x in current_slang.splitlines()})
     slang_note=('\nСленг (поточна репліка має пріоритет):\n'+current_slang+'\n'+older_slang) if current_slang or older_slang else ''
-    preference=await miniapp.preference(m.from_user.id) if m.from_user and not anonymous_group_sender(m) else ''
+    preference=await miniapp.preference(m.from_user.id) if m.from_user and not group_chat_sender(m) else ''
     if preference and not rejects_tech: base+=' Переваги користувача: '+preference
     speaker_note=('\nПоточний співрозмовник (дані): '+ai_speaker_name(m)[:120]+'\n') if group else ''
     prompt_limit,output_limit=(50,256) if simple else (100,512) if icebreaker else (600,2048) if 'Історія надана' in context else (400,1024)
@@ -8153,7 +8221,7 @@ async def send_premium_invoice(chat,buyer):
 @dp.message(Command('premium'),F.chat.type.in_({'group','supergroup','private'}))
 async def premium_offer(m:Message):
     overview_user(m)
-    if anonymous_group_sender(m):
+    if group_chat_sender(m):
         return await m.reply('Підтвердьте покупку зі свого акаунта.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Придбати Premium для групи',callback_data='quota_premium')]]))
     if m.chat.type!='private' and not await group_admin(m): return await m.reply('Придбати Premium для групи може адміністратор.')
     try:
@@ -8425,7 +8493,7 @@ install_karaoke(dp, OWNER)
 
 @dp.message(F.text.regexp(SEARCH),F.chat.type.in_({'group','supergroup','private'}))
 async def music_search_command(m:Message):
-    if not m.from_user or m.from_user.is_bot: return
+    if not group_chat_sender(m) and (not m.from_user or m.from_user.is_bot or m.sender_chat): return
     key=(m.chat.id,m.message_id)
     with db:
         inserted=db.execute('INSERT OR IGNORE INTO music_queue_jobs(chat,message_id,source,queued) VALUES (?,?,?,?)',(*key,m.model_dump_json(exclude_none=True),time.time())).rowcount
@@ -8581,8 +8649,10 @@ async def text_message(m:Message):
         load_count_wait=False
         load_config[field]=int(m.text)
         return await m.reply('Кількість: '+str(load_config[field]),reply_markup=load_menu())
-    if anonymous_group_sender(m):
+    if group_chat_sender(m):
         raw=m.text or ''
+        if not anonymous_group_sender(m) and (raw.strip().casefold()=='!стоп' or re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?',raw.strip(),re.I|re.S)):
+            return await channel_action_prompt(m,'call')
         if raw.strip().casefold()=='!стоп':
             from nebulla_call import stop_call
             return await stop_call(m,db)
@@ -8634,12 +8704,17 @@ def anonymous_group_sender(m):
     sender=getattr(m,'sender_chat',None)
     return bool(sender and m.chat.type in ('group','supergroup') and sender.id==m.chat.id)
 
+def group_chat_sender(m):
+    sender=getattr(m,'sender_chat',None)
+    return bool(sender and m.chat.type in ('group','supergroup') and (sender.id==m.chat.id or (sender.type=='channel' and not getattr(m,'is_automatic_forward',False))))
+
 def ai_speaker_name(m):
     if anonymous_group_sender(m): return 'Анонімний адміністратор групи'
+    if group_chat_sender(m): return 'Канал: '+(m.sender_chat.title or 'без назви')
     return m.from_user.full_name if m.from_user else 'Учасник'
 
 async def handle_ai_text(m,raw):
-    anonymous=anonymous_group_sender(m)
+    anonymous=group_chat_sender(m)
     if not anonymous and (not m.from_user or m.from_user.is_bot or m.sender_chat): return
     if anonymous and not (re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I) or re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)',raw,re.I) or (m.reply_to_message and m.reply_to_message.from_user and m.reply_to_message.from_user.id==bot.id)):
         return
