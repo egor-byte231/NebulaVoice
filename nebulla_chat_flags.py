@@ -13,15 +13,13 @@ def option(chat,key,default):
 
 
 async def trusted_linked_sender(message):
-    """Only manually sent posts from the current, explicitly trusted linked channel."""
+    """Only manually sent messages from the currently linked discussion channel."""
     sender=getattr(message,'sender_chat',None)
     if not sender or message.chat.type not in ('group','supergroup') or sender.type!='channel' or getattr(message,'is_automatic_forward',False):
         return False
     try:
-        if option(message.chat.id,'trusted_linked_channel_id',0)!=sender.id:
-            return False
         group=await message.bot.get_chat(message.chat.id)
-        return getattr(group,'linked_chat_id',None)==sender.id
+        return group.type=='supergroup' and getattr(group,'linked_chat_id',None)==sender.id
     except Exception:
         import logging
         logging.warning('Trusted linked channel verification failed: chat=%s',message.chat.id,exc_info=True)
