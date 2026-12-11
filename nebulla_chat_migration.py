@@ -1,5 +1,6 @@
 """Migrate group configuration when Telegram upgrades a group to a supergroup."""
 import logging
+import os
 import sqlite3
 import shutil
 from pathlib import Path
@@ -28,6 +29,10 @@ CONFIG = {
     'nebulla_call_cooldown': 'chat_id',
     'group_roster': 'chat',
     'broadcast_chats': 'chat',
+    'text_premium': 'chat',
+    'truth_dare_settings': 'chat',
+    'words_settings': 'chat_id',
+    'words_group_history': 'chat_id',
     'owner_ignore': 'chat',
     'ignore_pending': 'chat',
     'ignore_group_users': 'chat',
@@ -46,6 +51,14 @@ def resolve_chat(chat):
             chat = row[0]
         raise ValueError('Cyclic chat migration')
 
+def copy_rows(conn, table, column, old, new):
+    cols = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
+    if column not in cols:
+        return
+    names = ','.join('"'+c+'"' for c in cols)
+    projection = ','.join('?' if c == column else '"'+c+'"' for c in cols)
+    conn.execute(f'INSERT OR REPLACE INTO "{table}" ({names}) SELECT {projection} FROM "{table}" WHERE "{column}"=?', (new, old))
+
 def migrate_chat(conn, old, new):
     if old >= 0 or new >= 0 or old == new:
         return False
@@ -60,6 +73,15 @@ def migrate_chat(conn, old, new):
                 row = r.execute('SELECT value FROM settings WHERE key=?', ('disabled:'+str(old),)).fetchone()
                 if row:
                     r.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('disabled:'+str(new), row[0]))
+    # Other games keep persistent configuration in separate SQLite databases.
+    for path, tables in (
+        (Path(os.getenv('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')), ('mafia_settings','mafia_invite_state','mafia_invite_daily_guard','mafia_invite_users')),
+        (Path(__file__).with_name('whoami_settings.sqlite3'), ('disabled_categories',)),
+    ):
+        if path.exists():
+            with sqlite3.connect(path, timeout=5) as other:
+                for table in tables:
+                    copy_rows(other, table, 'chat', old, new)
     folder = Path('chat_manager_photos')
     photo = folder / (str(old)+'.jpg')
     if photo.exists():
@@ -74,9 +96,7 @@ def migrate_chat(conn, old, new):
             if table in ('chat_manager_log','icebreaker_history','icebreaker_user_history'):
                 conn.execute(f'UPDATE "{table}" SET "{column}"=? WHERE "{column}"=?', (new, old))
                 continue
-            names = ','.join('"'+c+'"' for c in cols)
-            projection = ','.join('?' if c == column else '"'+c+'"' for c in cols)
-            conn.execute(f'INSERT OR REPLACE INTO "{table}" ({names}) SELECT {projection} FROM "{table}" WHERE "{column}"=?', (new, old))
+            copy_rows(conn, table, column, old, new)
             conn.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (old,))
         # Explicit disabled flags must survive even if the new chat was pre-registered.
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_membership'").fetchone():
