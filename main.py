@@ -105,11 +105,28 @@ async def game_pick(query: CallbackQuery):
 from nebulla_rp import install as install_rp
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
 async def chat_manager_command(m):
-    if not m.from_user or m.sender_chat: return
-    if not await miniapp.chat_manager_allowed(m.from_user.id,m.chat.id):
-        return await m.reply('Доступ лише власнику групи.')
+    # Telegram does not reveal the identity behind anonymous admin posts.
+    # An anonymous post may receive a public handoff; private /start and API
+    # still verify the actual Telegram account is the current group creator.
+    if m.sender_chat:
+        if m.sender_chat.id!=m.chat.id: return
+    else:
+        if not m.from_user: return
+        try:
+            if not await miniapp.chat_manager_allowed(m.from_user.id,m.chat.id):
+                return await m.reply('Доступ лише власнику групи.')
+        except ChatOwnerCheckUnavailable:
+            return await m.reply('⚠️ Telegram тимчасово не підтверджує права власника. Повторіть спробу.')
     username=(await m.bot.get_me()).username
-    await m.reply('⚙️ Nebulla Chat Manager — налаштування цієї групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager_{m.chat.id}')]]))
+    await m.reply('⚙️ Nebulla Chat Manager — відкрийте налаштування в особистому чаті. Доступ лише власнику групи.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='⚙️ Відкрити налаштування',url=f'https://t.me/{username}?start=chatmanager_{m.chat.id}')]]))
+
+@dp.message(F.chat.type.in_({'group','supergroup'}), F.migrate_to_chat_id | F.migrate_from_chat_id)
+async def group_migration_event(m:Message):
+    old,new=(m.chat.id,m.migrate_to_chat_id) if m.migrate_to_chat_id else (m.migrate_from_chat_id,m.chat.id)
+    try:
+        migrate_chat(db,old,new)
+    except Exception:
+        logging.exception('Group settings migration failed: %s -> %s',old,new)
 
 install_rp(dp)
 from collections import deque
@@ -439,7 +456,8 @@ async def join_info_button(q: CallbackQuery):
 from advertising import register as register_advertising
 advertising_monitor = register_advertising(dp, db, bot, OWNER)
 from azure_runtime import RuntimeSettings, SlotGate
-from nebula_miniapp import MiniApp
+from nebula_miniapp import MiniApp, ChatOwnerCheckUnavailable
+from nebulla_chat_migration import migrate_chat, resolve_chat
 azure_settings=RuntimeSettings(db)
 azure_text_gate=SlotGate(azure_settings,'text')
 db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
@@ -948,7 +966,9 @@ async def help_navigation(c:CallbackQuery):
                     db.execute('DELETE FROM text_groups WHERE chat=?',(target,))
             if value=='off':
                 async with history_lock:
-                    await local_query(history_session,'DELETE FROM chat_history WHERE chat=?',(target,))
+                    for table in ('chat_history','text_dialogue_turns','icebreaker_turns'):
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                            await local_query(history_session,f'DELETE FROM {table} WHERE chat=?',(target,))
             else:
                 await bot.send_message(target,'🤖 ШІ увімкнено адміністратором. До 50 повідомлень можуть зберігатися та передаватися зовнішнім AI API для контексту. Не публікуйте конфіденційні дані.')
             page='admin_ai'
@@ -1009,9 +1029,12 @@ async def start(m:Message):
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'chatmanager_-[0-9]+',parts[1]):
-        target=int(parts[1].removeprefix('chatmanager_'))
-        if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id,target):
-            return await m.answer('Доступ заборонено.')
+        target=resolve_chat(int(parts[1].removeprefix('chatmanager_')))
+        try:
+            if not m.from_user or not await miniapp.chat_manager_allowed(m.from_user.id,target):
+                return await m.answer('Доступ лише власнику групи.')
+        except ChatOwnerCheckUnavailable:
+            return await m.answer('⚠️ Telegram тимчасово не підтверджує права власника. Повторіть спробу через кнопку в групі.')
         from aiogram.types import WebAppInfo
         if not miniapp.url: return await m.answer('Mini App недоступний.')
         return await m.answer('⚙️ Налаштування групи',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити Chat Manager',web_app=WebAppInfo(url=miniapp.url+'/chat-manager?chat='+str(target)))]]))
@@ -1058,7 +1081,7 @@ async def joined(event:ChatMemberUpdated):
         with db:
             db.execute(
                 'INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL) '
-                'ON CONFLICT(chat) DO UPDATE SET enabled=1,next_at=excluded.next_at',
+                'ON CONFLICT(chat) DO NOTHING',
                 (event.chat.id,time.time()+random.randint(300,600)),
             )
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
@@ -7180,7 +7203,7 @@ async def icebreaker_monitor():
             ''').fetchall():
                 db.execute('''
                     INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL)
-                    ON CONFLICT(chat) DO UPDATE SET enabled=1,next_at=excluded.next_at
+                    ON CONFLICT(chat) DO NOTHING
                 ''', (chat, time.time()))
     while True:
         now=time.time()
@@ -7235,6 +7258,9 @@ async def icebreaker_monitor():
             try:
                 from nebulla_chat_flags import option
                 topic=option(chat,'question_topic',0)
+                # Re-read enabled state just before send; a manager may have disabled it.
+                state=db.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
+                if not state or not state[0]: continue
                 sent=await bot.send_message(chat,f'<a href="tg://user?id={uid}">{html.escape(name)}</a>, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
                 with db:
                     db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(chat),question,chat))
@@ -7258,25 +7284,27 @@ async def icebreaker_monitor():
                     except Exception:
                         logging.exception('Owner question notification failed: chat=%s',chat)
             except TelegramMigrateToChat as error:
-                new_chat = error.migrate_to_chat_id
+                new_chat=error.migrate_to_chat_id
+                try:
+                    migrate_chat(db,chat,new_chat)
+                    old_members=icebreaker_members.pop(chat,{})
+                    icebreaker_members[new_chat].update({uid:entry for uid,entry in old_members.items() if uid not in icebreaker_members[new_chat]})
+                except Exception:
+                    with db:
+                        db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+3600,chat))
+                    logging.exception('Group migration failed: %s -> %s',chat,new_chat)
+            except (TelegramForbiddenError, TelegramBadRequest) as error:
+                # Keep the user's enabled preference; suspend attempts on access failures.
+                detail=str(error).lower()
+                denied=isinstance(error,TelegramForbiddenError) or any(x in detail for x in ('not enough rights','chat write forbidden','chat not found','bot is not a member','have no rights','not allowed to send','chat_write_forbidden'))
+                delay=3600 if denied else 300
                 with db:
-                    db.execute("""INSERT OR IGNORE INTO icebreaker_settings(chat,enabled,next_at,last_question)
-                        SELECT ?,enabled,next_at,last_question FROM icebreaker_settings WHERE chat=?""",(new_chat,chat))
-                    db.execute('DELETE FROM icebreaker_settings WHERE chat=?',(chat,))
-                    for table in ('icebreaker_history','icebreaker_user_history'):
-                        db.execute(f'UPDATE {table} SET chat=? WHERE chat=?',(new_chat,chat))
-                    db.execute("""INSERT OR IGNORE INTO group_roster
-                        SELECT ?,user_id,name,username,first_seen,last_seen,joined,left_at,present,messages,voices,circles
-                        FROM group_roster WHERE chat=?""",(new_chat,chat))
-                    db.execute('DELETE FROM group_roster WHERE chat=?',(chat,))
-                old_members=icebreaker_members.pop(chat,{})
-                icebreaker_members[new_chat].update({uid:entry for uid,entry in old_members.items() if uid not in icebreaker_members[new_chat]})
-                logging.info('Group questions migrated: %s -> %s',chat,new_chat)
-            except TelegramForbiddenError:
+                    db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+delay,chat))
+                logging.warning('Group question paused: chat=%s retry_in=%ss error=%s',chat,delay,error)
+            except Exception:
                 with db:
-                    db.execute('UPDATE icebreaker_settings SET enabled=0 WHERE chat=?',(chat,))
-                logging.warning('Group questions disabled: bot has no access to chat=%s',chat)
-            except Exception: logging.exception('Group question failed: chat=%s',chat)
+                    db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(time.time()+300,chat))
+                logging.exception('Group question failed: chat=%s; retry in 300s',chat)
         await asyncio.sleep(30)
 
 @dp.message(Command('ai_on','ai_off','ai_stats'),F.chat.type.in_({'group','supergroup'}))
@@ -7295,7 +7323,9 @@ async def group_ai_control(m:Message):
         db.execute('DELETE FROM text_groups WHERE chat=?',(chat,))
         db.commit()
         async with history_lock:
-            await local_query(history_session,'DELETE FROM chat_history WHERE chat=?',(chat,))
+            for table in ('chat_history','text_dialogue_turns','icebreaker_turns'):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                    await local_query(history_session,f'DELETE FROM {table} WHERE chat=?',(chat,))
         await m.answer('ШІ вимкнено, історію очищено.')
     else:
         history=await read_history(chat)
@@ -7676,13 +7706,13 @@ async def deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitte
     if inline: return
     if not icebreaker:
         with db:
-            db.execute('INSERT OR REPLACE INTO text_dialogue_turns VALUES (?,?,?,?,?,?)',(chat,sent.message_id,m.reply_to_message.message_id if m.reply_to_message else 0,m.from_user.full_name[:120] if m.from_user else 'Учасник',question[:1500],answer[:1500]))
+            db.execute('INSERT OR REPLACE INTO text_dialogue_turns VALUES (?,?,?,?,?,?)',(chat,sent.message_id,m.reply_to_message.message_id if m.reply_to_message else 0,ai_speaker_name(m)[:120],question[:1500],answer[:1500]))
     await miniapp.record(m,'text',tokens=visible_tokens)
     if notify_limit: await send_quota_notice(m,chat)
     if icebreaker and m.reply_to_message:
         with db:
             db.execute('INSERT OR REPLACE INTO icebreaker_posts(chat,message_id,question,sent_at) SELECT chat,?,question,? FROM icebreaker_posts WHERE chat=? AND message_id=?',(sent.message_id,time.time(),chat,m.reply_to_message.message_id))
-            db.execute('INSERT OR REPLACE INTO icebreaker_turns(chat,message_id,parent_id,participant,utterance,answer) VALUES (?,?,?,?,?,?)',(chat,sent.message_id,m.reply_to_message.message_id,m.from_user.full_name[:120],question[:1500],answer[:1500]))
+            db.execute('INSERT OR REPLACE INTO icebreaker_turns(chat,message_id,parent_id,participant,utterance,answer) VALUES (?,?,?,?,?,?)',(chat,sent.message_id,m.reply_to_message.message_id,ai_speaker_name(m)[:120],question[:1500],answer[:1500]))
     deletion_watch_track(m,sent,'Відповідь текстового ШІ')
     await record_server_result(m,'text')
 
@@ -7760,9 +7790,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     older_slang='\n'.join(line for line in older_slang.splitlines() if line.split(' — ',1)[0] not in {x.split(' — ',1)[0] for x in current_slang.splitlines()})
     slang_note=('\nСленг (поточна репліка має пріоритет):\n'+current_slang+'\n'+older_slang) if current_slang or older_slang else ''
-    preference=await miniapp.preference(m.from_user.id)
+    preference=await miniapp.preference(m.from_user.id) if m.from_user and not anonymous_group_sender(m) else ''
     if preference and not rejects_tech: base+=' Переваги користувача: '+preference
-    speaker_note=('\nПоточний співрозмовник (дані): '+str(m.from_user.full_name or '')[:120]+'\n') if group and m.from_user else ''
+    speaker_note=('\nПоточний співрозмовник (дані): '+ai_speaker_name(m)[:120]+'\n') if group else ''
     prompt_limit,output_limit=(50,256) if simple else (100,512) if icebreaker else (600,2048) if 'Історія надана' in context else (400,1024)
     generation_target={256:128,512:256,1024:768,2048:1536}[output_limit]
     base+=f' Перевір логіку й граматику. Лише готова відповідь, до {prompt_limit} токенів; вся генерація бажано до {generation_target}.'
@@ -8500,6 +8530,8 @@ async def text_message(m:Message):
         load_count_wait=False
         load_config[field]=int(m.text)
         return await m.reply('Кількість: '+str(load_config[field]),reply_markup=load_menu())
+    if anonymous_group_sender(m):
+        return await handle_ai_text(m,m.text or '')
     if not m.from_user or m.from_user.is_bot: return
     group=m.chat.type!='private'
     chat=m.chat.id
@@ -8535,8 +8567,19 @@ async def text_message(m:Message):
     return await handle_ai_text(m,raw)
 
 
+def anonymous_group_sender(m):
+    sender=getattr(m,'sender_chat',None)
+    return bool(sender and m.chat.type in ('group','supergroup') and sender.id==m.chat.id)
+
+def ai_speaker_name(m):
+    if anonymous_group_sender(m): return 'Анонімний адміністратор групи'
+    return m.from_user.full_name if m.from_user else 'Учасник'
+
 async def handle_ai_text(m,raw):
-    if not m.from_user or m.from_user.is_bot or m.sender_chat: return
+    anonymous=anonymous_group_sender(m)
+    if not anonymous and (not m.from_user or m.from_user.is_bot or m.sender_chat): return
+    if anonymous and not (re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I) or re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)',raw,re.I) or (m.reply_to_message and m.reply_to_message.from_user and m.reply_to_message.from_user.id==bot.id)):
+        return
     group=m.chat.type!='private'
     chat=m.chat.id
     reply=m.reply_to_message
