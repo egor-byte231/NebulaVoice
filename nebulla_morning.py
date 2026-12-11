@@ -423,10 +423,15 @@ def install(dp, db, bot, owner):
     async def command(message):
         cmd=message.text.split()[0].split('@')[0]
         if cmd != '/morning':
-            member = await bot.get_chat_member(message.chat.id,message.from_user.id)
-            if member.status not in ('creator','administrator'):
-                await message.answer('Це налаштування доступне адміністраторам групи.')
-                return
+            anonymous=bool(message.sender_chat and message.sender_chat.id==message.chat.id)
+            if not anonymous:
+                try:
+                    member=await bot.get_chat_member(message.chat.id,message.from_user.id) if message.from_user and not message.sender_chat else None
+                except Exception:
+                    logging.exception('Morning admin check failed: chat=%s',message.chat.id)
+                    return await message.answer('Не вдалося перевірити права адміністратора.')
+                if not member or member.status not in ('creator','administrator'):
+                    return await message.answer('Це налаштування доступне адміністраторам групи.')
             if cmd == '/morning_off':
                 db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(message.chat.id,))
             else:
