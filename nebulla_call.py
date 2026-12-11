@@ -16,8 +16,22 @@ from aiogram.types import ReplyParameters
 _active = {}
 
 
+def anonymous_group_sender(message):
+    sender=getattr(message,'sender_chat',None)
+    return bool(sender and message.chat.type in ('group','supergroup') and sender.id==message.chat.id)
+
+async def message_allowed(message,mode):
+    if anonymous_group_sender(message):
+        if mode=='owner':
+            await message.reply("Для режиму «Власник групи» напишіть команду від особистого профілю.")
+            return False
+        return mode in ('admin','all')
+    if message.sender_chat:
+        return False
+    return await allowed(message.bot,message.chat.id,message.from_user,mode)
+
 async def stop_call(message, db):
-    if not await allowed(message.bot, message.chat.id, message.from_user, settings(db, message.chat.id)['access']) or message.sender_chat:
+    if not await message_allowed(message,settings(db,message.chat.id)['access']):
         return
     event = _active.get(message.chat.id)
     if event is not None:
@@ -61,13 +75,13 @@ async def set_call_preference(message, db, enabled):
 
 async def report_call(message, status, count, target, batches, errors, elapsed):
     chat = message.chat
-    user = message.from_user
+    user = None if anonymous_group_sender(message) else message.from_user
     link = getattr(message, "url", None)
     if not link and chat.type == "supergroup":
         link = f"https://t.me/c/{str(chat.id)[4:]}/{message.message_id}"
     body = (
         f"📊 Звіт про заклик\n\nЧат: {chat.title or chat.id}\nID чату: {chat.id}\n"
-        f"Ініціатор: {user.full_name if user else 'Невідомий'}\n"
+        f"Ініціатор: {user.full_name if user else 'Анонімний адміністратор групи'}\n"
         f"ID ініціатора: {user.id if user else '—'}\n"
         f"Запит: {link or 'Посилання недоступне'}\nID повідомлення: {message.message_id}\n"
         f"Статус: {status}\nЗгадано: {count} із {target}\n"
@@ -89,9 +103,7 @@ def call_error(stage, exc):
     return f"{stage}: {type(exc).__name__}: {detail}"
 
 async def run_call(message, text, db):
-    if (not message.from_user or message.sender_chat
-            or not await allowed(message.bot, message.chat.id, message.from_user, settings(db, message.chat.id)['access'])
-            or message.chat.type not in ("group", "supergroup")):
+    if message.chat.type not in ("group", "supergroup") or not await message_allowed(message,settings(db,message.chat.id)['access']):
         return
     chat_id = message.chat.id
     if chat_id in _active:
@@ -124,7 +136,8 @@ async def run_call(message, text, db):
     row = db.execute("SELECT until FROM nebulla_call_cooldown WHERE chat_id=?", (chat_id,)).fetchone()
     remaining = math.ceil(row[0]-time.time()) if row else 0
     if remaining > 0:
-        return await message.reply(f"⏳ {message.from_user.first_name}, спробуй знову через {remaining} сек.", parse_mode=None)
+        name='Адміністратор' if anonymous_group_sender(message) else message.from_user.first_name
+        return await message.reply(f"⏳ {name}, спробуй знову через {remaining} сек.", parse_mode=None)
     event = asyncio.Event()
     _active[chat_id] = event
     started = False
