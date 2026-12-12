@@ -313,7 +313,10 @@ def install_recognition(dp, db, owner, username):
             return
         downloading.add(token)
         try:
-            await callback.answer('Завантажую аудіо…')
+            try:
+                await callback.answer('Завантажую аудіо…')
+            except Exception:
+                log.warning('Recognition callback acknowledgement failed',exc_info=True)
             log.info('Recognition download accepted chat=%s',row[1])
             async with download_slots:
                 from music_search import search_music
@@ -335,7 +338,12 @@ def install_recognition(dp, db, owner, username):
                 await report(callback.bot,['Завантаження: '+str(outcome),'Джерело: '+str(provider)])
         except Exception as exc:
             log.exception('Recognition download failed')
-            await callback.message.reply('Не вдалося завантажити аудіо. Спробуй ще раз.')
+            try:
+                await callback.message.reply('Не вдалося завантажити аудіо. Перевір права бота на надсилання аудіо в групі.')
+            except Exception:
+                log.exception('Recognition error notification failed')
             await report(callback.bot,['Завантаження: '+failure_label(exc)])
         finally:
             downloading.discard(token)
+
+    return recognition_download
