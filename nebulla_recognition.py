@@ -270,6 +270,7 @@ def install_recognition(dp, db, owner, username):
                 if keyboard:
                     rows.extend(keyboard.inline_keyboard)
                 await status.edit_text(text,parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+                log.info('Track button published chat=%s message=%s',m.chat.id,status.message_id)
                 diagnostics.append('Джерело: '+provider)
         except ValueError as exc:
             diagnostics.append('ValueError')
@@ -285,6 +286,13 @@ def install_recognition(dp, db, owner, username):
             if diagnostics:
                 await report(m.bot,['Тип: '+('текст' if query else 'аудіо'),*diagnostics,
                                      f'Час: {time.monotonic()-started:.2f} с'])
+
+    @dp.update.outer_middleware()
+    async def recognition_raw_trace(handler,event,data):
+        cb=getattr(event,'callback_query',None)
+        if cb and (cb.data or '').startswith('rec_dl:'):
+            log.info('Track raw Telegram callback chat=%s message=%s',getattr(getattr(cb.message,'chat',None),'id',None),getattr(cb.message,'message_id',None))
+        return await handler(event,data)
 
     @dp.callback_query.outer_middleware()
     async def recognition_callback_trace(handler,event,data):
@@ -321,7 +329,29 @@ def install_recognition(dp, db, owner, username):
             async with download_slots:
                 from music_search import search_music
                 keyboard=track_music_keyboard(username(),row[3],db,private=callback.message.chat.type=='private')
-                outcome,provider=await asyncio.wait_for(search_music(callback.message,row[3],db,owner,keyboard),90)
+                target=callback.message
+                if target.chat.type in ('group','supergroup'):
+                    # Explicit destination and forum topic; no reliance on implicit
+                    # reply context of the bot's own callback message.
+                    group_message=target
+                    class GroupMusicTarget:
+                        bot=callback.bot
+                        chat=group_message.chat
+                        message_id=group_message.message_id
+                        def destination(self):
+                            args={'chat_id':row[1]}
+                            if group_message.is_topic_message and group_message.message_thread_id:
+                                args['message_thread_id']=group_message.message_thread_id
+                            return args
+                        async def reply(self,text,**kwargs):
+                            return await self.bot.send_message(text=text,**self.destination(),**kwargs)
+                        async def reply_audio(self,audio,**kwargs):
+                            sent=await self.bot.send_audio(audio=audio,**self.destination(),**kwargs)
+                            log.info('Track group audio sent chat=%s message=%s',row[1],sent.message_id)
+                            return sent
+                    target=GroupMusicTarget()
+                outcome,provider=await asyncio.wait_for(search_music(target,row[3],db,owner,keyboard),90)
+                log.info('Track download outcome chat=%s outcome=%s provider=%s',row[1],outcome,provider)
                 if outcome=='sent':
                     try:
                         archive_status=await verify_archive(callback.message,db,row[3])

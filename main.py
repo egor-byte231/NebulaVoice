@@ -4272,10 +4272,6 @@ def testing_enabled():
     return bool(db.execute('SELECT enabled FROM testing_mode WHERE id=1').fetchone()[0])
 
 async def testing_gate(handler,event,data):
-    # Public Track buttons must reach their dedicated handler before testing gates.
-    if isinstance(event,CallbackQuery) and (event.data or '').startswith('rec_dl:'):
-        logging.info('Track callback at dispatcher gate chat=%s user=%s',getattr(getattr(event.message,'chat',None),'id',None),event.from_user.id)
-        return await recognition_download_handler(event)
     # Join information is released publicly; handlers enforce group admin rights.
     if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:','joincheck:')):
         return await handler(event,data)
@@ -8504,7 +8500,7 @@ from music_playlists import SEARCH, add_to_playlist_keyboard, clean_track_query,
 install_playlists(dp, db, OWNER)
 install_karaoke(dp, OWNER)
 from nebulla_recognition import install_recognition
-recognition_download_handler = install_recognition(dp, db, OWNER, lambda: miniapp.username)
+install_recognition(dp, db, OWNER, lambda: miniapp.username)
 
 
 @dp.message(F.text.regexp(SEARCH),F.chat.type.in_({'group','supergroup','private'}))
