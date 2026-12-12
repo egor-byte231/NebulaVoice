@@ -422,6 +422,72 @@ def install_music_routes(app, mini):
             search_tracks.pop(next(iter(search_tracks)))
         return web.json_response({'tracks':results},headers={'Cache-Control':'no-store'})
 
+    # Produce a normal, seekable MP3 containing the chosen DSP. A native media
+    # element can play it even when the browser suspends Web Audio in the background.
+    fx_slots = asyncio.Semaphore(2)
+
+    def effect_filters(request):
+        try:
+            bass = int(request.query.get('bass', '0'))
+            pan = request.query.get('pan', '0')
+            reverb = request.query.get('reverb', '0')
+            if not 0 <= bass <= 12 or pan not in ('0','1') or reverb not in ('0','1'):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest(text='Invalid audio effects')
+        if not (bass or pan == '1' or reverb == '1'):
+            return None
+        filters = ['aformat=channel_layouts=stereo', 'volume=-6dB']
+        if bass:
+            filters.append(f'bass=f=120:g={bass}')
+        if pan == '1':
+            filters.append('apulsator=mode=sine:amount=0.9:offset_l=0:offset_r=0.5:hz=0.13')
+        if reverb == '1':
+            filters.append('aecho=0.85:0.9:35|70|110|160|230:0.2|0.15|0.1|0.075|0.05')
+        filters.append('alimiter=limit=0.95:level=0:latency=1')
+        return ','.join(filters)
+
+    async def render_audio_effects(source, filters):
+        # Only authenticated, existing library/search audio can reach this path.
+        # Bound CPU, disk, process duration and memory; no user-supplied FFmpeg syntax.
+        if fx_slots.locked():
+            raise web.HTTPTooManyRequests(headers={'Retry-After':'2'})
+        async with fx_slots:
+            with tempfile.TemporaryDirectory(prefix='nebulla-fx-') as directory:
+                dest = Path(directory) / 'effect.mp3'
+                if isinstance(source, bytes):
+                    if len(source) > 40 * 1024 * 1024:
+                        raise web.HTTPBadRequest(text='Audio too large for effects')
+                    source_path = Path(directory) / 'source.audio'
+                    await asyncio.to_thread(source_path.write_bytes, source)
+                else:
+                    source_path = source
+                    if source_path.stat().st_size > 40 * 1024 * 1024:
+                        raise web.HTTPBadRequest(text='Audio too large for effects')
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        'ffmpeg','-nostdin','-hide_banner','-loglevel','error',
+                        '-threads','1','-filter_threads','1','-i',str(source_path),
+                        '-map','0:a:0','-vn','-sn','-dn','-af',filters,
+                        '-c:a','libmp3lame','-b:a','192k','-ac','2','-ar','44100',
+                        '-fs',str(40 * 1024 * 1024),'-y',str(dest),
+                        stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+                except OSError:
+                    raise web.HTTPServiceUnavailable(text='FFmpeg unavailable')
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=60)
+                except asyncio.TimeoutError:
+                    raise web.HTTPGatewayTimeout(text='Audio effects timed out')
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+                if proc.returncode or not dest.is_file() or not 0 < dest.stat().st_size < 39 * 1024 * 1024:
+                    raise web.HTTPBadGateway(text='Audio effects failed or exceeded size limit')
+                data = await asyncio.to_thread(dest.read_bytes)
+                return web.Response(body=data,content_type='audio/mpeg',
+                                    headers={'Cache-Control':'private, no-store'})
+
     async def audio(request):
         user_id = await authorize(request)
         raw = request.match_info['id']
@@ -429,10 +495,13 @@ def install_music_routes(app, mini):
         if not rows:
             raise web.HTTPNotFound()
         row = rows[0]
+        filters = effect_filters(request)
         key = cache_key(row['query'])
         for ext in ('.mp3','.m4a','.web.m4a'):
             path = music_cache_path(key,ext)
             if path.is_file():
+                if filters:
+                    return await render_audio_effects(path, filters)
                 return web.FileResponse(path,headers={'Cache-Control':'private, no-store', 'Content-Type':'audio/mp4' if ext.endswith('.m4a') else 'audio/mpeg'})
         if row['file_id']:
             import io
@@ -442,7 +511,12 @@ def install_music_routes(app, mini):
                     raise web.HTTPNotFound(text='Telegram file unavailable or too large')
                 buf = io.BytesIO()
                 await mini.bot.download_file(info.file_path,destination=buf,timeout=60)
-                return web.Response(body=buf.getvalue(),content_type='audio/mpeg',headers={'Cache-Control':'private, no-store'})
+                data = buf.getvalue()
+                if filters:
+                    return await render_audio_effects(data, filters)
+                return web.Response(body=data,content_type='audio/mpeg',headers={'Cache-Control':'private, no-store'})
+            except web.HTTPException:
+                raise
             except Exception as error:
                 logging.warning('Music web Telegram fallback failed: %s', type(error).__name__)
         raise web.HTTPNotFound(text='Audio not cached; recovery required')
