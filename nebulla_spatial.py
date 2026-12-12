@@ -22,17 +22,29 @@ def orbit_curve(audio):
     lo, hi = np.percentile(db,[15,85]); spread=max(hi-lo,8)
     energy = np.clip((db-lo)/spread,0,1)
     bright = np.clip(flux/np.maximum(rms,1e-5),0,1)
-    phase = np.empty(frames+1); phase[0]=0.15
-    smooth = .4; velocity = .35
+    # Complete each orbit or half-orbit before changing direction. Rest only
+    # at front/back (balanced stereo), never at a strongly lateral position.
+    phase = np.zeros(frames+1)
+    arcs = ((1,2*np.pi),(1,2*np.pi),(-1,np.pi),(1,np.pi),(-1,2*np.pi),(-1,2*np.pi))
+    arc = 0; travelled = 0.; smooth = .4; velocity = .85; hold = 0
     for i in range(frames):
-        t=i/20; smooth += .10*(energy[i]-smooth)
-        phrase = int(t//18); u=t%18
-        direction = 1 if phrase%2==0 else -1
-        hold = .12+.88*(.5+.5*np.cos(2*np.pi*u/9))**2
-        turn = min(1,u/1.6,(18-u)/1.6)
-        target = direction*(.24+.95*smooth+.18*bright[i])*hold*turn
-        velocity += .10*(target-velocity)
-        phase[i+1]=phase[i]+velocity/20
+        smooth += .10*(energy[i]-smooth)
+        direction,length = arcs[arc%len(arcs)]
+        if hold:
+            phase[i+1] = phase[i]; hold -= 1; continue
+        remaining = length-travelled
+        edge = min(travelled,remaining)
+        ease = .35+.65*min(1.,edge/.65)
+        target = (.90+.75*smooth+.15*bright[i])*ease
+        if abs(np.sin(phase[i]))>.70:
+            target = max(1.05,target)
+        velocity += .22*(target-velocity)
+        step = min(remaining,velocity/20)
+        phase[i+1] = phase[i]+direction*step
+        travelled += step
+        if length-travelled<1e-8:
+            arc += 1; travelled = 0.; velocity = .32
+            hold = 4+int((1-smooth)*5)
     return phase
 
 
@@ -47,8 +59,8 @@ def render(source, dest):
             end=min(n,start+RATE); idx=np.arange(start,end,dtype=np.float64)
             angle=np.interp(idx/HOP,np.arange(len(curve)),curve)
             # Equal-power orbit, interaural delay, rear coloration, stereo retention.
-            p=.82*np.sin(angle); back=(1-np.cos(angle))*.5
-            delay=.00055*RATE
+            p=.66*np.sin(angle); back=(1-np.cos(angle))*.5
+            delay=.00040*RATE
             base=max(0,start-96); block=np.asarray(audio[base:end]); axis=np.arange(base,end)
             mid=block.mean(axis=1); side=(block[:,0]-block[:,1])*.5
             l=np.interp(idx-delay*np.maximum(p,0),axis,mid)
