@@ -37,7 +37,7 @@ def orbit_curve(audio):
         ease = .35+.65*min(1.,edge/.65)
         target = (.90+.75*smooth+.15*bright[i])*ease
         if abs(np.sin(phase[i]))>.70:
-            target = max(1.05,target)
+            target = max(1.30,target)
         velocity += .22*(target-velocity)
         step = min(remaining,velocity/20)
         phase[i+1] = phase[i]+direction*step
@@ -60,8 +60,8 @@ def render(source, dest):
             end=min(n,start+RATE); idx=np.arange(start,end,dtype=np.float64)
             angle=np.interp(idx/HOP,np.arange(len(curve)),curve)
             # Equal-power orbit, interaural delay, rear coloration, stereo retention.
-            p=.66*np.sin(angle); back=(1-np.cos(angle))*.5
-            delay=.00040*RATE
+            p=.88*np.sin(angle); back=(1-np.cos(angle))*.5
+            delay=.00058*RATE
             base=max(0,start-96); block=np.asarray(audio[base:end]); axis=np.arange(base,end)
             mid=block.mean(axis=1); side=(block[:,0]-block[:,1])*.5
             l=np.interp(idx-delay*np.maximum(p,0),axis,mid)
@@ -69,7 +69,7 @@ def render(source, dest):
             older=np.interp(idx-3,axis,mid); reflection=np.interp(idx-79,axis,mid)
             l=l*(1-.18*back)+.18*back*older+.06*back*reflection
             r=r*(1-.18*back)+.18*back*older+.06*back*reflection
-            s=side[start-base:end-base]*.52
+            s=side[start-base:end-base]*(.52-.26*np.abs(np.sin(angle)))
             result=np.column_stack((l*np.sqrt(1-p)+s,r*np.sqrt(1+p)-s))
             original_energy += float(np.sum(np.square(audio[start:end],dtype=np.float64)))
             rendered_energy += float(np.sum(np.square(result,dtype=np.float64)))

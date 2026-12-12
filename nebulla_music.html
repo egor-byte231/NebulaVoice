@@ -194,7 +194,7 @@ function originalSpec(spec){return !spec.bass&&!spec.pan&&!spec.reverb;}
 function resetRender(){clearTimeout(fxTimer);++fxRevision;if(fxRequest)fxRequest.controller.abort();fxRequest=null;fxSwitch=null;originalBlob=null;appliedFxKey='';}
 async function effectBlob(track,spec,signal,original){
  if(originalSpec(spec))return original;
- const key=effectKey(spec),cacheTrack={cover:(spec.pan?'fx-v4-level-matched-spatial:':'fx-v1:')+audioKey(track)+':'+key};
+ const key=effectKey(spec),cacheTrack={cover:(spec.pan?'fx-v5-wide-spatial:':'fx-v1:')+audioKey(track)+':'+key};
  const cached=await cachedAudio(cacheTrack);if(signal.aborted)throw new DOMException('Aborted','AbortError');if(cached)return cached;
  const params=new URLSearchParams(spec),url=base+'/audio/'+encodeURIComponent(track.id)+'?'+params;
  let response;
