@@ -438,7 +438,7 @@ def install_music_routes(app, mini):
             raise web.HTTPBadRequest(text='Invalid audio effects')
         if not (bass or pan == '1' or reverb == '1'):
             return None
-        filters = ['aformat=channel_layouts=stereo', 'volume=-3dB' if pan == '1' else 'volume=-6dB']
+        filters = ['aformat=channel_layouts=stereo', 'volume=0dB' if pan == '1' else 'volume=-6dB']
         if bass:
             filters.append(f'bass=f=120:g={bass}')
         if reverb == '1':

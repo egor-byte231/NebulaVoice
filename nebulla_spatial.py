@@ -54,6 +54,7 @@ def render(source, dest):
         raise ValueError('Unsupported spatial audio length')
     audio=np.memmap(source,dtype='<f4',mode='r').reshape(-1,2)
     n=len(audio); curve=orbit_curve(audio)
+    original_energy=0.0; rendered_energy=0.0
     with open(dest,'wb') as out:
         for start in range(0,n,RATE):
             end=min(n,start+RATE); idx=np.arange(start,end,dtype=np.float64)
@@ -69,8 +70,18 @@ def render(source, dest):
             l=l*(1-.18*back)+.18*back*older+.06*back*reflection
             r=r*(1-.18*back)+.18*back*older+.06*back*reflection
             s=side[start-base:end-base]*.52
-            result=np.column_stack((l*np.sqrt(1-p)+s,r*np.sqrt(1+p)-s))*.72
+            result=np.column_stack((l*np.sqrt(1-p)+s,r*np.sqrt(1+p)-s))
+            original_energy += float(np.sum(np.square(audio[start:end],dtype=np.float64)))
+            rendered_energy += float(np.sum(np.square(result,dtype=np.float64)))
             out.write(np.asarray(result,dtype='<f4').tobytes())
+    # Match the source's integrated RMS without flattening its dynamics or orbit.
+    # Cap makeup gain and let the downstream peak limiter catch isolated peaks.
+    gain = float(np.clip(np.sqrt(original_energy/max(rendered_energy,1e-12)), .5, 2.0)) if original_energy>1e-12 else 1.0
+    rendered=np.memmap(dest,dtype='<f4',mode='r+').reshape(-1,2)
+    for start in range(0,n,RATE):
+        rendered[start:min(n,start+RATE)] *= gain
+    rendered.flush()
+    del rendered
 
 
 if __name__=='__main__':
