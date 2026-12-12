@@ -8499,6 +8499,8 @@ from music_playlists import SEARCH, add_to_playlist_keyboard, clean_track_query,
 
 install_playlists(dp, db, OWNER)
 install_karaoke(dp, OWNER)
+from nebulla_recognition import install_recognition
+install_recognition(dp, db, OWNER, lambda: miniapp.username)
 
 
 @dp.message(F.text.regexp(SEARCH),F.chat.type.in_({'group','supergroup','private'}))
