@@ -1,6 +1,7 @@
-"""Owner-only experimental music recognition; no paid API credentials."""
+"""Public music recognition; private owner diagnostics and on-demand audio."""
 import asyncio
 import logging
+import secrets
 import re
 import tempfile
 import time
@@ -10,7 +11,7 @@ from collections import OrderedDict
 
 import aiohttp
 from aiogram import F
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
 from nebulla_music import track_music_keyboard
 
 COMMAND = re.compile(r'^(?:!(?:шазам|shazam)|/shazam(?:@\w+)?)(?:\s+([\s\S]*))?$', re.I)
@@ -148,15 +149,32 @@ async def audio_search(bot, media):
 
 
 def install_recognition(dp, db, owner, username):
-    slot=asyncio.Lock()
+    slots=asyncio.Semaphore(3)
+    download_slots=asyncio.Semaphore(2)
     cache=OrderedDict()
-    last=0.
-    @dp.message(F.text.regexp(COMMAND),F.from_user.id==owner,F.chat.type.in_({'private','group','supergroup'}))
+    cooldown=OrderedDict()
+    active=set()
+    downloading=set()
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS recognition_downloads (
+            token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL, query TEXT NOT NULL, created INTEGER NOT NULL)""")
+
+    async def report(bot, lines):
+        try:
+            await asyncio.wait_for(bot.send_message(owner, '🔧 Nebulla Recognition · діагностика\n'+'\n'.join(lines),parse_mode=None),5)
+        except Exception as exc:
+            log.warning('Recognition diagnostic delivery failed: %s',type(exc).__name__)
+
+    @dp.message(F.text.regexp(COMMAND),F.chat.type.in_({'private','group','supergroup'}))
     async def recognition(m):
-        nonlocal last
-        if not m.from_user or m.from_user.id!=owner or m.sender_chat:
+        if not m.from_user or m.from_user.is_bot or m.sender_chat:
             return
-        query=(COMMAND.fullmatch(m.text).group(1) or '').strip()
+        match=COMMAND.fullmatch(m.text or '')
+        if not match:
+            return
+        uid=m.from_user.id
+        query=(match.group(1) or '').strip()
         reply=m.reply_to_message
         media=None
         if reply:
@@ -169,49 +187,105 @@ def install_recognition(dp, db, owner, username):
         if query and not 3<=len(query)<=200:
             await m.reply('Введи від 3 до 200 символів.')
             return
-        if slot.locked() or time.monotonic()-last<3:
-            await m.reply('Зачекай завершення попереднього пошуку.')
+        if uid in active or time.monotonic()-cooldown.get(uid,-100)<5 or slots.locked():
+            await m.reply('Розпізнавання зайняте. Спробуй трохи пізніше.')
             return
-        async with slot:
-            last=time.monotonic()
-            status=await m.reply('🔎 Розпізнаю музику…')
-            try:
+        active.add(uid)
+        cooldown[uid]=time.monotonic()
+        cooldown.move_to_end(uid)
+        while len(cooldown)>2000:
+            cooldown.popitem(last=False)
+        diagnostics=[]
+        status=None
+        started=time.monotonic()
+        try:
+            async with slots:
+                status=await m.reply('🔎 Розпізнаю музику…')
                 key=('text',normalized(query)) if query else ('media',media.file_unique_id)
                 cached=cache.get(key)
-                diagnostics=[]
                 if cached and time.monotonic()-cached[0]<3600:
                     results=cached[1]
-                    diagnostics=['Кеш: знайдено попередній підтверджений результат']
+                    diagnostics=['Кеш: підтверджений результат']
                 else:
                     if query:
                         results,diagnostics=await lyric_search(query)
                     else:
                         results=await audio_search(m.bot,media)
+                        diagnostics=['ShazamIO: '+('збіг знайдено' if results else 'без збігу')]
                     if results and results[0][2]>=.68:
                         cache[key]=(time.monotonic(),results)
                         while len(cache)>100:
                             cache.popitem(last=False)
                 if not results:
-                    await status.edit_text('Не вдалося знайти композицію.\n\nДіагностика:\n'+'\n'.join(diagnostics) if diagnostics else 'Shazam не розпізнав аудіо.',parse_mode=None)
+                    await status.edit_text('Не вдалося знайти композицію. Спробуй інший фрагмент.',parse_mode=None)
                     return
                 artist,title,quality,provider=results[0]
-                text='🎵 Nebulla Music Recognition\n\n'+title+' — '+artist+'\nДжерело: '+provider
+                text='🎵 Nebulla Music Recognition\n\n'+title+' — '+artist
                 if query:
                     text+='\n'+('Збіг тексту знайдено' if quality>=.68 else 'Можливий збіг — не підтверджено')
                 if len(results)>1:
                     text+='\n\nІнші можливі збіги:\n'+'\n'.join(f'{i}. {t} — {a}' for i,(a,t,_,_) in enumerate(results[1:],2))
-                if diagnostics:
-                    text+='\n\nДіагностика:\n'+'\n'.join(diagnostics)
-                keyboard=track_music_keyboard(username(),(artist+' '+title)[:160],db,private=m.chat.type=='private')
-                await status.edit_text(text,parse_mode=None,reply_markup=keyboard)
-                # Send audio only when recognition is confirmed; reuse normal music flow.
-                if quality>=.68:
-                    from music_search import search_music
-                    await asyncio.wait_for(search_music(m,(artist+' '+title)[:160],db,owner,keyboard),90)
-            except ValueError as exc:
-                await status.edit_text(str(exc),parse_mode=None)
-            except ImportError:
-                await status.edit_text('ShazamIO не встановлено на VPS.')
-            except Exception as exc:
-                log.warning('Recognition failed: %s',type(exc).__name__)
+                track_query=(artist+' '+title)[:160]
+                token=secrets.token_hex(12)
+                with db:
+                    db.execute('DELETE FROM recognition_downloads WHERE created<?',(int(time.time())-86400,))
+                    db.execute('INSERT INTO recognition_downloads VALUES (?,?,?,?,?,?)',
+                               (token,uid,m.chat.id,status.message_id,track_query,int(time.time())))
+                keyboard=track_music_keyboard(username(),track_query,db,private=m.chat.type=='private')
+                rows=[[InlineKeyboardButton(text='⬇️ Скачати аудіо',callback_data='rec_dl:'+token)]]
+                if keyboard:
+                    rows.extend(keyboard.inline_keyboard)
+                await status.edit_text(text,parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+                diagnostics.append('Джерело: '+provider)
+        except ValueError as exc:
+            diagnostics.append('ValueError')
+            if status:
+                await status.edit_text('Не вдалося прочитати фрагмент. Перевір файл та його розмір.',parse_mode=None)
+        except Exception as exc:
+            diagnostics.append(failure_label(exc))
+            log.warning('Recognition failed: %s',type(exc).__name__)
+            if status:
                 await status.edit_text('Розпізнавання тимчасово недоступне. Спробуй ще раз.')
+        finally:
+            active.discard(uid)
+            if diagnostics:
+                await report(m.bot,['Тип: '+('текст' if query else 'аудіо'),*diagnostics,
+                                     f'Час: {time.monotonic()-started:.2f} с'])
+
+    @dp.callback_query(F.data.startswith('rec_dl:'))
+    async def recognition_download(callback):
+        token=(callback.data or '').removeprefix('rec_dl:')
+        if not re.fullmatch(r'[0-9a-f]{24}',token) or not isinstance(callback.message,Message):
+            await callback.answer('Результат недоступний.',show_alert=True)
+            return
+        row=db.execute('SELECT user_id,chat_id,message_id,query,created FROM recognition_downloads WHERE token=?',(token,)).fetchone()
+        if not row or row[4]<int(time.time())-86400 or row[1]!=callback.message.chat.id or row[2]!=callback.message.message_id:
+            await callback.answer('Результат застарів. Повтори пошук.',show_alert=True)
+            return
+        if callback.from_user.id!=row[0]:
+            await callback.answer('Ця кнопка належить автору запиту.',show_alert=True)
+            return
+        if token in downloading or download_slots.locked():
+            await callback.answer('Завантаження зайняте. Спробуй пізніше.',show_alert=True)
+            return
+        downloading.add(token)
+        try:
+            await callback.answer('Завантажую аудіо…')
+            async with download_slots:
+                from music_search import search_music
+                keyboard=track_music_keyboard(username(),row[3],db,private=callback.message.chat.type=='private')
+                outcome,provider=await asyncio.wait_for(search_music(callback.message,row[3],db,owner,keyboard),90)
+                if outcome=='sent':
+                    with db:
+                        db.execute('DELETE FROM recognition_downloads WHERE token=?',(token,))
+                    if keyboard:
+                        await callback.message.edit_reply_markup(reply_markup=keyboard)
+                    else:
+                        await callback.message.edit_reply_markup(reply_markup=None)
+                await report(callback.bot,['Завантаження: '+str(outcome),'Джерело: '+str(provider)])
+        except Exception as exc:
+            log.warning('Recognition download failed: %s',type(exc).__name__)
+            await callback.message.reply('Не вдалося завантажити аудіо. Спробуй ще раз.')
+            await report(callback.bot,['Завантаження: '+failure_label(exc)])
+        finally:
+            downloading.discard(token)
