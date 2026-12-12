@@ -7,6 +7,7 @@ import logging
 import hashlib
 from types import SimpleNamespace
 import os
+import sys
 import re
 from pathlib import Path
 from aiohttp import web
@@ -437,17 +438,35 @@ def install_music_routes(app, mini):
             raise web.HTTPBadRequest(text='Invalid audio effects')
         if not (bass or pan == '1' or reverb == '1'):
             return None
-        filters = ['aformat=channel_layouts=stereo', 'volume=-6dB']
+        filters = ['aformat=channel_layouts=stereo', 'volume=-3dB' if pan == '1' else 'volume=-6dB']
         if bass:
             filters.append(f'bass=f=120:g={bass}')
-        if pan == '1':
-            filters.append('apulsator=mode=sine:amount=0.9:offset_l=0:offset_r=0.5:hz=0.13')
         if reverb == '1':
             filters.append('aecho=0.85:0.9:35|70|110|160|230:0.2|0.15|0.1|0.075|0.05')
         filters.append('alimiter=limit=0.95:level=0:latency=1')
-        return ','.join(filters)
+        return ','.join(filters), pan == '1'
 
-    async def render_audio_effects(source, filters):
+    async def run_fx_process(*args, timeout=60):
+        try:
+            proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        except OSError:
+            raise web.HTTPServiceUnavailable(text='Audio effects processor unavailable')
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise web.HTTPGatewayTimeout(text='Audio effects timed out')
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+        if proc.returncode:
+            raise web.HTTPBadGateway(text='Audio effects processing failed')
+
+    async def render_audio_effects(source, spec):
+        filters, spatial = spec
         # Only authenticated, existing library/search audio can reach this path.
         # Bound CPU, disk, process duration and memory; no user-supplied FFmpeg syntax.
         if fx_slots.locked():
@@ -464,25 +483,26 @@ def install_music_routes(app, mini):
                     source_path = source
                     if source_path.stat().st_size > 40 * 1024 * 1024:
                         raise web.HTTPBadRequest(text='Audio too large for effects')
-                try:
-                    proc = await asyncio.create_subprocess_exec(
-                        'ffmpeg','-nostdin','-hide_banner','-loglevel','error',
-                        '-threads','1','-filter_threads','1','-i',str(source_path),
-                        '-map','0:a:0','-vn','-sn','-dn','-af',filters,
-                        '-c:a','libmp3lame','-b:a','192k','-ac','2','-ar','44100',
-                        '-fs',str(40 * 1024 * 1024),'-y',str(dest),
-                        stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-                except OSError:
-                    raise web.HTTPServiceUnavailable(text='FFmpeg unavailable')
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=60)
-                except asyncio.TimeoutError:
-                    raise web.HTTPGatewayTimeout(text='Audio effects timed out')
-                finally:
-                    if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
-                if proc.returncode or not dest.is_file() or not 0 < dest.stat().st_size < 39 * 1024 * 1024:
+                input_args = ['-i',str(source_path)]
+                if spatial:
+                    pcm = Path(directory) / 'source.f32'
+                    positioned = Path(directory) / 'spatial.f32'
+                    await run_fx_process('ffmpeg','-nostdin','-hide_banner','-loglevel','error',
+                        '-threads','1','-i',str(source_path),'-map','0:a:0','-vn',
+                        '-t','1201','-ac','2','-ar','44100','-f','f32le','-y',str(pcm),timeout=30)
+                    if not pcm.is_file() or not 0 < pcm.stat().st_size <= 1200*44100*8:
+                        raise web.HTTPBadRequest(text='8D supports tracks up to 20 minutes')
+                    await run_fx_process(sys.executable,str(Path(__file__).with_name('nebulla_spatial.py')),
+                        str(pcm),str(positioned),timeout=55)
+                    if not positioned.is_file() or positioned.stat().st_size != pcm.stat().st_size:
+                        raise web.HTTPBadGateway(text='Incomplete spatial audio')
+                    input_args = ['-f','f32le','-ar','44100','-ac','2','-i',str(positioned)]
+                await run_fx_process('ffmpeg','-nostdin','-hide_banner','-loglevel','error',
+                    '-threads','1','-filter_threads','1',*input_args,
+                    '-map','0:a:0','-vn','-sn','-dn','-af',filters,
+                    '-c:a','libmp3lame','-b:a','192k','-ac','2','-ar','44100',
+                    '-fs',str(40 * 1024 * 1024),'-y',str(dest),timeout=60)
+                if not dest.is_file() or not 0 < dest.stat().st_size < 39 * 1024 * 1024:
                     raise web.HTTPBadGateway(text='Audio effects failed or exceeded size limit')
                 data = await asyncio.to_thread(dest.read_bytes)
                 return web.Response(body=data,content_type='audio/mpeg',
