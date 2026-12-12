@@ -286,17 +286,26 @@ def install_recognition(dp, db, owner, username):
                 await report(m.bot,['Тип: '+('текст' if query else 'аудіо'),*diagnostics,
                                      f'Час: {time.monotonic()-started:.2f} с'])
 
+    @dp.callback_query.outer_middleware()
+    async def recognition_callback_trace(handler,event,data):
+        if (event.data or '').startswith('rec_dl:'):
+            log.info('Recognition callback received chat=%s user=%s',getattr(getattr(event.message,'chat',None),'id',None),event.from_user.id)
+        return await handler(event,data)
+
     @dp.callback_query(F.data.startswith('rec_dl:'))
     async def recognition_download(callback):
+        log.info('Recognition download handler entered')
         token=(callback.data or '').removeprefix('rec_dl:')
         if not re.fullmatch(r'[0-9a-f]{24}',token) or not isinstance(callback.message,Message):
+            log.warning('Recognition callback invalid or inaccessible message')
             await callback.answer('Результат недоступний.',show_alert=True)
             return
         row=db.execute('SELECT user_id,chat_id,message_id,query,created FROM recognition_downloads WHERE token=?',(token,)).fetchone()
         if not row or row[4]<int(time.time())-86400 or row[1]!=callback.message.chat.id or row[2]!=callback.message.message_id:
+            log.warning('Recognition callback expired or chat/message mismatch')
             await callback.answer('Результат застарів. Повтори пошук.',show_alert=True)
             return
-        if callback.from_user.id!=row[0]:
+        if callback.message.chat.type=='private' and callback.from_user.id!=row[0]:
             await callback.answer('Ця кнопка належить автору запиту.',show_alert=True)
             return
         if token in downloading or download_slots.locked():
@@ -305,6 +314,7 @@ def install_recognition(dp, db, owner, username):
         downloading.add(token)
         try:
             await callback.answer('Завантажую аудіо…')
+            log.info('Recognition download accepted chat=%s',row[1])
             async with download_slots:
                 from music_search import search_music
                 keyboard=track_music_keyboard(username(),row[3],db,private=callback.message.chat.type=='private')
@@ -324,7 +334,7 @@ def install_recognition(dp, db, owner, username):
                         await callback.message.edit_reply_markup(reply_markup=None)
                 await report(callback.bot,['Завантаження: '+str(outcome),'Джерело: '+str(provider)])
         except Exception as exc:
-            log.warning('Recognition download failed: %s',type(exc).__name__)
+            log.exception('Recognition download failed')
             await callback.message.reply('Не вдалося завантажити аудіо. Спробуй ще раз.')
             await report(callback.bot,['Завантаження: '+failure_label(exc)])
         finally:
