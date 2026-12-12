@@ -1,6 +1,7 @@
 """Public music recognition; private owner diagnostics and on-demand audio."""
 import asyncio
 import logging
+import hashlib
 import secrets
 import re
 import tempfile
@@ -14,7 +15,7 @@ from aiogram import F
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
 from nebulla_music import track_music_keyboard
 
-COMMAND = re.compile(r'^(?:!(?:шазам|shazam)|/shazam(?:@\w+)?)(?:\s+([\s\S]*))?$', re.I)
+COMMAND = re.compile(r'^(?:!(?:трек|track)|/track(?:@\w+)?)(?:\s+([\s\S]*))?$', re.I)
 MAX_BYTES = 20 * 1024 * 1024
 log = logging.getLogger(__name__)
 
@@ -120,6 +121,39 @@ async def lyric_search(query):
     return sorted(candidates.values(),key=lambda row:row[2],reverse=True)[:5], diagnostics
 
 
+async def verify_archive(message, db, query):
+    from music_search import (music_cache_path, identity_alias, identity_key,
+                              link_music_cache, save_music_file)
+    bot_id=message.bot.id
+    key=(bot_id,hashlib.sha256(('music-match-v4:'+' '.join(query.casefold().split())).encode()).hexdigest())
+    row=db.execute('SELECT i.track_id,i.file_id,i.caption,i.provider FROM music_track_alias a JOIN music_track_identity i ON i.bot_id=a.bot_id AND i.track_id=a.track_id WHERE a.bot_id=? AND a.alias=?',
+                   (bot_id,identity_alias(query))).fetchone()
+    canonical=identity_key(bot_id,row[0]) if row else key
+    def physical(k):
+        for ext in ('.mp3','.m4a'):
+            p=music_cache_path(k,ext)
+            try:
+                if p.is_file() and p.stat().st_size>0:
+                    return p
+            except OSError:
+                continue
+        return None
+    if not physical(canonical) and physical(key):
+        link_music_cache(key,canonical)
+    if not physical(canonical) and row and row[1]:
+        from types import SimpleNamespace
+        info=await message.bot.get_file(row[1])
+        ext='.m4a' if (info.file_path or '').lower().endswith(('.m4a','.mp4')) else '.mp3'
+        mime='audio/mp4' if ext=='.m4a' else 'audio/mpeg'
+        sent=SimpleNamespace(audio=SimpleNamespace(file_id=row[1],mime_type=mime))
+        await asyncio.wait_for(save_music_file(message,canonical,sent),30)
+    path=physical(canonical)
+    if path:
+        link_music_cache(canonical,key)
+        return 'Архів VPS: збережено ('+str(path.stat().st_size)+' байт)'
+    return 'Архів VPS: фізичний файл не підтверджено'
+
+
 async def audio_search(bot, media):
     if (getattr(media,'file_size',0) or 0)>MAX_BYTES:
         raise ValueError('Файл перевищує 20 МБ.')
@@ -182,7 +216,7 @@ def install_recognition(dp, db, owner, username):
             if not media and reply.document and (reply.document.mime_type or '').startswith(('audio/','video/')):
                 media=reply.document
         if not query and not media:
-            await m.reply('🎵 !шазам слова пісні\nАбо відповідай !шазам на аудіо, голосове чи відео.')
+            await m.reply('🎵 !трек слова пісні\nАбо відповідай !трек на аудіо, голосове чи відео.')
             return
         if query and not 3<=len(query)<=200:
             await m.reply('Введи від 3 до 200 символів.')
@@ -220,7 +254,7 @@ def install_recognition(dp, db, owner, username):
                     await status.edit_text('Не вдалося знайти композицію. Спробуй інший фрагмент.',parse_mode=None)
                     return
                 artist,title,quality,provider=results[0]
-                text='🎵 Nebulla Music Recognition\n\n'+title+' — '+artist
+                text='🎵 Nebulla Track\n\n'+title+' — '+artist
                 if query:
                     text+='\n'+('Збіг тексту знайдено' if quality>=.68 else 'Можливий збіг — не підтверджено')
                 if len(results)>1:
@@ -276,6 +310,12 @@ def install_recognition(dp, db, owner, username):
                 keyboard=track_music_keyboard(username(),row[3],db,private=callback.message.chat.type=='private')
                 outcome,provider=await asyncio.wait_for(search_music(callback.message,row[3],db,owner,keyboard),90)
                 if outcome=='sent':
+                    try:
+                        archive_status=await verify_archive(callback.message,db,row[3])
+                    except Exception as exc:
+                        archive_status='Архів VPS: '+failure_label(exc)
+                        log.warning('Recognition archive verification failed: %s',type(exc).__name__)
+                    await report(callback.bot,[archive_status])
                     with db:
                         db.execute('DELETE FROM recognition_downloads WHERE token=?',(token,))
                     if keyboard:
