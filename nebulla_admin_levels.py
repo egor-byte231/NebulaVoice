@@ -244,6 +244,7 @@ def moderation_match(raw):
     for key in sorted(MOD_LEVELS,key=len,reverse=True):
         variants=(key,key.lstrip('!'),'!'+key.lstrip('!')) if key.startswith('!') or key=='варн' else (key,)
         if key=='варн': variants+=('+варн',)
+        if key=='!адміни': variants+=('хто адмін','кто админ','!хто адмін','!кто админ')
         for variant in variants:
             if raw.casefold()==variant or raw.casefold().startswith(variant+' '):
                 return key,raw[len(variant):].strip()
@@ -262,6 +263,7 @@ def command_variants():
     for key in MOD_LEVELS:
         result[key]=list(dict.fromkeys([key,key.lstrip('!'),'!'+key.lstrip('!')])) if key.startswith('!') or key=='варн' else [key]
     result['варн']=['варн','!варн','+варн']
+    result['!адміни']=['!адміни','адміни','хто адмін','кто админ','!хто адмін','!кто админ']
     for row in ACTIONS:
         result[row[0]]=list(dict.fromkeys([row[0],row[1],'!'+row[0],'!'+row[1]]))
     result.update({'/track':['/track','!трек','!track'],'найти':['найти','небулла найди'],'калл':['калл','!калл','!заклик'],'рег':['рег','!рег'],'анрег':['анрег','!анрег'],'!рп':['рп','!рп','rp','!rp'],'!ігнор':['!ігнор','!ігнори'],'+адмін':['+адмін','+админ'],'-адмін':['-адмін','-админ'],'/mafiainvites':['/mafiainvites','/gameinvites'],'!ігнор рп':['!ігнор рп','ігнор рп'],'!зняти ігнор рп':['!зняти ігнор рп','зняти ігнор рп']})
