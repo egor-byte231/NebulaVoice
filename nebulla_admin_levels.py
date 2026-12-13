@@ -171,7 +171,7 @@ COMMAND_LEVELS.update({'+адмін':4,'-адмін':4})
 # New test-group moderation commands, with safe minimum privilege floors.
 MOD_LEVELS = {
     '!адміни':0,'!рівень':0,'!правила':0,'!варни':0,'!інфо':0,'!репорт':0,
-    '!видалити':1,'+варн':1,'-варн':1,
+    '!видалити':1,'варн':1,'-варн':1,
     '!мут':2,'!розмут':2,'!кік':2,'!неактив':2,
     '!бан':3,'!розбан':3,'!закріпити':3,'!відкріпити':3,
     '!очистити варни':3,'!банлист':3,'!мутлист':3,'!історія покарань':3,
@@ -195,7 +195,7 @@ def command_categories():
         'RP':['!рп','!ігнор рп','!зняти ігнор рп']+[row[0] for row in ACTIONS],
         'Шлюби та сім’я':['шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'],
         'Інформація':['!адміни','!рівень','!правила','!варни','!інфо','!репорт'],
-        'Модерація':['!видалити','+варн','-варн','!мут','!розмут','!кік','!неактив','!бан','!розбан','!закріпити','!відкріпити','!очистити варни','!банлист','!мутлист','!історія покарань'],
+        'Модерація':['!видалити','варн','-варн','!мут','!розмут','!кік','!неактив','!бан','!розбан','!закріпити','!відкріпити','!очистити варни','!банлист','!мутлист','!історія покарань'],
         'Адміністрація':['+адмін','-адмін','!змінити правила','!статистика адмінів','!журнал'],
     }
     return groups
@@ -211,7 +211,7 @@ def command_levels():
     defaults=command_defaults()
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS nebulla_command_levels(chat INTEGER,command TEXT,level INTEGER CHECK(level BETWEEN 0 AND 5),PRIMARY KEY(chat,command))')
-        defaults.update({k:v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(TEST_CHAT,)) if k in defaults})
+        defaults.update({('варн' if k=='+варн' else k):v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(TEST_CHAT,)) if k in defaults or k=='+варн'})
     return defaults
 
 def set_command_levels(uid,changes):
@@ -225,6 +225,7 @@ def set_command_levels(uid,changes):
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         with db:
             for key,value in changes.items():
+                if key=='варн': db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(TEST_CHAT,'+варн'))
                 if value==defaults[key]:
                     db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(TEST_CHAT,key))
                 else:
@@ -238,6 +239,35 @@ async def user_level(bot,chat,uid):
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         schema(db)
         return effective_level(db,member)
+
+def moderation_match(raw):
+    for key in sorted(MOD_LEVELS,key=len,reverse=True):
+        variants=(key,key.lstrip('!'),'!'+key.lstrip('!')) if key.startswith('!') or key=='варн' else (key,)
+        if key=='варн': variants+=('+варн',)
+        for variant in variants:
+            if raw.casefold()==variant or raw.casefold().startswith(variant+' '):
+                return key,raw[len(variant):].strip()
+    return None,None
+
+FAMILY_ALIASES={
+        'шлюб':('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак'),
+        'розлучення':('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'),
+        'мій шлюб':('мій шлюб','мой брак'),'шлюби':('шлюби','браки'),
+        'усиновити':('усиновити','удочерити','усыновить','удочерить'),
+        'романтичне побачення':('романтичне побачення','романтическое свидание')}
+
+def command_variants():
+    from nebulla_rp import ACTIONS
+    result={k:[k] for k in command_defaults()}
+    for key in MOD_LEVELS:
+        result[key]=list(dict.fromkeys([key,key.lstrip('!'),'!'+key.lstrip('!')])) if key.startswith('!') or key=='варн' else [key]
+    result['варн']=['варн','!варн','+варн']
+    for row in ACTIONS:
+        result[row[0]]=list(dict.fromkeys([row[0],row[1],'!'+row[0],'!'+row[1]]))
+    result.update({'/track':['/track','!трек','!track'],'найти':['найти','небулла найди'],'калл':['калл','!калл','!заклик'],'рег':['рег','!рег'],'анрег':['анрег','!анрег'],'!рп':['рп','!рп','rp','!rp'],'!ігнор':['!ігнор','!ігнори'],'+адмін':['+адмін','+админ'],'-адмін':['-адмін','-админ'],'/mafiainvites':['/mafiainvites','/gameinvites'],'!ігнор рп':['!ігнор рп','ігнор рп'],'!зняти ігнор рп':['!зняти ігнор рп','зняти ігнор рп']})
+    for key in ('шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'):
+        result[key]=[v for word in FAMILY_ALIASES[key] for v in (word,'!'+word)]
+    return result
 
 def command_key(raw):
     from nebulla_rp import ACTIONS, PATTERN
@@ -253,18 +283,12 @@ def command_key(raw):
         '!калл':'калл','!заклик':'калл','!рег':'рег','!анрег':'анрег','!rp':'!рп','rp':'!рп','рп':'!рп',
         '/gameinvites':'/mafiainvites'}
     if raw.startswith('небулла найди '): return 'найти'
-    for key in sorted(MOD_LEVELS,key=len,reverse=True):
-        if raw==key or raw.startswith(key+' '): return key
+    mod,_=moderation_match(raw)
+    if mod: return mod
     key=aliases.get(first,first)
     if key in COMMAND_LEVELS: return key
     normalized=raw.lstrip('!')
-    families={
-        'шлюб':('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак'),
-        'розлучення':('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'),
-        'мій шлюб':('мій шлюб','мой брак'),'шлюби':('шлюби','браки'),
-        'усиновити':('усиновити','удочерити','усыновить','удочерить'),
-        'романтичне побачення':('романтичне побачення','романтическое свидание')}
-    for k,values in families.items():
+    for k,values in FAMILY_ALIASES.items():
         if normalized in values: return k
     match=PATTERN.fullmatch(normalized)
     if match:
