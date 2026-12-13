@@ -210,20 +210,31 @@ async def owner_chats_keyboard(page=0):
     pages=max(1,(len(chats)+9)//10)
     page=max(0,min(page,pages-1))
     rows=[]
+    details=[]
     for chat in chats[page*10:page*10+10]:
+        link=None
         try:
             info=await asyncio.wait_for(bot.get_chat(chat),4)
             if info.type not in ('group','supergroup'): continue
             title=info.title or str(chat)
+            if info.username:
+                link='https://t.me/'+info.username
+            elif info.invite_link:
+                link=info.invite_link
         except Exception:
             title=str(chat)
+        if not link and str(chat).startswith('-100'):
+            link='https://t.me/c/'+str(chat)[4:]
+        details.append(f'{title[:100]}\nID: {chat}\n{link or "Посилання недоступне"}')
         rows.append([InlineKeyboardButton(text=title[:60],web_app=WebAppInfo(url=miniapp.url+'/chat-manager?chat='+str(chat)+'&view=1'))])
+        if link:
+            rows.append([InlineKeyboardButton(text='🔗 Перейти до чату',url=link)])
     nav=[]
     if page: nav.append(InlineKeyboardButton(text='◀',callback_data='ownerchats:'+str(page-1)))
     if page+1<pages: nav.append(InlineKeyboardButton(text='▶',callback_data='ownerchats:'+str(page+1)))
     if nav: rows.append(nav)
     rows.append([InlineKeyboardButton(text='Оновити',callback_data='ownerchats:'+str(page))])
-    return f'👥 Чати Nebulla · {page+1}/{pages}\nЛише перегляд. Відомих груп: {len(chats)}',InlineKeyboardMarkup(inline_keyboard=rows)
+    return f'👥 Чати Nebulla · {page+1}/{pages}\nЛише перегляд. Відомих груп: {len(chats)}'+'\n\n'+'\n\n'.join(details),InlineKeyboardMarkup(inline_keyboard=rows)
 
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text.func(lambda t: bool(t) and t.strip().lower()=='!чати'))
 async def owner_chats_command(m):
