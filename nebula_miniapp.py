@@ -541,7 +541,14 @@ class MiniApp:
             if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
-        from nebulla_admin_levels import TEST_CHAT, command_levels, command_defaults, command_categories, minimum_level, set_command_levels
+        from nebulla_admin_levels import TEST_CHAT, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants
+        if action in ('warn_settings','warn_settings_save'):
+            if readonly or chat!=TEST_CHAT: raise web.HTTPForbidden()
+            from nebulla_test_moderation import warn_settings, set_warn_settings
+            if action=='warn_settings_save':
+                try: set_warn_settings(payload.get('settings'))
+                except ValueError as exc: return web.json_response({'error':str(exc)},status=400)
+            return web.json_response({'settings':warn_settings()})
         if action in ('command_levels','command_level_set','command_levels_save'):
             if readonly or chat!=TEST_CHAT: raise web.HTTPForbidden()
             if action!='command_levels':
@@ -550,7 +557,7 @@ class MiniApp:
                     set_command_levels(uid,changes)
                 except (ValueError,TypeError) as exc: return web.json_response({'error':str(exc)},status=400)
             defaults=command_defaults()
-            return web.json_response({'levels':command_levels(),'defaults':defaults,'categories':command_categories(),'minimums':{k:minimum_level(k) for k in defaults}})
+            return web.json_response({'levels':command_levels(),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults}})
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
