@@ -2,6 +2,7 @@
 import asyncio
 import html
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -9,6 +10,9 @@ from contextlib import closing
 from aiogram import F
 
 TEST_CHAT=-1003926014033
+
+def enabled(chat):
+    return isinstance(chat,int) and chat<0 and (chat==TEST_CHAT or os.getenv('NEBULLA_ADMIN_GLOBAL','0')=='1')
 LOCK=asyncio.Lock()
 COMMAND=re.compile(r'^[+-]адм[іи]н(?:\s|$)',re.I)
 NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
@@ -17,36 +21,36 @@ def schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS nebulla_admin_level_log(id INTEGER PRIMARY KEY,chat INTEGER,actor INTEGER,target INTEGER,old_level INTEGER,new_level INTEGER,created INTEGER)')
     db.commit()
 
-def stored(db,uid):
-    row=db.execute('SELECT level FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(TEST_CHAT,uid)).fetchone()
+def stored(db,uid,chat):
+    row=db.execute('SELECT level FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,uid)).fetchone()
     return row[0] if row else 0
 
-def effective_level(db, member):
+def effective_level(db, member, chat):
     # The current Telegram owner is always level 5, never a stored rank.
     if member.status == 'creator':
         return 5
     if member.status in ('administrator','member') or (member.status=='restricted' and member.is_member):
-        return stored(db, member.user.id)
+        return stored(db, member.user.id, chat)
     return 0
 
-def hierarchy_allows(db, actor, target):
+def hierarchy_allows(db, actor, target, chat):
     if target.status == 'creator' or actor.user.id == target.user.id:
         return False
     if actor.status == 'creator':
         return True
-    rank = effective_level(db, actor)
-    return rank > effective_level(db, target)
+    rank = effective_level(db, actor, chat)
+    return rank > effective_level(db, target, chat)
 
 async def can_punish(bot, chat_id, actor_id, target_id):
     """Test-group hierarchy guard for administrator-issued punishments."""
-    if chat_id != TEST_CHAT:
+    if not enabled(chat_id):
         return True
     try:
         actor = await bot.get_chat_member(chat_id, actor_id)
         target = await bot.get_chat_member(chat_id, target_id)
         with closing(sqlite3.connect('state.db', timeout=5)) as db:
             schema(db)
-            return hierarchy_allows(db, actor, target)
+            return hierarchy_allows(db, actor, target, chat_id)
     except Exception:
         logging.exception('Unable to verify test-group moderation hierarchy')
         return False
@@ -55,18 +59,20 @@ def mention(user):
     return '<a href="tg://user?id='+str(user.id)+'">'+html.escape(user.full_name)+'</a>'
 
 async def target_user(message, db, arg):
+    chat=message.chat.id
+    if not enabled(chat): raise ValueError('Недоступно.')
     if arg:
         if not NAME.fullmatch(arg): raise ValueError('Вкажи @username або відповідай на повідомлення.')
         try:
-            rows=db.execute('SELECT DISTINCT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1',(TEST_CHAT,arg[1:].lower())).fetchall()
+            rows=db.execute('SELECT DISTINCT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1',(chat,arg[1:].lower())).fetchall()
         except sqlite3.OperationalError:
             rows=[]
         ids={row[0] for row in rows}
         # Check administrators as well, even if they have not spoken recently.
-        ids.update(m.user.id for m in await message.bot.get_chat_administrators(TEST_CHAT) if (m.user.username or '').lower()==arg[1:].lower())
+        ids.update(m.user.id for m in await message.bot.get_chat_administrators(chat) if (m.user.username or '').lower()==arg[1:].lower())
         matches=[]
         for uid in ids:
-            try: member=await message.bot.get_chat_member(TEST_CHAT,uid)
+            try: member=await message.bot.get_chat_member(chat,uid)
             except Exception: continue
             if (member.user.username or '').lower()==arg[1:].lower() and member.status not in ('left','kicked'):
                 matches.append(member)
@@ -74,10 +80,11 @@ async def target_user(message, db, arg):
         return matches[0]
     original=message.reply_to_message
     if not original or not original.from_user or original.sender_chat: raise ValueError('Відповідай на повідомлення користувача або вкажи @username.')
-    return await message.bot.get_chat_member(TEST_CHAT,original.from_user.id)
+    return await message.bot.get_chat_member(chat,original.from_user.id)
 
 async def admin_levels_command(message):
-    if message.chat.id!=TEST_CHAT or message.chat.type!='supergroup': return
+    chat=message.chat.id
+    if not enabled(chat) or message.chat.type not in ('group','supergroup'): return
     if not message.from_user or message.sender_chat: return await message.reply('Використай особистий акаунт, не анонімний режим.')
     text=(message.text or '').strip()
     parts=text.split()
@@ -96,27 +103,27 @@ async def admin_levels_command(message):
         try:
             with closing(sqlite3.connect('state.db',timeout=5)) as db:
                 schema(db)
-                actor=await message.bot.get_chat_member(TEST_CHAT,message.from_user.id)
+                actor=await message.bot.get_chat_member(chat,message.from_user.id)
                 owner=actor.status=='creator'
-                rank=effective_level(db,actor)
-                if rank<max(1,command_levels()['+адмін' if add else '-адмін']): return await message.reply('Недостатньо прав. Потрібен рівень адміністратора Nebulla.')
+                rank=effective_level(db,actor,chat)
+                if rank<max(1,command_levels(chat)['+адмін' if add else '-адмін']): return await message.reply('Недостатньо прав. Потрібен рівень адміністратора Nebulla.')
                 target=await target_user(message,db,arg)
                 uid=target.user.id
                 if uid==actor.user.id or target.user.is_bot or target.status=='creator':
                     return await message.reply('Не можна змінювати власний рівень, власника групи або ботів.')
                 if target.status in ('left','kicked') or (target.status=='restricted' and not target.is_member):
                     return await message.reply('Користувач має бути звичайним учасником або адміністратором групи без обмежень.')
-                old=effective_level(db,target)
-                if not hierarchy_allows(db, actor, target) or (not owner and rank<=level):
+                old=effective_level(db,target,chat)
+                if not hierarchy_allows(db, actor, target, chat) or (not owner and rank<=level):
                     return await message.reply('Можна керувати лише адміністраторами нижчого рівня та призначати рівень нижче свого.')
                 if not add and not old:
                     return await message.reply('Цей користувач не є адміністратором Nebulla.')
                 with db:
                     if level:
-                        db.execute('INSERT OR REPLACE INTO nebulla_admin_levels VALUES (?,?,?,?)',(TEST_CHAT,uid,level,int(time.time())))
+                        db.execute('INSERT OR REPLACE INTO nebulla_admin_levels VALUES (?,?,?,?)',(chat,uid,level,int(time.time())))
                     else:
-                        db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(TEST_CHAT,uid))
-                    db.execute('INSERT INTO nebulla_admin_level_log(chat,actor,target,old_level,new_level,created) VALUES (?,?,?,?,?,?)',(TEST_CHAT,actor.user.id,uid,old,level,int(time.time())))
+                        db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,uid))
+                    db.execute('INSERT INTO nebulla_admin_level_log(chat,actor,target,old_level,new_level,created) VALUES (?,?,?,?,?,?)',(chat,actor.user.id,uid,old,level,int(time.time())))
                 result=('🛡 <b>Адміністратора Nebulla призначено</b>\n' if level else '✅ <b>Адмінку Nebulla знято</b>\n')+mention(target.user)+'\n'+('Рівень: '+str(level)+'/5' if level else 'Внутрішній рівень: 0.')+'\nІніціатор: '+mention(actor.user)
                 await message.reply(result,parse_mode='HTML')
         except ValueError as e:
@@ -174,38 +181,40 @@ def command_defaults():
     from nebulla_rp import ACTIONS
     return {**COMMAND_LEVELS, **{row[0]:0 for row in ACTIONS}}
 
-def command_levels():
+def command_levels(chat):
+    if not enabled(chat): raise ValueError('Недоступно.')
     defaults=command_defaults()
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS nebulla_command_levels(chat INTEGER,command TEXT,level INTEGER CHECK(level BETWEEN 0 AND 5),PRIMARY KEY(chat,command))')
-        defaults.update({('варн' if k=='+варн' else k):v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(TEST_CHAT,)) if k in defaults or k=='+варн'})
+        defaults.update({('варн' if k=='+варн' else k):v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(chat,)) if k in defaults or k=='+варн'})
     return defaults
 
-def set_command_levels(uid,changes):
+def set_command_levels(uid,changes,chat):
+    if not enabled(chat): raise ValueError('Недоступно.')
     defaults=command_defaults()
     if not isinstance(changes,dict) or len(changes)>len(defaults):
         raise ValueError('Некоректний список змін.')
     for key,value in changes.items():
         if key not in defaults or type(value) is not int or not minimum_level(key)<=value<=5:
             raise ValueError('Некоректна команда або рівень: '+str(key))
-    command_levels()
+    command_levels(chat)
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         with db:
             for key,value in changes.items():
-                if key=='варн': db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(TEST_CHAT,'+варн'))
+                if key=='варн': db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(chat,'+варн'))
                 if value==defaults[key]:
-                    db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(TEST_CHAT,key))
+                    db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(chat,key))
                 else:
-                    db.execute('INSERT OR REPLACE INTO nebulla_command_levels VALUES (?,?,?)',(TEST_CHAT,key,value))
+                    db.execute('INSERT OR REPLACE INTO nebulla_command_levels VALUES (?,?,?)',(chat,key,value))
 
-def set_command_level(uid,key,value):
-    set_command_levels(uid,{key:value})
+def set_command_level(uid,key,value,chat):
+    set_command_levels(uid,{key:value},chat)
 
 async def user_level(bot,chat,uid):
     member=await bot.get_chat_member(chat,uid)
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         schema(db)
-        return effective_level(db,member)
+        return effective_level(db,member,chat)
 
 def moderation_match(raw):
     for key in sorted(MOD_LEVELS,key=len,reverse=True):
@@ -241,9 +250,9 @@ def command_variants():
 async def group_permission(bot,chat,uid,command=None,minimum=1,owner_only=False):
     """Internal rank in test chat, unchanged Telegram authorization elsewhere."""
     try:
-        if chat==TEST_CHAT:
+        if enabled(chat):
             rank=await user_level(bot,chat,uid)
-            required=command_levels().get(command,minimum) if command else minimum
+            required=command_levels(chat).get(command,minimum) if command else minimum
             return rank >= (5 if owner_only else required)
         member=await bot.get_chat_member(chat,uid)
         return member.status=='creator' if owner_only else member.status in ('creator','administrator')
@@ -267,8 +276,8 @@ def command_key(raw):
     mod,_=moderation_match(raw)
     if mod: return mod
     key=aliases.get(first,first)
-    if key in COMMAND_LEVELS: return key
     normalized=raw.lstrip('!')
+    if key in COMMAND_LEVELS and (first.startswith(('/','+','-')) or raw==first or key in ('найти','анрег','калл')): return key
     for k,values in FAMILY_ALIASES.items():
         if normalized in values: return k
     match=PATTERN.fullmatch(normalized)
@@ -278,13 +287,13 @@ def command_key(raw):
     return None
 
 async def command_gate(handler,event,data):
-    if event.chat.id!=TEST_CHAT or not event.text: return await handler(event,data)
+    if not enabled(event.chat.id) or event.chat.type not in ('group','supergroup') or not event.text: return await handler(event,data)
     key=command_key(event.text)
     if key is None: return await handler(event,data)
     if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
     try:
-        required=5 if key=='panel' else command_levels().get(key,0)
-        if required and (event.sender_chat or not event.from_user or await user_level(event.bot,TEST_CHAT,event.from_user.id)<required):
+        required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
+        if required and (event.sender_chat or not event.from_user or await user_level(event.bot,event.chat.id,event.from_user.id)<required):
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception:
         return await event.reply('Не вдалося перевірити права.')
@@ -297,4 +306,4 @@ def register(dp):
     from nebulla_test_moderation import history_callback
     dp.callback_query.register(history_callback,F.data.startswith('nhist:'))
     dp.message.outer_middleware(command_gate)
-    dp.message.register(admin_levels_command,F.chat.id==TEST_CHAT,F.chat.type=='supergroup',F.text.regexp(COMMAND))
+    dp.message.register(admin_levels_command,F.chat.type.in_({'group','supergroup'}),F.text.regexp(COMMAND),lambda m: enabled(m.chat.id))
