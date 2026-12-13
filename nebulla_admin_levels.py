@@ -158,5 +158,90 @@ async def admin_levels_command(message):
             logging.exception('Test admin hierarchy failed')
             await message.reply('Не вдалося завершити операцію. Перевір поточні права учасника перед повтором.')
 
+
+COMMAND_LEVELS = {k:0 for k in (
+    '/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот',
+    'найти','/webapp','/myplaylist','/track','/social','зп','баланс','топ',
+    '/game','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites',
+    '/whoami','/dare','/words','/leave','/extend','+ігнор','-ігнор','!ігнор',
+    'рег','анрег','/detect','/morning','!рп','!ігнор рп','!зняти ігнор рп',
+    'шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення')}
+COMMAND_LEVELS.update({k:3 for k in ('калл','!стоп','/stop','/whoamistop','/dare_stop','/words_stop')})
+COMMAND_LEVELS.update({'+адмін':4,'-адмін':4})
+PANEL_ONLY = set(('/ai_on','/ai_off','/questions_on','/questions_off','/top_settings',
+    '/lockjoin','/unlockjoin','/raidstats','/lockstats','!дозволити вступ',
+    '!статистика блокувань','!статистика антирейду','!вимкнути рп','!увімкнути рп'))
+def command_defaults():
+    from nebulla_rp import ACTIONS
+    return {**COMMAND_LEVELS, **{row[0]:0 for row in ACTIONS}}
+
+def command_levels():
+    defaults=command_defaults()
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS nebulla_command_levels(chat INTEGER,command TEXT,level INTEGER CHECK(level BETWEEN 0 AND 5),PRIMARY KEY(chat,command))')
+        defaults.update({k:v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(TEST_CHAT,)) if k in defaults})
+    return defaults
+
+def set_command_level(uid,key,value):
+    if key not in command_defaults() or type(value) is not int or not 0<=value<=5:
+        raise ValueError('Некоректна команда або рівень.')
+    if key in ('+адмін','-адмін') and value<1:
+        raise ValueError('Призначення адміністратора потребує рівня 1 або вище.')
+    command_levels()
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        with db:
+            db.execute('INSERT OR REPLACE INTO nebulla_command_levels VALUES (?,?,?)',(TEST_CHAT,key,value))
+
+async def user_level(bot,chat,uid):
+    member=await bot.get_chat_member(chat,uid)
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        schema(db)
+        return effective_level(db,member)
+
+def command_key(raw):
+    from nebulla_rp import ACTIONS, PATTERN
+    raw=' '.join(raw.strip().casefold().split())
+    first=raw.split(' ',1)[0] if raw else ''
+    if first.startswith('/'):
+        first=first.split('@',1)[0]
+    if raw in ('налаштування чату','!налаштування чату','настройки чата','!настройки чата'):
+        return 'panel'
+    if raw in PANEL_ONLY or first in PANEL_ONLY: return 'panel_only'
+    if raw in ('!ігнор рп','ігнор рп','!зняти ігнор рп','зняти ігнор рп'): return '!'+raw.lstrip('!')
+    aliases={'+админ':'+адмін','-админ':'-адмін','!ігнори':'!ігнор','!трек':'/track','!track':'/track',
+        '!калл':'калл','!заклик':'калл','!рег':'рег','!анрег':'анрег','!rp':'!рп','rp':'!рп','рп':'!рп',
+        '/gameinvites':'/mafiainvites'}
+    if raw.startswith('небулла найди '): return 'найти'
+    key=aliases.get(first,first)
+    if key in COMMAND_LEVELS: return key
+    normalized=raw.lstrip('!')
+    families={
+        'шлюб':('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак'),
+        'розлучення':('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'),
+        'мій шлюб':('мій шлюб','мой брак'),'шлюби':('шлюби','браки'),
+        'усиновити':('усиновити','удочерити','усыновить','удочерить'),
+        'романтичне побачення':('романтичне побачення','романтическое свидание')}
+    for k,values in families.items():
+        if normalized in values: return k
+    match=PATTERN.fullmatch(normalized)
+    if match:
+        for row in ACTIONS:
+            if match.group(1) in row[:2]: return row[0]
+    return None
+
+async def command_gate(handler,event,data):
+    if event.chat.id!=TEST_CHAT or not event.text: return await handler(event,data)
+    key=command_key(event.text)
+    if key is None: return await handler(event,data)
+    if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
+    try:
+        required=5 if key=='panel' else command_levels().get(key,0)
+        if required and (event.sender_chat or not event.from_user or await user_level(event.bot,TEST_CHAT,event.from_user.id)<required):
+            return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
+    except Exception:
+        return await event.reply('Не вдалося перевірити права.')
+    return await handler(event,data)
+
 def register(dp):
+    dp.message.outer_middleware(command_gate)
     dp.message.register(admin_levels_command,F.chat.id==TEST_CHAT,F.chat.type=='supergroup',F.text.regexp(COMMAND))
