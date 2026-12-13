@@ -32,7 +32,7 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
-from nebulla_admin_levels import register as register_admin_levels, TEST_CHAT, group_permission
+from nebulla_admin_levels import register as register_admin_levels, enabled, group_permission
 register_admin_levels(dp)
 
 dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
@@ -7049,7 +7049,7 @@ async def read_history(chat,before=None,diagnostic=None):
 
 async def group_admin(m):
     from nebulla_chat_flags import group_sender_admin
-    if m.chat.id==TEST_CHAT:
+    if enabled(m.chat.id):
         if m.sender_chat or not m.from_user or m.from_user.is_bot: return False
         return await group_permission(bot,m.chat.id,m.from_user.id,minimum=1)
     if m.sender_chat: return await group_sender_admin(m)
@@ -9397,16 +9397,16 @@ def ai_settings_log(chat,uid,key,value,actor):
                (chat,uid,key,str(value),int(time.time()),actor))
 
 async def ai_settings_actor_allowed(bot,chat,user):
-    from nebulla_admin_levels import TEST_CHAT, group_permission
+    from nebulla_admin_levels import enabled, group_permission
     if not user or user.is_bot or chat>=0: return False
-    if chat==TEST_CHAT:
+    if enabled(chat):
         return await group_permission(bot,chat,user.id,owner_only=True)
     from nebulla_call import is_chat_owner
     return await is_chat_owner(bot,chat,user)
 
 def ai_settings_denied(chat):
-    from nebulla_admin_levels import TEST_CHAT
-    return 'Змінювати налаштування через ШІ можуть лише адміністратори Nebulla 5 рівня.' if chat==TEST_CHAT else 'Змінювати налаштування може лише власник групи.'
+    from nebulla_admin_levels import enabled
+    return 'Змінювати налаштування через ШІ можуть лише адміністратори Nebulla 5 рівня.' if enabled(chat) else 'Змінювати налаштування може лише власник групи.'
 
 async def ai_settings_batch(m,question,follow):
     from nebulla_call import is_chat_owner
@@ -9577,15 +9577,15 @@ def ai_permission_explicit(question):
     return result
 
 async def ai_command_permissions_request(m,question):
-    from nebulla_admin_levels import TEST_CHAT, command_variants, command_levels, minimum_level
-    if m.chat.id!=TEST_CHAT: return False
+    from nebulla_admin_levels import enabled, command_variants, command_levels, minimum_level
+    if not enabled(m.chat.id): return False
     if not re.search(r'команд|command|доступ|прав[ао]|рівн|уров',question,re.I): return False
     if not re.search(r'змін|измен|встанов|установ|дозвол|разреш|заборон|запрет|зроб|сдел|доступ|рівн|уров|set|allow',question,re.I): return False
     if m.sender_chat or not await ai_settings_actor_allowed(m.bot,m.chat.id,m.from_user):
         await m.reply(ai_settings_denied(m.chat.id),parse_mode=None)
         return True
     variants=command_variants()
-    levels=command_levels()
+    levels=command_levels(m.chat.id)
     exact,expanded,_=ai_permission_aliases(variants,levels)
     prompt_aliases={k:sorted({w for index in (exact,expanded) for w,keys in index.items() if keys=={k}}) for k in levels}
     prompt=('Classify an explicit request to change minimum access ranks for named Nebulla commands. '
@@ -9763,16 +9763,16 @@ async def ai_settings_confirm(q:CallbackQuery):
         await q.answer()
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
     if key=='__command_permissions__':
-        from nebulla_admin_levels import TEST_CHAT, command_levels, set_command_levels, minimum_level, LOCK
-        if chat!=TEST_CHAT: return await q.answer('Недоступно.',show_alert=True)
+        from nebulla_admin_levels import enabled, command_levels, set_command_levels, minimum_level, LOCK
+        if not enabled(chat): return await q.answer('Недоступно.',show_alert=True)
         async with LOCK:
             if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
                 return await q.answer(ai_settings_denied(chat),show_alert=True)
-            current=command_levels()
+            current=command_levels(chat)
             if any(k not in current or current[k]!=old[k] or type(v) is not int or not minimum_level(k)<=v<=5 for k,v in value.items()):
                 return await q.answer('Права змінилися. Повтори запит.',show_alert=True)
             try:
-                set_command_levels(uid,value)
+                set_command_levels(uid,value,chat)
             except Exception:
                 logging.exception('AI command permission write failed')
                 return await q.answer('Не вдалося зберегти права.',show_alert=True)
