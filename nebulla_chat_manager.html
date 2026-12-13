@@ -227,6 +227,44 @@ const commandDescriptions={"/start":"Запускає бота та відкри
 let commandPolicy={},commandDraft={},commandDefaults={},commandCategories={},commandMinimums={},commandSaving=false,commandVariants={},activeCategory='Модерація',warnSaved=null,warnDraft=null;
 const commandSave=document.createElement('button');commandSave.id='commandSave';commandSave.textContent='Зберегти';commandSave.hidden=true;document.body.append(commandSave);
 const commandStyle=document.createElement('style');commandStyle.textContent='#commandSave{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:30;background:#7950c8;color:white;font-weight:700;box-shadow:0 6px 24px #0008;padding:14px 22px}#commandSave[hidden]{display:none!important}#commandRows details{border:1px solid var(--line);border-radius:14px;margin:10px 0;background:var(--panel)}#commandRows summary{cursor:pointer;padding:15px;font-weight:700}#commandRows .command-row{padding:10px 12px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}#commandRows .command-row span{overflow-wrap:anywhere}#commandRows .command-info{min-width:0}#commandRows .command-info small{display:block;color:var(--muted);font-size:11px;line-height:1.45;margin-top:5px;overflow-wrap:anywhere}#commandRows select{max-width:145px;background:#15101f;border:1px solid #55436e;border-radius:10px;color:inherit;padding:9px}#commandRows .command-reset{grid-column:1/-1;justify-self:end;padding:6px 9px;font-size:11px;color:var(--muted)}#commandSearch{width:100%;padding:12px;background:#15101f;color:inherit;border:1px solid #55436e;border-radius:10px}#commandLevels{padding-bottom:72px}';commandStyle.textContent+='.command-subtabs{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.command-subtabs button{padding:9px 10px;font-size:12px;background:#30243f}.command-subtabs button.active{background:#7950c8;color:white}.command-category{border:1px solid var(--line);border-radius:14px;overflow:hidden}';document.head.append(commandStyle);
+
+const pickerStyle=document.createElement('style');pickerStyle.textContent=`
+.n-picker-trigger{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:100px;max-width:155px;text-align:left;background:#20182e;border:1px solid #55436e;border-radius:12px;padding:11px 12px;color:#f5f0ff;transition:background .18s,transform .18s}
+.n-picker-trigger:active{transform:scale(.97);background:#38264f}.n-picker-trigger .n-arrow{color:#bba1ff;font-size:16px}
+.n-picker-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:flex-end;justify-content:center;background:#09061000;transition:background .24s;overscroll-behavior:contain}
+.n-picker-overlay[hidden]{display:none!important}.n-picker-overlay.open{background:#090610b8;backdrop-filter:blur(5px)}
+.n-picker-sheet{width:min(100%,520px);max-height:85dvh;overflow:auto;background:linear-gradient(155deg,#302244,#1b1628 65%);border:1px solid #594479;border-radius:26px 26px 0 0;padding:12px 18px calc(20px + env(safe-area-inset-bottom));box-shadow:0 -16px 70px #0007;transform:translateY(105%);opacity:.6;transition:transform .32s cubic-bezier(.18,.85,.25,1),opacity .24s}
+.n-picker-overlay.open .n-picker-sheet{transform:translateY(0);opacity:1}.n-picker-grip{width:38px;height:4px;background:#79658f;border-radius:9px;margin:0 auto 15px}
+.n-picker-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}.n-picker-head h2{margin:0;font-size:19px}.n-picker-close{padding:7px 12px;font-size:20px;background:#ffffff0b}
+.n-picker-options{display:grid;gap:7px}.n-picker-option{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#ffffff07;border:1px solid #ffffff0b;border-radius:14px;padding:12px;transition:background .18s,border .18s,transform .18s}
+.n-picker-option:active{transform:scale(.98)}.n-picker-option[aria-checked=true]{background:#8156c82d;border-color:#9673e4}.n-picker-symbol{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;background:#8860d126;color:#d0baff;font-weight:700;font-size:17px}.n-picker-copy{flex:1;min-width:0}.n-picker-copy b,.n-picker-copy small{display:block}.n-picker-copy small{margin-top:4px;font-size:11px;color:#b9adc9}.n-picker-check{width:21px;height:21px;display:grid;place-items:center;border:1px solid #79658f;border-radius:50%;color:transparent}.n-picker-option[aria-checked=true] .n-picker-check{background:#986fec;border-color:#986fec;color:white}
+@media(prefers-reduced-motion:reduce){.n-picker-overlay,.n-picker-sheet,.n-picker-option,.n-picker-trigger{transition:none!important}}
+`;document.head.append(pickerStyle);
+const pickerOverlay=document.createElement('div');pickerOverlay.className='n-picker-overlay';pickerOverlay.hidden=true;
+const pickerSheet=document.createElement('div');pickerSheet.className='n-picker-sheet';pickerSheet.setAttribute('role','dialog');pickerSheet.setAttribute('aria-modal','true');pickerSheet.setAttribute('aria-labelledby','nPickerTitle');pickerOverlay.append(pickerSheet);document.body.append(pickerOverlay);
+let pickerTrigger=null,pickerTimer=null,pickerOverflow='';
+function closeCommandPicker(){
+ if(pickerOverlay.hidden)return;pickerOverlay.classList.remove('open');if(pickerTrigger)pickerTrigger.setAttribute('aria-expanded','false');
+ clearTimeout(pickerTimer);pickerTimer=setTimeout(()=>{pickerOverlay.hidden=true;document.body.style.overflow=pickerOverflow;if(pickerTrigger?.isConnected)pickerTrigger.focus({preventScroll:true});pickerTrigger=null},matchMedia('(prefers-reduced-motion: reduce)').matches?0:320)
+}
+pickerOverlay.addEventListener('click',e=>{if(e.target===pickerOverlay)closeCommandPicker()});
+document.addEventListener('keydown',e=>{if(!pickerOverlay.hidden&&e.key==='Escape'){e.preventDefault();closeCommandPicker()}});
+function commandPicker(title,options,value,onChange){
+ const trigger=document.createElement('button');trigger.type='button';trigger.className='n-picker-trigger';trigger.disabled=commandSaving;trigger.setAttribute('aria-haspopup','dialog');trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-label',title);
+ const caption=document.createElement('span'),arrow=document.createElement('span');arrow.className='n-arrow';arrow.textContent='⌄';trigger.append(caption,arrow);
+ function update(v){value=v;caption.textContent=options.find(o=>o.value===v)?.label||String(v)}
+ update(value);
+ trigger.setPickerValue=update;
+ trigger.onclick=()=>{
+  clearTimeout(pickerTimer);pickerTrigger=trigger;trigger.setAttribute('aria-expanded','true');pickerSheet.replaceChildren();
+  const grip=document.createElement('div');grip.className='n-picker-grip';const head=document.createElement('div');head.className='n-picker-head';const heading=document.createElement('h2');heading.id='nPickerTitle';heading.textContent=title;const close=document.createElement('button');close.type='button';close.className='n-picker-close';close.textContent='×';close.setAttribute('aria-label','Закрити');close.onclick=closeCommandPicker;head.append(heading,close);pickerSheet.append(grip,head);
+  const list=document.createElement('div');list.className='n-picker-options';list.setAttribute('role','radiogroup');list.setAttribute('aria-label',title);
+  for(const opt of options){const item=document.createElement('button');item.type='button';item.className='n-picker-option';item.setAttribute('role','radio');item.setAttribute('aria-checked',String(opt.value===value));const sym=document.createElement('span');sym.className='n-picker-symbol';sym.textContent=opt.icon;const copy=document.createElement('span');copy.className='n-picker-copy';const name=document.createElement('b');name.textContent=opt.label;const info=document.createElement('small');info.textContent=opt.description;copy.append(name,info);const check=document.createElement('span');check.className='n-picker-check';check.textContent='✓';item.append(sym,copy,check);item.onclick=()=>{update(opt.value);tg?.HapticFeedback?.selectionChanged?.();closeCommandPicker();onChange(opt.value)};list.append(item)}
+  pickerSheet.append(list);if(pickerOverlay.hidden)pickerOverflow=document.body.style.overflow;document.body.style.overflow='hidden';pickerOverlay.hidden=false;requestAnimationFrame(()=>requestAnimationFrame(()=>{pickerOverlay.classList.add('open');(list.querySelector('[aria-checked=true]')||close).focus({preventScroll:true})}))
+ };
+ return trigger
+}
+const warningOptions=[{value:'none',label:'Без покарання',icon:'–',description:'Лише накопичення попереджень'},{value:'mute',label:'Мут',icon:'🔇',description:'Тимчасово заборонити повідомлення'},{value:'ban',label:'Бан',icon:'⊘',description:'Заблокувати учасника'},{value:'kick',label:'Кік',icon:'↗',description:'Виключити учасника з групи'}];
 async function commandApi(action,extra={}){
  const r=await fetch('/chat-manager/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg?.initData,chat:new URLSearchParams(location.search).get('chat'),action,...extra})});
  const data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data;
@@ -246,10 +284,9 @@ function drawCommandLevels(){
   const section=document.createElement('div');section.className='command-category';if(filter){const title=document.createElement('h3');title.textContent=category;section.append(title)}
   for(const key of visible){
    const row=document.createElement('div');row.className='command-row';const name=document.createElement('div');name.className='command-info';const title=document.createElement('span');title.textContent=key;const desc=document.createElement('small');desc.textContent=commandDescriptions[key]||'Команда Nebulla.';const variants=document.createElement('small');variants.textContent='Варіанти: '+(commandVariants[key]||[key]).join(' · ');name.append(title,desc,variants);
-   const select=document.createElement('select');select.setAttribute('aria-label',key);
-   for(let n=commandMinimums[key]||0;n<=5;n++){const option=document.createElement('option');option.value=n;option.textContent=n===0?'0 — користувач':n+' — адмін';select.append(option)}
-   select.value=commandDraft[key];select.disabled=commandSaving;select.onchange=()=>{commandDraft[key]=Number(select.value);syncCommandSave()};
-   const reset=document.createElement('button');reset.className='command-reset';reset.textContent='↺ Скинути до заводських ('+commandDefaults[key]+')';reset.disabled=commandSaving;reset.onclick=()=>{commandDraft[key]=commandDefaults[key];select.value=commandDraft[key];syncCommandSave()};
+   const options=[];for(let n=commandMinimums[key]||0;n<=5;n++)options.push({value:n,label:n===0?'0 — користувач':n+' — адмін',icon:String(n),description:n===0?'Доступно всім учасникам':'Доступно з '+n+' рівня'});
+   const select=commandPicker('Рівень доступу · '+key,options,commandDraft[key],v=>{commandDraft[key]=v;syncCommandSave()});
+   const reset=document.createElement('button');reset.className='command-reset';reset.textContent='↺ Скинути до заводських ('+commandDefaults[key]+')';reset.disabled=commandSaving;reset.onclick=()=>{commandDraft[key]=commandDefaults[key];select.setPickerValue(commandDraft[key]);syncCommandSave()};
    row.append(name,select,reset);section.append(row);
   }
   root.append(section);
@@ -263,9 +300,10 @@ function drawWarnSettings(root){
  const note=document.createElement('p');note.textContent='Автоматичне покарання після накопичення варнів. Після успішного покарання варни обнуляються.';root.append(note);
  for(const [key,label,min,max] of [['threshold','Варнів до покарання',1,100],['action','Покарання',0,0],['mute_minutes','Мут (хвилини)',1,43200],['ban_days','Бан (дні)',1,365]]){
   if(key==='mute_minutes'&&warnDraft.action!=='mute'||key==='ban_days'&&warnDraft.action!=='ban')continue;
-  const row=document.createElement('label');row.textContent=label;const input=document.createElement(key==='action'?'select':'input');
-  if(key==='action'){for(const [v,t] of [['none','Без покарання'],['mute','Мут'],['ban','Бан'],['kick','Кік']]){const o=document.createElement('option');o.value=v;o.textContent=t;input.append(o)}}else{input.type='number';input.min=min;input.max=max}
-  input.value=warnDraft[key];input.disabled=commandSaving;input.onchange=()=>{warnDraft[key]=key==='action'?input.value:Math.max(min,Math.min(max,Number(input.value)||min));if(key==='action')drawCommandLevels();else{input.value=warnDraft[key];syncCommandSave()}};row.append(input);root.append(row)
+  const row=document.createElement('label');row.textContent=label;
+  if(key==='action'){row.append(commandPicker('Автоматичне покарання',warningOptions,warnDraft.action,v=>{warnDraft.action=v;drawCommandLevels()}));root.append(row);continue}
+  const input=document.createElement('input');input.type='number';input.min=min;input.max=max;input.value=warnDraft[key];input.disabled=commandSaving;input.onchange=()=>{warnDraft[key]=Math.max(min,Math.min(max,Number(input.value)||min));input.value=warnDraft[key];syncCommandSave()};row.append(input);root.append(row)
+
  }
  const reset=document.createElement('button');reset.textContent='↺ Скинути налаштування варнів';reset.onclick=()=>{warnDraft={threshold:3,action:'ban',mute_minutes:10,ban_days:30};drawCommandLevels()};root.append(reset)
 }
