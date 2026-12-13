@@ -9009,13 +9009,54 @@ async def ai_personal_optout(m,question):
     await m.reply(await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name),parse_mode=None)
     return True
 
+# Verified manual paths, kept separate from the executable settings registry.
+_AI_MANUAL_GUIDES={
+    'spam': 'Власник групи: напиши «!налаштування чату» у групі, натисни «Відкрити налаштування», відкрий Mini App → Модерація → Антиспам. Там є перемикач захисту від флуду, кількість повідомлень, період у секундах і тривалість муту в хвилинах. Боту потрібні права видаляти повідомлення та обмежувати учасників.',
+    'ads': 'Власник групи: «!налаштування чату» → «Відкрити налаштування» → Модерація → Антиреклама. Там можна увімкнути видалення заборонених посилань, вибрати платформи, кількість попереджень до муту та його тривалість.',
+    'raid': 'Власник групи: «!налаштування чату» → «Відкрити налаштування» → Захист нових учасників → Антирейд. Там є перемикач, поріг вступів, період та опція бану. Антирейд і CAPTCHA не працюють одночасно.',
+    'captcha': 'Власник групи: «!налаштування чату» → «Відкрити налаштування» → Захист нових учасників → CAPTCHA. Там можна увімкнути CAPTCHA та встановити час проходження. Потрібна супергрупа і право бота обмежувати учасників. CAPTCHA та антирейд взаємовиключні.',
+    'approvals': 'Власник групи: «!налаштування чату» → «Відкрити налаштування» → Захист нових учасників → Схвалення тільки власником і обраними адмінами. Увімкни обмеження та вибери адміністраторів із правом запрошувати користувачів.',
+    'welcome': 'Власник групи: «!налаштування чату» → «Відкрити налаштування» → Привітання. Там є фото, текст і посилання кнопки, номер теми для привітань.',
+    'whoami': 'Адміністратор або власник групи може написати /whoamisettings у групі й вибрати потрібні категорії кнопками. Потрібно залишити хоча б одну категорію.',
+    'dare': 'Адміністратор або власник групи може написати /dare_settings у групі й перемкнути «Питання 18+ від бота».',
+    'mafia_reset': 'Адміністратор або власник групи: /game → Мафія → Налаштування → Скинути налаштування.',
+    'ai': 'Адміністратор або власник групи може використати /ai_on для увімкнення або /ai_off для вимкнення текстового ШІ. /ai_off також очищує історію.',
+}
+def ai_settings_manual_guide(question,manual_key=None):
+    if manual_key in _AI_MANUAL_GUIDES: return _AI_MANUAL_GUIDES[manual_key]
+    patterns=[
+        ('spam',r'антиспам|антифлуд|флуд|antispam|anti.?spam'),
+        ('ads',r'антиреклам|реклам|anti.?ads|заборонен\w*\s+посилан'),
+        ('raid',r'антир[ае]йд|антирейд|рейд|anti.?raid'),
+        ('captcha',r'captcha|капч|ка[пб]тч'),
+        ('approvals',r'заявк|схваленн|одобрен|approval'),
+        ('welcome',r'привітан|приветств|welcome'),
+        ('whoami',r'хто я|кто я|who.?am.?i'),
+        ('dare',r'правд\w*\s+(?:чи|или)|truth.?or.?dare'),
+        ('mafia_reset',r'маф[іи]|mafia'),
+    ]
+    for key,pattern in patterns:
+        if re.search(pattern,question,re.I): return _AI_MANUAL_GUIDES[key]
+    if re.search(r'(?:вимк|увімк|включ|выключ|відключ|отключ|enable|disable)\w*\s+(?:текстов\w*\s+)?(?:ші|ии|аи|ai)(?:\s|[.!?]|$)',question,re.I): return _AI_MANUAL_GUIDES['ai']
+    return None
+
+async def ai_settings_manual_reply(m,question,manual_key=None):
+    guide=ai_settings_manual_guide(question,manual_key)
+    if not guide:
+        fact='Я поки не можу змінити це налаштування через ШІ й не маю підтвердженої інструкції для ручної зміни.'
+        return await m.reply(await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name),parse_mode=None)
+    fact='Через ШІ це поки не налаштовується, але можна вручну.'
+    intro=await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name)
+    # Exact instructions remain visible even if the generated introduction is incomplete.
+    return await m.reply(intro+'\n\n'+guide,parse_mode=None)
+
 async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.type not in ('group','supergroup','private'):
         return False
     # Recognize explicit control requests even if the feature is not in the supported registry.
-    subject=bool(re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|captcha|капч|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
-    change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли',question,re.I))
+    subject=bool(re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|антирейд|captcha|капч|заявк|схваленн|одобрен|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
+    change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли|скинь|скинути|сброс|обери|вибери|выбери',question,re.I))
     moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
     if not ((subject and change) or moderation):
         return False
@@ -9042,7 +9083,7 @@ async def ai_settings_request(m,question):
             'The call feature cannot be turned off or on. For such a request return {"key":"unsupported_call_toggle","value":null}. '
             'call_limit integer 0..1000000 (0 means all members, positive means most recently active); questions on/off (activity questions only). '
             'Other allowed keys: '+json.dumps(_AI_SETTINGS_LABELS,ensure_ascii=False)+'; toggles '+str(list(_AI_TOGGLES))+' and dare_voting use on/off; options '+json.dumps(_AI_OPTIONS,ensure_ascii=False)+' use the indicated integer or text type and bounds; mafia phase choices '+json.dumps(_AI_MAFIA,ensure_ascii=False)+' use native JSON boolean or integer; top_ttl 0 or 5..3600 seconds; words_seconds 30/45/60/90/120; dare_replacements -1/0/1/2/3. Convert Kyiv HH:MM to minutes for morning_time. '
-            'For a clear request to change a setting that is not in the allowed registry, including global settings, moderation configuration, or unsupported features, return {"key":"unsupported","value":null}. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
+            'For a clear request to change a setting that is not in the allowed registry, including global settings, moderation configuration, or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
             'Do not interpret stopping a currently running call as disabling the feature.')
     try:
         result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],
@@ -9058,8 +9099,9 @@ async def ai_settings_request(m,question):
         return True
     if action=={'key':'none','value':None}:
         return False
-    if action=={'key':'unsupported','value':None}:
-        await say('Я поки не можу змінювати це налаштування через ШІ. Нічого не змінено. Не стверджуй, що таке налаштування є в ручному меню, якщо це невідомо.')
+    if action=={'key':'unsupported','value':None} or (isinstance(action,dict) and action.get('key')=='manual'):
+        manual_key=action.get('value')
+        await ai_settings_manual_reply(m,question,manual_key if isinstance(manual_key,str) else None)
         return True
     if not isinstance(action,dict) or set(action)!= {'key','value'} or not isinstance(action['key'],str):
         await say('Не зовсім зрозумів, що саме ти хочеш змінити. Можеш уточнити?')
@@ -9069,7 +9111,7 @@ async def ai_settings_request(m,question):
         await say('Не зовсім зрозумів, яке налаштування ти маєш на увазі. Можеш уточнити?')
         return True
     if key not in _AI_SETTINGS_LABELS:
-        await say('Я поки не можу змінювати це налаштування через ШІ. Нічого не змінено.')
+        await ai_settings_manual_reply(m,question)
         return True
     if not ai_settings_valid(key,value):
         await say('Я можу змінювати це налаштування, але запитане значення не підтримується. Нічого не змінено. Уточни інше значення.')
