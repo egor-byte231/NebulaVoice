@@ -8,7 +8,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m py_compile main.py
+      - run: python -m compileall -q main.py nebula_miniapp.py nebulla_*.py
       - run: pip install -r requirements.txt
       - name: Offline smoke tests
         env:
@@ -21,8 +21,8 @@ jobs:
           with tempfile.TemporaryDirectory() as d:
               os.chdir(d)
               import main as m
-              assert m.private_limit(123) == 10000
-              assert m.group_limit(-123) == 40000
+              assert m.private_limit(123) == 15000
+              assert m.group_limit(-123) == 60000
               assert m.group_enabled(-123)
               m.group_charge(123,m.text_day(),100)
               m.group_charge(123,m.text_day(),200)
