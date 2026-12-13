@@ -8669,6 +8669,12 @@ async def owner_call_test(m: Message):
         kinds = [getattr(e.type, 'value', e.type) for e in (sent.entities or [])]
         logging.info('Owner call test: chat=%s message=%s entities=%s', m.chat.id, sent.message_id, kinds)
 
+@dp.message(Command('aisettings_status'),F.chat.type.in_({'group','supergroup'}),F.from_user.id==OWNER)
+async def ai_settings_status(m:Message):
+    from nebulla_call import is_chat_owner
+    owner=not m.sender_chat and await is_chat_owner(m.bot,m.chat.id,m.from_user)
+    await m.reply(f'AI settings pilot\nID цієї групи: {m.chat.id}\nID тестової групи: {_AI_SETTINGS_CHAT}\nТестова група: {"так" if m.chat.id==_AI_SETTINGS_CHAT else "ні"}\nВласник групи: {"так" if owner else "ні"}',parse_mode=None)
+
 @dp.message(F.text,~F.text.startswith('/'),F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
     global load_count_wait
@@ -8748,7 +8754,9 @@ def ai_speaker_name(m):
 
 
 # Experimental natural-language settings: only the verified test group.
-_AI_SETTINGS_CHAT = -1005816672951
+_AI_SETTINGS_CHAT = int(os.getenv('AI_SETTINGS_TEST_CHAT_ID','-1005816672951'))
+
+
 _ai_settings_pending = {}
 _ai_settings_slots = asyncio.Semaphore(2)
 _AI_SETTINGS_LABELS = {
@@ -8957,7 +8965,10 @@ async def handle_ai_text(m,raw):
     question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
     if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
     if not question: return
-    if group and mentioned and not icebreaker and await ai_settings_request(m,question): return
+    if group and mentioned:
+        if m.from_user and m.from_user.id==OWNER and re.search(r'заклик|призыв|калл|call|питання|вопрос|question',question,re.I):
+            logging.info('AI settings route: chat=%s configured=%s icebreaker=%s',chat,_AI_SETTINGS_CHAT,bool(icebreaker))
+        if await ai_settings_request(m,question): return
     if ukrainian_word_feedback(question):
         return await m.reply('Можеш скинути приклад, де бот неправильно розпізнав українське слово?')
     overview_add(m,requests=1)
