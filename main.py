@@ -861,7 +861,7 @@ GROUP_RIGHTS_NOTICE = ('⚙️ Для повноцінної роботи Nebull
     '• Видаляти повідомлення.\n'
     '• Блокувати користувачів.\n'
     '• Закріплювати повідомлення — лише для функцій, де це потрібно.</blockquote>\n\n'
-    'ШІ, транскрипція голосових і кружечків та пошук музики працюють і без цих прав.')
+    'ШІ, його ліміти, транскрипція голосових і кружечків, пошук музики та топ учасників працюють і без цих прав.')
 _group_rights_cache={}
 async def nebulla_group_rights(chat, force=False):
     now=time.monotonic()
@@ -887,14 +887,20 @@ async def group_feature_gate(handler,event,data):
     if isinstance(event,Message):
         if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id or event.migrate_from_chat_id or event.successful_payment:
             return await handler(event,data)
-        if name in ('voice','music_search_command','recognition','help_command','start','limit') or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','group_ai_control','premium_offer','music_webapp_command') or module in ('music_playlists','music_karaoke','nebulla_recognition'):
             return await handler(event,data)
         if name=='text_message':
             raw=(event.text or '').strip()
             if not re.fullmatch(r'(?:!?калл|!заклик|!?анрег)(?:\s+.*)?|!?рег|!стоп',raw,re.I|re.S):
                 return await handler(event,data)
     elif isinstance(event,CallbackQuery):
-        if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+        if (event.data or '').startswith('aiset:'):
+            entry=_ai_settings_pending.get((event.data or '').split(':')[-1])
+            if entry:
+                keys=entry[5].keys() if entry[3]=='__batch__' else (entry[3],)
+                if all(k in _AI_NO_BOT_ADMIN for k in keys):
+                    return await handler(event,data)
+        if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait','socialtop:','quota_premium')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
             return await handler(event,data)
     if await nebulla_group_rights(msg.chat.id):
         return await handler(event,data)
@@ -9324,7 +9330,10 @@ def ai_settings_report(chat,key):
     keys=_AI_FAMILIES[family] if family else (key,)
     return '\n'.join(_AI_SETTINGS_LABELS[k]+': '+ai_settings_display(k,ai_settings_current(chat,k)) for k in keys)
 
+_AI_NO_BOT_ADMIN={'top','top_ttl','voice','circle','audio_min','ai_reply','ai_voice'}
 async def ai_settings_rights(bot,chat,key,value):
+    if key in _AI_NO_BOT_ADMIN:
+        return True
     if not await nebulla_group_rights(chat,force=True):
         return False
     if key=='captcha' and value and (await bot.get_chat(chat)).type!='supergroup':
