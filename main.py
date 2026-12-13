@@ -9257,6 +9257,23 @@ async def ai_settings_manual_reply(m,question,manual_key=None):
     return await m.reply(intro+'\n\n'+guide,parse_mode=None)
 
 _ai_followups={}
+def ai_followup_save(chat,mid,uid,key):
+    _ai_followups[(chat,mid)]=(time.monotonic()+900,uid,key)
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS ai_settings_followups (chat INTEGER,mid INTEGER,uid INTEGER,key TEXT,expires REAL,PRIMARY KEY(chat,mid))')
+        db.execute('DELETE FROM ai_settings_followups WHERE expires<=?',(time.time(),))
+        db.execute('INSERT OR REPLACE INTO ai_settings_followups VALUES (?,?,?,?,?)',(chat,mid,uid,key,time.time()+900))
+
+def ai_followup_get(chat,mid):
+    entry=_ai_followups.get((chat,mid))
+    if entry and entry[0]>time.monotonic(): return entry
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS ai_settings_followups (chat INTEGER,mid INTEGER,uid INTEGER,key TEXT,expires REAL,PRIMARY KEY(chat,mid))')
+        row=db.execute('SELECT uid,key,expires FROM ai_settings_followups WHERE chat=? AND mid=? AND expires>?',(chat,mid,time.time())).fetchone()
+    if row:
+        return (time.monotonic()+max(0,row[2]-time.time()),row[0],row[1])
+    return None
+
 _AI_FAMILIES={
     'antiraid':('antiraid','raid_count','raid_seconds','raid_ban'),
     'captcha':('captcha','captcha_seconds'),
@@ -9381,7 +9398,7 @@ async def ai_settings_request(m,question):
     moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
     follow=None
     if m.reply_to_message and m.from_user and not m.sender_chat:
-        entry=_ai_followups.get((m.chat.id,m.reply_to_message.message_id))
+        entry=ai_followup_get(m.chat.id,m.reply_to_message.message_id)
         if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
             follow=entry[2]
     if follow and not moderation:
@@ -9458,7 +9475,7 @@ async def ai_settings_request(m,question):
     old=ai_settings_current(chat,key)
     if old==value:
         sent=await m.reply(await ai_settings_natural_intro('same',chat,question,m.from_user.first_name)+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None)
-        _ai_followups[(chat,sent.message_id)]=(time.monotonic()+900,m.from_user.id,key)
+        ai_followup_save(chat,sent.message_id,m.from_user.id,key)
         return True
     import secrets
     now=time.monotonic()
@@ -9516,7 +9533,7 @@ async def ai_settings_confirm(q:CallbackQuery):
             return await q.answer('Не вдалося зберегти зміни.',show_alert=True)
         await q.answer()
         await q.message.edit_text(html.escape(await ai_settings_natural_intro('done',chat,question,q.from_user.first_name))+'\n\n<blockquote>'+html.escape(ai_settings_report(chat,question))+'</blockquote>\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode='HTML',reply_markup=None)
-        _ai_followups[(chat,q.message.message_id)]=(time.monotonic()+900,uid,question)
+        ai_followup_save(chat,q.message.message_id,uid,question)
         return
     if not await ai_settings_rights(q.bot,chat,key,value):
         return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
@@ -9538,7 +9555,7 @@ async def ai_settings_confirm(q:CallbackQuery):
     for identity,item in list(_ai_followups.items()):
         if item[0]<=now: _ai_followups.pop(identity,None)
     if len(_ai_followups)>=500: _ai_followups.pop(next(iter(_ai_followups)))
-    _ai_followups[(chat,q.message.message_id)]=(now+900,uid,key)
+    ai_followup_save(chat,q.message.message_id,uid,key)
 
 
 async def handle_ai_text(m,raw):
@@ -9548,7 +9565,7 @@ async def handle_ai_text(m,raw):
     chat=m.chat.id
     reply=m.reply_to_message
     if group and reply and m.from_user and not m.sender_chat and reply.from_user and reply.from_user.id==bot.id:
-        entry=_ai_followups.get((chat,reply.message_id))
+        entry=ai_followup_get(chat,reply.message_id)
         if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
             return await ai_settings_request(m,raw)
         if (reply.text or '').endswith('Щоб змінити параметри, відповідай на це повідомлення.'):

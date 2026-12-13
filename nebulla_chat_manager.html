@@ -78,12 +78,12 @@ function drawJoinProtection(data){
  for(const control of panel.querySelectorAll('[data-key]')){
    const key=control.dataset.key;
    const raidField=key==='raid_count'||key==='raid_seconds'||key==='raid_ban';
-   const available=admin&&(!raidField||Boolean(data.settings.antiraid))&&
+   const available=admin&&
      (key!=='captcha'||(info.captcha_supported&&restrict))&&
-     (key!=='captcha_seconds'||(info.captcha_supported&&restrict&&Boolean(data.settings.captcha)))&&
+     (key!=='captcha_seconds'||(info.captcha_supported&&restrict))&&
      (key!=='lock_join'||restrict||Boolean(data.settings.lock_join))&&(key!=='raid_ban'||restrict)&&(key!=='restrict_approvals'||(invite&&restrict));
    control.disabled=busy||!available;
-   if(!available&&control.type==='checkbox')control.checked=false;
+   if(control.type==='checkbox')control.checked=Boolean(data.settings[key]);
  }
  const list=el('approvalAdmins'), allowed=new Set(data.settings.approval_admins.split(',').filter(Boolean));
  const canSelectAdmins=admin&&invite&&restrict&&Boolean(data.settings.restrict_approvals);
