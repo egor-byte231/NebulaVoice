@@ -484,6 +484,9 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
+        if action in ('join_history', 'join_photo', 'join_preview', 'join_ban'):
+            from nebulla_join_history import handle
+            return await handle(self.bot, chat, payload, uid)
         if action in ('approve_all', 'decline_all'):
             try:
                 result = await protection.process_requests(self.bot, chat, approve=action == 'approve_all')
