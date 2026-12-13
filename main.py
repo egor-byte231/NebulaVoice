@@ -9388,9 +9388,9 @@ async def ai_settings_request(m,question):
     if len(_ai_settings_pending)>=100:
         return True
     token=secrets.token_hex(12)
-    preview=await ai_settings_voice(chat,ai_settings_phrase(key,value,'preview')+' Потрібне підтвердження; зміни ще не виконано.',question,m.from_user.first_name)
+    preview='Можу змінити це налаштування. Підтвердь дію нижче. Поки що нічого не змінено.'
     # Keep the exact proposed setting visible regardless of model wording.
-    sent=await m.reply(preview+'\n\n'+_AI_SETTINGS_LABELS[key]+': '+ai_settings_display(key,old)+' → '+ai_settings_display(key,value),
+    sent=await m.reply(preview+'\n\nНалаштування: '+_AI_SETTINGS_LABELS[key]+'\nПоточний стан: '+ai_settings_display(key,old)+'\nПісля підтвердження: '+ai_settings_display(key,value),
         parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text='✅ Підтвердити',callback_data='aiset:yes:'+token),
             InlineKeyboardButton(text='Скасувати',callback_data='aiset:no:'+token)]]))
