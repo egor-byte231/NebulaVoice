@@ -223,22 +223,35 @@ el('joinExecute').onclick=async()=>{
 const commandTestGroup=!readonlyView;
 el('commandLevelsTab').hidden=true;
 el('commandLevelsTab').onclick=()=>tab('commandLevels');
-let commandPolicy={};
+let commandPolicy={},commandDraft={},commandDefaults={},commandCategories={},commandMinimums={},commandSaving=false;
+const commandSave=document.createElement('button');commandSave.id='commandSave';commandSave.textContent='Зберегти';commandSave.hidden=true;document.body.append(commandSave);
+const commandStyle=document.createElement('style');commandStyle.textContent='#commandSave{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:30;background:#7950c8;color:white;font-weight:700;box-shadow:0 6px 24px #0008;padding:14px 22px}#commandSave[hidden]{display:none!important}#commandRows details{border:1px solid var(--line);border-radius:14px;margin:10px 0;background:var(--panel)}#commandRows summary{cursor:pointer;padding:15px;font-weight:700}#commandRows .command-row{padding:10px 12px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}#commandRows .command-row span{overflow-wrap:anywhere}#commandRows select{max-width:145px;background:#15101f;border:1px solid #55436e;border-radius:10px;color:inherit;padding:9px}#commandRows .command-reset{grid-column:1/-1;justify-self:end;padding:6px 9px;font-size:11px;color:var(--muted)}#commandSearch{width:100%;padding:12px;background:#15101f;color:inherit;border:1px solid #55436e;border-radius:10px}#commandLevels{padding-bottom:72px}';document.head.append(commandStyle);
 async function commandApi(action,extra={}){
  const r=await fetch('/chat-manager/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg?.initData,chat:new URLSearchParams(location.search).get('chat'),action,...extra})});
  const data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data;
 }
+function commandDirty(){return Object.fromEntries(Object.entries(commandDraft).filter(([k,v])=>v!==commandPolicy[k]))}
+function syncCommandSave(){commandSave.hidden=el('commandLevels').hidden||!Object.keys(commandDirty()).length;commandSave.disabled=commandSaving}
+new MutationObserver(syncCommandSave).observe(el('commandLevels'),{attributes:true,attributeFilter:['hidden']});
 function drawCommandLevels(){
- const root=el('commandRows');root.replaceChildren();
+ const root=el('commandRows'),open=new Set([...root.querySelectorAll('details[open]')].map(d=>d.dataset.category));root.replaceChildren();
  const filter=el('commandSearch').value.toLowerCase();
- for(const [key,level] of Object.entries(commandPolicy).filter(([k])=>k.toLowerCase().includes(filter))){
-  const row=document.createElement('label');row.textContent=key;
-  const select=document.createElement('select');
-  for(let n=0;n<=5;n++){if((key==='+адмін'||key==='-адмін')&&n===0)continue;const option=document.createElement('option');option.value=n;option.textContent=n===0?'0 — користувач':n+' — адміністратор';select.append(option)}
-  select.value=level;select.onchange=async()=>{select.disabled=true;try{const data=await commandApi('command_level_set',{key,value:Number(select.value)});commandPolicy=data.levels;el('commandStatus').textContent='Збережено: '+key;drawCommandLevels()}catch(e){el('commandStatus').textContent=e.message;select.value=commandPolicy[key]}finally{select.disabled=false}};
-  row.append(select);root.append(row);
+ for(const [category,keys] of Object.entries(commandCategories)){
+  const visible=keys.filter(k=>k.toLowerCase().includes(filter)&&Object.hasOwn(commandDraft,k));if(!visible.length)continue;
+  const section=document.createElement('details');section.dataset.category=category;section.open=Boolean(filter)||open.has(category);const title=document.createElement('summary');title.textContent=category+' · '+visible.length;section.append(title);
+  for(const key of visible){
+   const row=document.createElement('div');row.className='command-row';const name=document.createElement('span');name.textContent=key;
+   const select=document.createElement('select');select.setAttribute('aria-label',key);
+   for(let n=commandMinimums[key]||0;n<=5;n++){const option=document.createElement('option');option.value=n;option.textContent=n===0?'0 — користувач':n+' — адмін';select.append(option)}
+   select.value=commandDraft[key];select.disabled=commandSaving;select.onchange=()=>{commandDraft[key]=Number(select.value);syncCommandSave()};
+   const reset=document.createElement('button');reset.className='command-reset';reset.textContent='↺ Скинути до заводських ('+commandDefaults[key]+')';reset.disabled=commandSaving;reset.onclick=()=>{commandDraft[key]=commandDefaults[key];select.value=commandDraft[key];syncCommandSave()};
+   row.append(name,select,reset);section.append(row);
+  }
+  root.append(section);
  }
+ syncCommandSave();
 }
-async function loadCommandLevels(){try{commandPolicy=(await commandApi('command_levels')).levels;drawCommandLevels()}catch(e){el('commandStatus').textContent=e.message}}
+async function loadCommandLevels(){try{if(Object.keys(commandDirty()).length){drawCommandLevels();return}const data=await commandApi('command_levels');commandPolicy=data.levels;commandDraft={...data.levels};commandDefaults=data.defaults;commandCategories=data.categories;commandMinimums=data.minimums;drawCommandLevels()}catch(e){el('commandStatus').textContent=e.message}}
+commandSave.onclick=async()=>{if(commandSaving)return;commandSaving=true;drawCommandLevels();try{const data=await commandApi('command_levels_save',{changes:commandDirty()});commandPolicy=data.levels;commandDraft={...data.levels};el('commandStatus').textContent='✓ Зміни збережено'}catch(e){el('commandStatus').textContent=e.message}finally{commandSaving=false;drawCommandLevels()}};
 el('commandSearch').oninput=drawCommandLevels;
 </script></body></html>
