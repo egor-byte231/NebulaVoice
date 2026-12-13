@@ -85,6 +85,33 @@ def snapshot_for(chat, owner, token):
     return item[3]
 
 
+def failure_reason(exc):
+    if isinstance(exc, TelegramRetryAfter):
+        return 'Telegram тимчасово обмежив запити.'
+    msg=str(getattr(exc,'message','')).casefold()
+    if any(x in msg for x in ('user not found','user_id_invalid','user id invalid','participant_id_invalid','peer_id_invalid','peer id invalid','member not found','participant not found')):
+        return 'Користувача не знайдено або Telegram не розпізнає його ID.'
+    if any(x in msg for x in ('user_not_participant','not a member','not a participant')):
+        return 'Користувач уже не перебуває у групі.'
+    if any(x in msg for x in ('user_deactivated','user is deactivated','input_user_deactivated')):
+        return 'Акаунт видалено або деактивовано.'
+    if any(x in msg for x in ('not enough rights','chat_admin_required','administrator','not enough permissions','forbidden')):
+        return 'Недостатньо прав або користувач захищений правами адміністратора.'
+    return 'Telegram не дозволив виконати дію.' if isinstance(exc,TelegramAPIError) else 'Технічна помилка перевірки або блокування.'
+
+
+def current_member_reason(member):
+    if member.status in ('creator','administrator'):
+        return 'Власник або адміністратор групи.'
+    if member.status == 'kicked':
+        return 'Користувач уже заблокований.'
+    if member.status == 'left' or (member.status=='restricted' and not member.is_member):
+        return 'Користувач уже не перебуває у групі.'
+    if member.status not in ('member','restricted'):
+        return 'Користувач не є активним учасником групи.'
+    return None
+
+
 async def handle(bot, chat, payload, owner):
     action = payload['action']
     if action == 'join_sync':
@@ -152,27 +179,36 @@ async def handle(bot, chat, payload, owner):
         if snapshot is None: return error('Спочатку завантажте вступи з Telegram.',409)
         candidates=[r for r in snapshot if r['joined'] is not None and r['joined']>=cutoff and int(r['id']) not in admins|exceptions|{owner,bot.id}]
         # Resolve username exceptions against live membership; never silently ignore an unknown exception.
+        pre_skips=[]
         if names:
             found=set()
+            checked=[]
             for row in candidates:
                 try:
                     member=await bot.get_chat_member(chat,int(row['id']))
-                except TelegramAPIError:
-                    return error('Не вдалося перевірити username винятків. Використайте ID або повторіть спробу.',409)
+                except Exception as exc:
+                    pre_skips.append(dict(id=row['id'],name=row['name'],reason=failure_reason(exc)))
+                    logging.warning('Bulk preview skipped chat=%s user=%s: %s',chat,row['id'],type(exc).__name__)
+                    continue
+                reason=current_member_reason(member)
+                if reason:
+                    pre_skips.append(dict(id=row['id'],name=row['name'],reason=reason))
+                    continue
+                checked.append(row)
                 username=(member.user.username or '').casefold()
                 if username in names:
                     found.add(username)
                     exceptions.add(int(row['id']))
-            if names-found:
-                return error('Не знайдено серед кандидатів: '+', '.join('@'+x for x in sorted(names-found))+'. Використайте ID або видаліть зайві username.',409)
+            # Unverified accounts were excluded; all remaining candidates were checked live.
+            candidates=checked
         rows=[r for r in candidates if int(r['id']) not in exceptions]
         now=time.monotonic()
         for key,value in list(PREVIEWS.items()):
             if value[0]<now: PREVIEWS.pop(key,None)
         if len(PREVIEWS)>=100: return error('Забагато запитів. Спробуйте пізніше.',409)
         token=secrets.token_urlsafe(24)
-        PREVIEWS[token]=(now+300,chat,owner,rows)
-        return web.json_response(dict(token=token,total=len(rows),rows=rows[:100]))
+        PREVIEWS[token]=(now+300,chat,owner,rows,pre_skips)
+        return web.json_response(dict(token=token,total=len(rows),rows=rows[:100],details=pre_skips))
     if action=='join_ban':
         token=payload.get('token')
         if not isinstance(token,str): return error('Некоректне підтвердження.')
@@ -181,28 +217,50 @@ async def handle(bot, chat, payload, owner):
             return error('Підтвердження застаріло. Оновіть список.',409)
         if BULK_LOCK.locked(): return error('Інша операція блокування вже триває.',409)
         PREVIEWS.pop(token,None)
-        counts=dict(done=0,skipped=0,failed=0)
+        details=list(preview[4])
+        counts=dict(done=0,skipped=len(details),failed=0)
         async with BULK_LOCK:
             for row in preview[3]:
-                uid=int(row['id'])
                 try:
+                    uid=int(row['id'])
                     current=await bot.get_chat_member(chat,uid)
-                    if current.status not in ('member','restricted') or (current.status=='restricted' and not current.is_member):
+                    reason=current_member_reason(current)
+                    if reason:
                         counts['skipped']+=1
+                        details.append(dict(id=row['id'],name=row['name'],reason=reason))
                         continue
                     try:
                         ok=await bot.ban_chat_member(chat,uid)
                     except TelegramRetryAfter as e:
+                        if e.retry_after>30:
+                            raise
                         await asyncio.sleep(e.retry_after+0.25)
                         ok=await bot.ban_chat_member(chat,uid)
-                    counts['done' if ok else 'failed']+=1
-                except TelegramAPIError:
-                    counts['failed']+=1
-                await asyncio.sleep(.1)
+                    if ok:
+                        counts['done']+=1
+                    else:
+                        counts['failed']+=1
+                        details.append(dict(id=row['id'],name=row['name'],reason='Telegram не підтвердив блокування.'))
+                except Exception as exc:
+                    reason=failure_reason(exc)
+                    if reason.startswith(('Користувача не знайдено','Користувач уже','Акаунт видалено')):
+                        counts['skipped']+=1
+                    else:
+                        counts['failed']+=1
+                    details.append(dict(id=row['id'],name=row['name'],reason=reason))
+                    logging.warning('Bulk ban skipped chat=%s user=%s: %s',chat,row['id'],type(exc).__name__)
+                finally:
+                    await asyncio.sleep(.1)
             try:
                 await bot.send_message(chat, '🛡 Масове блокування нових учасників завершено.\n'
                     f"Заблоковано назавжди: {counts['done']}\nПропущено: {counts['skipped']}\nПомилок: {counts['failed']}")
+                for offset in range(0,len(details),15):
+                    lines=['Не вдалося заблокувати:']
+                    for item in details[offset:offset+15]:
+                        lines.append(f"{item['name'][:120]} (ID {item['id']}) — {item['reason']}")
+                    await bot.send_message(chat,'\n'.join(lines),parse_mode=None)
             except TelegramAPIError:
-                pass
+                logging.exception('Could not send bulk ban report in %s',chat)
+        counts['details']=details
         return web.json_response(counts)
     return error('Невідома дія.')
