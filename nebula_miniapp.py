@@ -415,6 +415,10 @@ class MiniApp:
 
     async def chat_manager_allowed(self, uid, chat):
         if chat>=0: return False
+        from nebulla_admin_levels import TEST_CHAT, user_level
+        if chat==TEST_CHAT:
+            try: return await user_level(self.bot,chat,uid)==5
+            except Exception: raise ChatOwnerCheckUnavailable() from None
         try:
             member=await self.bot.get_chat_member(chat,uid)
             return member.status=='creator'
@@ -537,6 +541,13 @@ class MiniApp:
             if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
+        from nebulla_admin_levels import TEST_CHAT, command_levels, set_command_level
+        if action in ('command_levels','command_level_set'):
+            if readonly or chat!=TEST_CHAT: raise web.HTTPForbidden()
+            if action=='command_level_set':
+                try: set_command_level(uid,payload.get('key'),payload.get('value'))
+                except ValueError as exc: return web.json_response({'error':str(exc)},status=400)
+            return web.json_response({'levels':command_levels()})
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
