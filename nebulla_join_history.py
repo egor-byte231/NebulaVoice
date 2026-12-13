@@ -65,8 +65,32 @@ async def fetch_telegram_rows(chat):
     return rows
 
 
-def merged_rows(remote, local):
-    result = {r['id']: dict(r, source='nebulla') for r in local}
+def persist_telegram_rows(chat, remote):
+    now=time.time()
+    with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS mtproto_join_history (
+            chat INTEGER NOT NULL,user_id INTEGER NOT NULL,name TEXT NOT NULL,username TEXT,
+            joined REAL,first_seen REAL NOT NULL,last_seen REAL NOT NULL,
+            PRIMARY KEY(chat,user_id))""")
+        db.executemany("""INSERT INTO mtproto_join_history
+            (chat,user_id,name,username,joined,first_seen,last_seen) VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(chat,user_id) DO UPDATE SET
+            name=excluded.name,username=excluded.username,
+            joined=COALESCE(excluded.joined,mtproto_join_history.joined),
+            last_seen=excluded.last_seen""",
+            [(chat,int(r['id']),r['name'],r['username'],r['joined'],now,now)
+             for r in remote.values()])
+        return [dict(id=str(uid),name=name,username=username,joined=joined,source='telegram')
+                for uid,name,username,joined in db.execute(
+                    'SELECT user_id,name,username,joined FROM mtproto_join_history WHERE chat=?',(chat,))]
+
+
+def merged_rows(remote, local, stored):
+    result = {r['id']: dict(r) for r in stored}
+    for r in local:
+        previous=result.get(r['id'])
+        if previous is None or previous['joined'] is None or (r['joined'] is not None and r['joined']>=previous['joined']):
+            result[r['id']]=dict(r,source='nebulla')
     for uid, row in remote.items():
         previous = result.get(uid)
         result[uid] = dict(row)
@@ -122,15 +146,20 @@ async def handle(bot, chat, payload, owner):
             except Exception:
                 logging.exception('MTProto join sync failed for chat %s',chat)
                 return error('Не вдалося завантажити вступи з Telegram. Повторіть спробу.',503)
+        try:
+            stored=persist_telegram_rows(chat,remote)
+        except sqlite3.Error:
+            logging.exception('Could not persist MTProto history for chat %s',chat)
+            return error('Не вдалося зберегти список у базі. Повторіть спробу.',503)
         local = query_rows(chat)
-        rows = merged_rows(remote, local)
+        rows = merged_rows(remote, local, stored)
         now=time.monotonic()
         for key,item in list(SNAPSHOTS.items()):
             if item[0]<now or item[1:3]==(chat,owner): SNAPSHOTS.pop(key,None)
         if len(SNAPSHOTS)>=50: SNAPSHOTS.pop(next(iter(SNAPSHOTS)))
         token=secrets.token_urlsafe(24)
         SNAPSHOTS[token]=(now+SNAPSHOT_TTL,chat,owner,rows)
-        return web.json_response(dict(token=token,total=len(rows),telegram=len(remote),local_only=sum(r['id'] not in remote for r in local),unknown=sum(r['joined'] is None for r in rows)))
+        return web.json_response(dict(token=token,total=len(rows),telegram=len(remote),local_only=sum(r['id'] not in remote for r in rows),stored_total=len(stored),unknown=sum(r['joined'] is None for r in rows)))
     if action == 'join_history':
         rows = snapshot_for(chat,owner,payload.get('snapshot'))
         if rows is None: return error('Спочатку завантажте вступи з Telegram.',409)
