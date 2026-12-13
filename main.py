@@ -8652,11 +8652,8 @@ async def owner_call_test(m: Message):
         return await m.reply('Не вдалося отримати учасників тестової групи.')
     finally:
         await client.disconnect()
-    from nebulla_call import ensure_call_preferences
-    with db:
-        ensure_call_preferences(db)
-    excluded = {row[0] for row in db.execute(
-        'SELECT user_id FROM nebulla_call_optout WHERE chat_id=?', (m.chat.id,))}
+    from nebulla_call import opted_out
+    excluded=opted_out(db,m.chat.id)
     ids = list(dict.fromkeys(u.id for u in users if not u.bot and not u.deleted and u.id not in excluded))
     if not ids:
         return await m.reply('Немає учасників для тесту.')
@@ -8699,7 +8696,7 @@ async def text_message(m:Message):
         if match:
             from nebulla_call import run_call
             return await run_call(m,match.group(1) or '',db)
-        if raw.strip().casefold() in {'рег','анрег','!рег','!анрег'}:
+        if re.fullmatch(r'!?рег|!?анрег(?:\s+.*)?',raw.strip(),re.I):
             return await m.reply('Для особистих налаштувань згадок напиши від свого профілю.')
         if raw.casefold()=='бот':
             return await m.reply('Тут! 💜')
@@ -8711,9 +8708,15 @@ async def text_message(m:Message):
     
     raw=m.text or ''
     call_match = re.fullmatch(r'(?:!?калл|!заклик)(?:\s+(.*))?', raw.strip(), re.I | re.S)
-    if group and raw.strip().casefold() in {'рег', 'анрег', '!рег', '!анрег'}:
-        from nebulla_call import set_call_preference
-        return await set_call_preference(m, db, raw.strip().casefold().lstrip('!') == 'рег')
+    preference=re.fullmatch(r'!?рег|!?анрег(?:\s+(.*))?',raw.strip(),re.I)
+    if group and preference:
+        from nebulla_call import set_call_preference,parse_optout_duration
+        duration=preference.group(1)
+        try:
+            seconds=parse_optout_duration(duration) if duration else None
+        except ValueError:
+            return await m.reply('Вкажи час, наприклад: анрег 30 хвилин, анрег 2 години або анрег 3 дні. Максимум — 365 днів.')
+        return await set_call_preference(m,db,raw.strip().casefold().lstrip('!')=='рег',seconds)
     if group and raw.strip().casefold() == '!стоп':
         from nebulla_call import stop_call
         return await stop_call(m, db)
@@ -8956,6 +8959,26 @@ async def ai_settings_voice(chat,fact,question='',name=''):
         logging.warning('AI settings conversational reply unavailable')
     return fact
 
+async def ai_personal_optout(m,question):
+    # Personal preference, never an action on another user's account.
+    if m.chat.id!=_AI_SETTINGS_CHAT or not m.from_user or m.from_user.is_bot or m.sender_chat:
+        return False
+    if not re.search(r'(?<!\w)анрег(?!\w)',question,re.I): return False
+    # Deliberately accept only explicit self-directed requests, not quoted or hypothetical instructions.
+    pattern=r'(?:дай|зроби|постав|встанови|оформи|увімкни|выдай|сделай|поставь|установи|включи)\s+(?:мені|мне)\s+анрег(?:\s+на)?(?:\s+(.+?))?[.!]?'
+    match=re.fullmatch(pattern,question.strip(),re.I)
+    if not match: return False
+    from nebulla_call import parse_optout_duration,update_call_preference,optout_duration_label
+    try:
+        seconds=parse_optout_duration(match.group(1)) if match.group(1) else None
+    except ValueError:
+        await m.reply('На скільки саме? Наприклад, на 2 години або 30 хвилин.')
+        return True
+    update_call_preference(db,m.chat.id,m.from_user.id,False,seconds)
+    fact=('Анрег встановлено лише для тебе до наступного повідомлення у чаті' + (' або до завершення '+optout_duration_label(seconds)+', залежно від того, що раніше.' if seconds else '.'))
+    await m.reply(await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name),parse_mode=None)
+    return True
+
 async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.id!=_AI_SETTINGS_CHAT or m.chat.type not in ('group','supergroup'):
@@ -9120,6 +9143,7 @@ async def handle_ai_text(m,raw):
         settings_question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
         if named:
             settings_question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',settings_question,flags=re.I).strip()
+        if settings_question and await ai_personal_optout(m,settings_question): return
         if settings_question and await ai_settings_request(m,settings_question): return
     if group and not (mentioned or icebreaker):
         if not replied: return

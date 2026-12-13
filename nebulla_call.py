@@ -53,25 +53,55 @@ _EMOJI = "🌸 🐈 🍒 🦋 🍀 🐼 🍓 🐬 🌙 🐝 🐸 🍉 🦊 🐢 
 def ensure_call_preferences(db):
     db.execute("""CREATE TABLE IF NOT EXISTS nebulla_call_optout (
         chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        expires_at REAL,
         PRIMARY KEY (chat_id, user_id)
     )""")
+    if 'expires_at' not in {row[1] for row in db.execute('PRAGMA table_info(nebulla_call_optout)')}:
+        db.execute('ALTER TABLE nebulla_call_optout ADD COLUMN expires_at REAL')
 
+def opted_out(db,chat):
+    with db:
+        ensure_call_preferences(db)
+        db.execute('DELETE FROM nebulla_call_optout WHERE chat_id=? AND expires_at IS NOT NULL AND expires_at<=?',(chat,time.time()))
+        return {row[0] for row in db.execute('SELECT user_id FROM nebulla_call_optout WHERE chat_id=?',(chat,))}
 
-async def set_call_preference(message, db, enabled):
-    if not message.from_user or message.from_user.is_bot or message.sender_chat:
-        return
-    chat_id, user_id = message.chat.id, message.from_user.id
+def parse_optout_duration(text):
+    import re
+    match=re.fullmatch(r'\s*(\d{1,6})\s*(хв(?:илин[аиу]?)?|мин(?:ут[аыу]?)?|год(?:ин[аиу]?)?|час(?:а|ов)?|день|дні|днів|дня|дней|сутки|суток|[mhd])\s*',text.casefold())
+    if not match: raise ValueError('duration')
+    amount=int(match.group(1))
+    unit=match.group(2)
+    multiplier=60 if unit.startswith(('хв','мин')) or unit=='m' else 3600 if unit.startswith(('год','час')) or unit=='h' else 86400
+    seconds=amount*multiplier
+    if not 60<=seconds<=365*86400: raise ValueError('duration')
+    return seconds
+
+def optout_duration_label(seconds):
+    if seconds%86400==0: return f'{seconds//86400} дн.'
+    if seconds%3600==0: return f'{seconds//3600} год.'
+    return f'{seconds//60} хв.'
+
+def update_call_preference(db,chat,user,enabled,seconds=None):
+    if seconds is not None and (type(seconds) is not int or not 60<=seconds<=365*86400):
+        raise ValueError('duration')
     with db:
         ensure_call_preferences(db)
         if enabled:
-            db.execute("DELETE FROM nebulla_call_optout WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+            db.execute("DELETE FROM nebulla_call_optout WHERE chat_id=? AND user_id=?", (chat,user))
         else:
-            db.execute("INSERT OR IGNORE INTO nebulla_call_optout VALUES (?, ?)", (chat_id, user_id))
+            db.execute("INSERT OR REPLACE INTO nebulla_call_optout (chat_id,user_id,expires_at) VALUES (?,?,?)", (chat,user,time.time()+seconds if seconds is not None else None))
+
+async def set_call_preference(message, db, enabled, seconds=None):
+    if not message.from_user or message.from_user.is_bot or message.sender_chat:
+        return
+    update_call_preference(db,message.chat.id,message.from_user.id,enabled,seconds)
     name = message.from_user.first_name
     if enabled:
         await message.reply(f"🔔 {name}, тебе знову включено до загальних закликів!", parse_mode=None)
+    elif seconds is not None:
+        await message.reply(f"🔕 {name}, не тегатиму тебе протягом {optout_duration_label(seconds)} або до твого наступного повідомлення в цьому чаті — залежно від того, що станеться раніше.",parse_mode=None)
     else:
-        await message.reply(f"🔕 {name}, тебе не згадуватимуть до твого наступного повідомлення в цьому чаті.\n\nПісля наступного повідомлення згадки відновляться автоматично. Також можеш написати «рег».", parse_mode=None)
+        await message.reply(f"🔕 {name}, тебе не згадуватимуть до твого наступного повідомлення в цьому чаті. Також можеш написати «рег».", parse_mode=None)
 
 
 async def report_call(message, status, count, target, batches, errors, elapsed):
@@ -173,9 +203,7 @@ async def run_call(message, text, db):
                                  if not u.bot and not u.deleted))
         with db:
             ensure_call_preferences(db)
-        excluded = {row[0] for row in db.execute(
-            "SELECT user_id FROM nebulla_call_optout WHERE chat_id=?", (chat_id,)
-        )}
+        excluded = opted_out(db,chat_id)
         ids = [uid for uid in ids if uid not in excluded]
         if cfg['limit']:
             recent = {row[0]: row[1] for row in db.execute(
@@ -213,9 +241,7 @@ async def run_call(message, text, db):
         for start in range(0, len(ids), cfg['batch']):
             if event.is_set():
                 return
-            excluded = {row[0] for row in db.execute(
-                "SELECT user_id FROM nebulla_call_optout WHERE chat_id=?", (chat_id,)
-            )}
+            excluded = opted_out(db,chat_id)
             batch = [uid for uid in ids[start:start + cfg['batch']] if uid not in excluded]
             if not batch:
                 continue
@@ -413,7 +439,8 @@ async def observe(message, db):
     with db:
         db.execute("INSERT OR REPLACE INTO nebulla_call_activity VALUES (?,?,?)",(chat,user,time.time()))
         ensure_call_preferences(db)
-        if (message.text or "").strip().casefold() not in ("анрег", "!анрег"):
+        import re
+        if not re.fullmatch(r'!?анрег(?:\s+.*)?', (message.text or "").strip(),re.I):
             db.execute("DELETE FROM nebulla_call_optout WHERE chat_id=? AND user_id=?", (chat,user))
     pending=_pending.get((chat,user))
     if not pending or not message.text:
