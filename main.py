@@ -9013,9 +9013,11 @@ async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.type not in ('group','supergroup','private'):
         return False
-    if not re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b',question,re.I):
-        return False
-    if not re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change',question,re.I):
+    # Recognize explicit control requests even if the feature is not in the supported registry.
+    subject=bool(re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|captcha|капч|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
+    change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли',question,re.I))
+    moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
+    if not ((subject and change) or moderation):
         return False
     async def say(fact):
         return await m.reply(await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name if m.from_user and not m.sender_chat else ''),parse_mode=None)
@@ -9023,17 +9025,11 @@ async def ai_settings_request(m,question):
         await say('Напиши мені зі свого особистого профілю, щоб я міг перевірити твої права.')
         return True
     # Block moderation language before the model; the executor has no moderation functions.
-    if re.search(r'забан|бань|банити|блокув|кик|кік|вигна|выгна|покин|leave|kick|ban\b|mute|мут|перезапус|restart|видай|выдай|признач|назнач',question,re.I):
-        await say('Я можу допомогти з налаштуваннями, але не виконую такі дії.')
+    if moderation:
+        await say('Я не можу виконувати цю дію через ШІ. Нічого не змінено.')
         return True
     from nebulla_call import is_chat_owner
     chat=m.chat.id
-    if m.chat.type=='private':
-        await say('Це налаштування групи. Напиши мені в потрібній групі або відкрий її меню налаштувань; у приватному чаті я не змінюю налаштування груп.')
-        return True
-    if not await is_chat_owner(m.bot,chat,m.from_user):
-        await say('Я б допоміг, але змінювати ці налаштування може лише власник групи.')
-        return True
     api_key=os.getenv('GROQ_API_KEY_1') or os.getenv('GROQ_API_KEY_2')
     day=text_day()
     if not api_key or mini_daily_limit(chat)-group_used(chat,day)<1000:
@@ -9046,7 +9042,7 @@ async def ai_settings_request(m,question):
             'The call feature cannot be turned off or on. For such a request return {"key":"unsupported_call_toggle","value":null}. '
             'call_limit integer 0..1000000 (0 means all members, positive means most recently active); questions on/off (activity questions only). '
             'Other allowed keys: '+json.dumps(_AI_SETTINGS_LABELS,ensure_ascii=False)+'; toggles '+str(list(_AI_TOGGLES))+' and dare_voting use on/off; options '+json.dumps(_AI_OPTIONS,ensure_ascii=False)+' use the indicated integer or text type and bounds; mafia phase choices '+json.dumps(_AI_MAFIA,ensure_ascii=False)+' use native JSON boolean or integer; top_ttl 0 or 5..3600 seconds; words_seconds 30/45/60/90/120; dare_replacements -1/0/1/2/3. Convert Kyiv HH:MM to minutes for morning_time. '
-            'If ambiguous, unsupported, or not a direct request return {"key":"none","value":null}. '
+            'For a clear request to change a setting that is not in the allowed registry, including global settings, moderation configuration, or unsupported features, return {"key":"unsupported","value":null}. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
             'Do not interpret stopping a currently running call as disabling the feature.')
     try:
         result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],
@@ -9060,10 +9056,30 @@ async def ai_settings_request(m,question):
     if action=={'key':'unsupported_call_toggle','value':None}:
         await say('Повністю вимкнути заклики не можна. Можу обмежити запуск заклику лише власником групи.')
         return True
-    if not isinstance(action,dict) or set(action)!= {'key','value'} or not isinstance(action['key'],str) or not ai_settings_valid(action['key'],action['value']):
+    if action=={'key':'none','value':None}:
+        return False
+    if action=={'key':'unsupported','value':None}:
+        await say('Я поки не можу змінювати це налаштування через ШІ. Нічого не змінено. Не стверджуй, що таке налаштування є в ручному меню, якщо це невідомо.')
+        return True
+    if not isinstance(action,dict) or set(action)!= {'key','value'} or not isinstance(action['key'],str):
         await say('Не зовсім зрозумів, що саме ти хочеш змінити. Можеш уточнити?')
         return True
     key,value=action['key'],action['value']
+    if key=='clarify':
+        await say('Не зовсім зрозумів, яке налаштування ти маєш на увазі. Можеш уточнити?')
+        return True
+    if key not in _AI_SETTINGS_LABELS:
+        await say('Я поки не можу змінювати це налаштування через ШІ. Нічого не змінено.')
+        return True
+    if not ai_settings_valid(key,value):
+        await say('Я можу змінювати це налаштування, але запитане значення не підтримується. Нічого не змінено. Уточни інше значення.')
+        return True
+    if m.chat.type=='private':
+        await say('Це налаштування групи. Напиши мені в потрібній групі; у приватному чаті я не змінюю налаштування груп.')
+        return True
+    if not await is_chat_owner(m.bot,chat,m.from_user):
+        await say('Я б допоміг, але змінювати ці налаштування може лише власник групи.')
+        return True
     old=ai_settings_current(chat,key)
     if old==value:
         await say(ai_settings_phrase(key,value,'same'))
