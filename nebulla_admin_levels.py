@@ -31,6 +31,38 @@ def stored(db,uid):
     row=db.execute('SELECT level FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(TEST_CHAT,uid)).fetchone()
     return row[0] if row else 0
 
+def effective_level(db, member):
+    # The current Telegram owner is always level 5, never a stored rank.
+    if member.status == 'creator':
+        return 5
+    if member.status == 'administrator':
+        return stored(db, member.user.id)
+    return 0
+
+def hierarchy_allows(db, actor, target):
+    if target.status == 'creator' or actor.user.id == target.user.id:
+        return False
+    if actor.status == 'creator':
+        return True
+    rank = effective_level(db, actor)
+    if target.status == 'administrator' and not effective_level(db, target):
+        return False
+    return rank > effective_level(db, target)
+
+async def can_punish(bot, chat_id, actor_id, target_id):
+    """Test-group hierarchy guard for administrator-issued punishments."""
+    if chat_id != TEST_CHAT:
+        return True
+    try:
+        actor = await bot.get_chat_member(chat_id, actor_id)
+        target = await bot.get_chat_member(chat_id, target_id)
+        with closing(sqlite3.connect('state.db', timeout=5)) as db:
+            schema(db)
+            return hierarchy_allows(db, actor, target)
+    except Exception:
+        logging.exception('Unable to verify test-group moderation hierarchy')
+        return False
+
 def mention(user):
     return '<a href="tg://user?id='+str(user.id)+'">'+html.escape(user.full_name)+'</a>'
 
@@ -78,7 +110,7 @@ async def admin_levels_command(message):
                 schema(db)
                 actor=await message.bot.get_chat_member(TEST_CHAT,message.from_user.id)
                 owner=actor.status=='creator'
-                rank=6 if owner else stored(db,actor.user.id) if actor.status=='administrator' else 0
+                rank=effective_level(db,actor)
                 if not rank: return await message.reply('Недостатньо прав. Потрібен рівень адміністратора Nebulla.')
                 target=await target_user(message,db,arg)
                 uid=target.user.id
@@ -86,12 +118,12 @@ async def admin_levels_command(message):
                     return await message.reply('Не можна змінювати власний рівень, власника групи або ботів.')
                 if target.status in ('left','kicked','restricted'):
                     return await message.reply('Користувач має бути звичайним учасником або адміністратором групи без обмежень.')
-                old=stored(db,uid) if target.status=='administrator' else 0
+                old=effective_level(db,target)
                 if target.status=='administrator' and not getattr(target,'can_be_edited',False):
                     return await message.reply('Telegram не дозволяє боту змінювати права цього адміністратора.')
                 if target.status=='administrator' and not old and not owner:
                     return await message.reply('Адміністратора без рівня може налаштувати лише власник групи.')
-                if rank<=old or rank<=level:
+                if not hierarchy_allows(db, actor, target) or (not owner and rank<=level):
                     return await message.reply('Можна керувати лише адміністраторами нижчого рівня та призначати рівень нижче свого.')
                 if not add and target.status!='administrator':
                     return await message.reply('Цей користувач не є адміністратором.')
