@@ -221,28 +221,21 @@ async def run_call(message, text, db):
     started = False
     try:
         stage = "Підключення MTProto та отримання учасників"
-        from telethon import TelegramClient
-        from telethon.sessions import MemorySession
+        from nebulla_mtproto_members import collect_members, persist_telegram_rows
         from telethon.errors import FloodWaitError
-        client = TelegramClient(
-            MemorySession(), int(os.environ["TELEGRAM_API_ID"]),
-            os.environ["TELEGRAM_API_HASH"], receive_updates=False, flood_sleep_threshold=0,
-        )
         try:
-            while True:
-                try:
-                    await client.start(bot_token=os.environ["BOT_TOKEN"])
-                    users = await client.get_participants(chat_id)
-                    break
-                except FloodWaitError as exc:
-                    errors.append(call_error("MTProto FloodWait",exc))
-                    if exc.seconds > 30:
-                        status = "Завершено через обмеження Telegram"
-                        return
-                    if await wait_or_stop(event, exc.seconds + 1):
-                        return
-        finally:
-            await client.disconnect()
+            users,member_rows=await collect_members(message.bot,chat_id,'call',stop=event)
+        except FloodWaitError as exc:
+            errors.append(call_error("MTProto FloodWait",exc))
+            status="Завершено через обмеження Telegram"
+            return
+        if users is None:
+            return
+        try:
+            persist_telegram_rows(chat_id,member_rows)
+        except Exception as exc:
+            errors.append(call_error("Збереження історії учасників",exc))
+            logging.exception("Call participant history persistence failed")
         ids = list(dict.fromkeys(u.id for u in users
                                  if not u.bot and not u.deleted))
         with db:

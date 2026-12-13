@@ -41,61 +41,7 @@ def query_rows(chat, cutoff=None):
 def error(message, status=400):
     return web.json_response({'error':message},status=status)
 
-async def fetch_telegram_rows(chat):
-    from telethon import TelegramClient
-    from telethon.sessions import MemorySession
-    from telethon.errors import FloodWaitError
-    from telethon.tl.types import ChannelParticipant, ChannelParticipantSelf, ChatParticipant
-    client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
-                            os.environ['TELEGRAM_API_HASH'], receive_updates=False,
-                            flood_sleep_threshold=0)
-    rows = {}
-    try:
-        # Same collection method and short FloodWait handling as nebulla_call.py.
-        for attempt in range(3):
-            try:
-                await client.start(bot_token=os.environ['BOT_TOKEN'])
-                users = await client.get_participants(chat)
-                break
-            except FloodWaitError as exc:
-                if exc.seconds > 30 or attempt == 2:
-                    raise
-                await asyncio.sleep(exc.seconds + 1)
-        for user in users:
-            if getattr(user, 'bot', False) or getattr(user, 'deleted', False):
-                continue
-            participant = getattr(user, 'participant', None)
-            # Admin dates may refer to promotion rather than joining.
-            date = getattr(participant, 'date', None) if isinstance(participant, (ChannelParticipant, ChannelParticipantSelf, ChatParticipant)) else None
-            rows[str(user.id)] = dict(id=str(user.id),
-                name=' '.join(filter(None, (user.first_name, user.last_name))) or str(user.id),
-                username=user.username, joined=date.timestamp() if date else None, source='telegram')
-        logging.info('Join MTProto chat=%s raw=%s eligible=%s reported_total=%s known_dates=%s',
-                     chat,len(users),len(rows),getattr(users,'total',None),
-                     sum(row['joined'] is not None for row in rows.values()))
-    finally:
-        await client.disconnect()
-    return rows
-
-
-def persist_telegram_rows(chat, remote):
-    now=time.time()
-    with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS mtproto_join_history (
-            chat INTEGER NOT NULL,user_id INTEGER NOT NULL,name TEXT NOT NULL,username TEXT,
-            joined REAL,first_seen REAL NOT NULL,last_seen REAL NOT NULL,
-            PRIMARY KEY(chat,user_id))""")
-        db.executemany("""INSERT INTO mtproto_join_history
-            (chat,user_id,name,username,joined,first_seen,last_seen) VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(chat,user_id) DO UPDATE SET
-            name=excluded.name,username=excluded.username,
-            joined=COALESCE(excluded.joined,mtproto_join_history.joined),
-            last_seen=excluded.last_seen""",
-            [(chat,int(r['id']),r['name'],r['username'],r['joined'],now,now)
-             for r in remote.values()])
-        return [dict(id=str(uid),name=name,username=username,joined=joined,source='telegram')
-                for uid,name,username,joined in db.execute(
-                    'SELECT user_id,name,username,joined FROM mtproto_join_history WHERE chat=?',(chat,))]
+from nebulla_mtproto_members import collect_members, persist_telegram_rows
 
 
 def merged_rows(remote, local, stored):
@@ -155,7 +101,7 @@ async def handle(bot, chat, payload, owner):
         if SYNC_LOCK.locked(): return error('Завантаження іншого списку вже триває. Повторіть спробу.',409)
         async with SYNC_LOCK:
             try:
-                remote = await asyncio.wait_for(fetch_telegram_rows(chat), timeout=90)
+                _, remote = await asyncio.wait_for(collect_members(bot,chat,'join_history'), timeout=120)
             except Exception:
                 logging.exception('MTProto join sync failed for chat %s',chat)
                 return error('Не вдалося завантажити вступи з Telegram. Повторіть спробу.',503)
