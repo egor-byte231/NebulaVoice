@@ -35,6 +35,9 @@ import nebulla_join_protection as join_protection
 dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'group', 'supergroup'}))
 dp.callback_query.register(join_protection.check_answer,
                            F.message.chat.type.in_({'group', 'supergroup'}), F.data.startswith('joincheck:'))
+dp.message.register(join_protection.guard_command, F.chat.type.in_({'group','supergroup'}), Command('lockjoin','unlockjoin','raidstats','lockstats'))
+dp.message.register(join_protection.guard_command, F.chat.type.in_({'group','supergroup'}), F.text.lower().in_({'!дозволити вступ','!статистика блокувань','!статистика антирейду'}))
+dp.callback_query.register(join_protection.guard_stats_callback, F.data.startswith('guardstats:'))
 # Route anonymous game shortcuts before individual game handlers.
 @dp.message(Command('mafiagame','mafiasettings','whoami','whoamisettings','dare','dare_settings','words','words_settings'), F.chat.type.in_({'group','supergroup'}), lambda m: group_chat_sender(m))
 async def anonymous_game_shortcut(message:Message):
@@ -923,6 +926,9 @@ HELP_PAGES.update({
 })
 HELP_CHILDREN['commands']=[('🤖 ШІ та транскрипція','cmd_ai'),('🎵 Музика','cmd_music'),('🎭 Мафія','cmd_mafia'),('💞 РП-команди','cmd_rp'),('🌌 Social','cmd_social'),('🏆 Активність','cmd_activity'),('⭐ Premium','cmd_premium'),('⚙️ Основні','cmd_basic')]
 HELP_CHILDREN['admin_commands']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('🎭 Мафія','admin_cmd_mafia'),('💞 РП','admin_cmd_rp'),('🏆 Топ','admin_cmd_top')]
+
+HELP_PAGES['admin_cmd_guard']=('🛡 Захист групи', join_protection.COMMAND_HELP)
+HELP_CHILDREN['admin_commands'].append(('🛡 Захист групи','admin_cmd_guard'))
 
 async def help_access(chat,user,admin_chat=None):
     owner=chat.type=='private' and user.id==OWNER and chat.id==user.id

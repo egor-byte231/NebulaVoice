@@ -496,6 +496,7 @@ class MiniApp:
                 return web.json_response({'error': 'CAPTCHA з карантином доступна у супергрупах Telegram.'}, status=409)
             rights = {
                 'raid_ban': ('can_restrict_members',),
+                'lock_join': ('can_restrict_members',) if value else (),
                 'restrict_approvals': ('can_invite_users', 'can_restrict_members'),
             }.get(key, ())
             if key == 'captcha' and value:
@@ -571,15 +572,7 @@ class MiniApp:
                         protection.normalize_modes(modes)
                         if not modes[toggle]:
                             return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
-                    if key == 'antiraid':
-                        c.execute(
-                            "UPDATE chat_manager_options SET value='0' WHERE chat=? AND key='captcha' "
-                            "AND (?=1 OR EXISTS (SELECT 1 FROM chat_manager_options WHERE chat=? AND key='antiraid' AND value='1'))",
-                            (chat, value, chat),
-                        )
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
-                    if key == 'captcha' and value:
-                        c.execute("UPDATE chat_manager_options SET value='0' WHERE chat=? AND key='antiraid'", (chat,))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
                     if value: c.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,kind))

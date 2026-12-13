@@ -22,6 +22,7 @@ RANGES = {
     'raid_count': (2, 100),
     'raid_seconds': (1, 600),
     'raid_ban': (0, 1),
+    'lock_join': (0, 1),
     'captcha': (0, 1),
     'captcha_seconds': (10, 3600),
     'restrict_approvals': (0, 1),
@@ -31,6 +32,7 @@ DEFAULTS = dict.fromkeys(RANGES, 0) | {
 }
 log = logging.getLogger(__name__)
 raid_activity = {}
+raid_locks = WeakValueDictionary()
 member_locks = WeakValueDictionary()
 bulk_locks = WeakValueDictionary()
 
@@ -39,6 +41,8 @@ bulk_locks = WeakValueDictionary()
 def initialize_database(path):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS join_guard_stats (id INTEGER PRIMARY KEY, chat INTEGER, kind TEXT, uid INTEGER, name TEXT, at REAL)')
+        db.execute('CREATE INDEX IF NOT EXISTS join_guard_stats_chat ON join_guard_stats(chat,kind,id)')
         tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         db.execute('''CREATE TABLE IF NOT EXISTS join_protection_requests_by_chat
             (chat INTEGER NOT NULL, uid INTEGER NOT NULL, requested_at INTEGER NOT NULL,
@@ -123,9 +127,7 @@ async def process_requests(bot, chat, approve):
 
 
 def normalize_modes(settings):
-    # Existing configurations could enable both. Keep antiraid in that case.
-    if settings['antiraid']:
-        settings['captcha'] = 0
+    return settings
 
 
 async def handle_entry(event):
@@ -135,10 +137,10 @@ async def handle_entry(event):
     clear_request(chat, uid, date)
     bot = event.bot
     actor = event.from_user
-    if actor.id == bot.id:
+    if actor.id == bot.id and not option(chat, 'lock_join', 0):
         return
     enabled = {key: option(chat, key, 0) for key in
-               ('antiraid', 'captcha', 'restrict_approvals')}
+               ('antiraid', 'captcha', 'restrict_approvals', 'lock_join')}
     normalize_modes(enabled)
     if not any(enabled.values()):
         raid_activity.pop(chat, None)
@@ -148,6 +150,9 @@ async def handle_entry(event):
         raid_activity.pop(chat, None)
         return
     restricted = permitted(member, 'can_restrict_members')
+    if enabled['lock_join'] and restricted:
+        if await guard_ban(bot, chat, event.new_chat_member.user, 'lock'):
+            return
     approved = event.via_join_request or getattr(event.invite_link, 'creates_join_request', False)
     if enabled['restrict_approvals'] and approved and restricted and permitted(member, 'can_invite_users'):
         allowed = option(chat, 'approval_admins', '').split(',')
@@ -161,30 +166,31 @@ async def handle_entry(event):
     if enabled['antiraid']:
         window = option(chat, 'raid_seconds', DEFAULTS['raid_seconds'])
         threshold = option(chat, 'raid_count', DEFAULTS['raid_count'])
-        joins, raid_period = raid_activity.setdefault(chat, (deque(maxlen=100), (0, 0)))
-        joins.append(date)
-        count = sum(date - window < joined <= date for joined in joins)
-        triggered = date >= raid_period[1] and count >= threshold
+        async with raid_locks.setdefault(chat, asyncio.Lock()):
+            now = time.monotonic()
+            joins, deadline = raid_activity.get(chat, (deque(maxlen=100), 0))
+            active = bool(deadline and now < deadline)
+            if deadline and not active:
+                joins.clear()
+                deadline = 0
+            triggered = False
+            if active:
+                deadline = now + 5
+            else:
+                joins.append(now)
+                while joins and joins[0] <= now - window:
+                    joins.popleft()
+                if len(joins) >= threshold:
+                    triggered = True
+                    deadline = now + 5
+                    record_guard(chat, 'raid', 0, '')
+            raid_activity[chat] = (joins, deadline)
         if triggered:
-            raid_period = (date, date + window)
-            raid_activity[chat] = (joins, raid_period)
-        banned = False
-        if restricted and raid_period[0] <= date < raid_period[1] and option(chat, 'raid_ban', 0):
-            try:
-                banned = await bot.ban_chat_member(chat, uid)
-            except TelegramAPIError:
-                log.exception('Antiraid could not ban member %s', uid)
-        if triggered:
-            try:
-                await bot.send_message(chat, f'⚠️ Антирейд: {count} вступів за {window} с.')
-            except TelegramAPIError:
-                log.exception('Could not send raid warning')
-        if banned:
-            try:
-                await bot.send_message(chat, f'🚫 Антирейд: користувача {uid} заблоковано назавжди.')
-            except TelegramAPIError:
-                log.exception('Could not send antiraid ban notice')
-            return
+            with suppress(TelegramAPIError):
+                await bot.send_message(chat, f'⚠️ Антирейд: {threshold} вступів за {window} с.')
+        if active and restricted and option(chat, 'raid_ban', 0):
+            if await guard_ban(bot, chat, event.new_chat_member.user, 'raid_ban'):
+                return
     else:
         raid_activity.pop(chat, None)
     if enabled['captcha'] and restricted and event.chat.type == 'supergroup':
@@ -272,6 +278,16 @@ async def captcha_expiry_monitor(bot):
                 await expire_challenge(bot, chat, uid, token)
         except sqlite3.Error:
             log.exception('Could not process expired CAPTCHAs')
+        for chat, (joins, deadline) in list(raid_activity.items()):
+            if deadline and time.monotonic() >= deadline:
+                async with raid_locks.setdefault(chat, asyncio.Lock()):
+                    current = raid_activity.get(chat)
+                    if not current or current[1] != deadline or time.monotonic() < deadline:
+                        continue
+                    raid_activity.pop(chat, None)
+                if option(chat, 'antiraid', 0):
+                    with suppress(TelegramAPIError):
+                        await bot.send_message(chat, '✅ Антирейд: рейд завершено.')
         await asyncio.sleep(1)
 
 
@@ -312,3 +328,99 @@ async def check_answer(query):
         await query.answer('Перевірку пройдено!')
         with suppress(TelegramAPIError):
             await query.message.edit_text('✅ Перевірку пройдено.')
+
+
+def record_guard(chat, kind, uid, name):
+    with database() as db:
+        db.execute('INSERT INTO join_guard_stats(chat,kind,uid,name,at) VALUES (?,?,?,?,?)',
+                   (chat, kind, uid, name[:120], time.time()))
+
+
+async def guard_ban(bot, chat, user, kind):
+    try:
+        if not await bot.ban_chat_member(chat, user.id):
+            return False
+    except TelegramAPIError:
+        log.exception('Join protection ban failed in %s for %s', chat, user.id)
+        return False
+    record_guard(chat, kind, user.id, user.full_name)
+    return True
+
+
+COMMAND_HELP = ('!дозволити вступ — вимкнути загальне блокування\n'
+                '!статистика блокувань — список заблокованих нових учасників\n'
+                '!статистика антирейду — статистика рейдів\n'
+                '/lockjoin — заборонити вступ\n/unlockjoin — дозволити вступ\n'
+                '/raidstats — статистика антирейду\n/lockstats — статистика блокувань')
+
+
+async def guard_admin(bot, chat, user):
+    if not user or user.is_bot:
+        return False
+    try:
+        return permitted(await bot.get_chat_member(chat, user.id), 'can_restrict_members')
+    except TelegramAPIError:
+        return False
+
+
+def stats_view(chat, kind, page=0, confirm=False):
+    with database() as db:
+        total = db.execute('SELECT COUNT(*) FROM join_guard_stats WHERE chat=? AND kind=?', (chat, kind)).fetchone()[0]
+        pages = max(1, (total + 9) // 10)
+        page = max(0, min(page, pages - 1))
+        rows = db.execute('SELECT uid,name FROM join_guard_stats WHERE chat=? AND kind=? ORDER BY id DESC LIMIT 10 OFFSET ?', (chat, kind, page*10)).fetchall()
+        raids = db.execute("SELECT COUNT(*) FROM join_guard_stats WHERE chat=? AND kind='raid'", (chat,)).fetchone()[0]
+    title = '🔒 Статистика блокувань' if kind == 'lock' else '🛡 Статистика антирейду'
+    body = f'<b>{title}</b>\nЗаблоковано: {total}'
+    if kind == 'raid_ban':
+        body += f'\nВиявлено рейдів: {raids}'
+    body += '\n<blockquote>' + ('\n'.join(f'{page*10+i+1}. <a href="tg://user?id={uid}">{html.escape(name or str(uid))}</a>' for i,(uid,name) in enumerate(rows)) or 'Список порожній.') + '</blockquote>'
+    body += f'\nСторінка {page+1}/{pages}'
+    def button(label, action):
+        return InlineKeyboardButton(text=label, callback_data=f'guardstats:{kind}:{action}')
+    buttons = []
+    nav = []
+    if page: nav.append(button('◀ Назад', str(page-1)))
+    if page+1 < pages: nav.append(button('Далі ▶', str(page+1)))
+    if nav: buttons.append(nav)
+    if confirm:
+        buttons.append([button('Так, очистити', 'clear'), button('Скасувати', str(page))])
+    elif total or (kind == 'raid_ban' and raids):
+        buttons.append([button('🗑 Очистити', 'confirm')])
+    return body, InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+
+
+async def guard_command(message):
+    chat = message.chat.id
+    if not await guard_admin(message.bot, chat, message.from_user):
+        return await message.reply('Недостатньо прав.')
+    cmd = message.text.strip().lower().split('@')[0]
+    if cmd in ('/lockjoin', '/unlockjoin', '!дозволити вступ'):
+        value = int(cmd == '/lockjoin')
+        if value and not permitted(await message.bot.get_chat_member(chat, message.bot.id), 'can_restrict_members'):
+            return await message.reply('Надайте боту право обмежувати учасників.')
+        with database() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
+            db.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, 'lock_join', str(value)))
+        return await message.reply('🔒 Нові вступи блокуються.' if value else '✅ Вступ дозволено.')
+    kind = 'raid_ban' if cmd in ('/raidstats', '!статистика антирейду') else 'lock'
+    body, keyboard = stats_view(chat, kind)
+    await message.reply(body, parse_mode='HTML', reply_markup=keyboard)
+
+
+async def guard_stats_callback(query):
+    if not query.message or not await guard_admin(query.bot, query.message.chat.id, query.from_user):
+        return await query.answer('Недостатньо прав.', show_alert=True)
+    _, kind, action = query.data.split(':')
+    if kind not in ('lock', 'raid_ban'):
+        return await query.answer()
+    chat = query.message.chat.id
+    if action == 'clear':
+        with database() as db:
+            db.execute('DELETE FROM join_guard_stats WHERE chat=? AND kind=?', (chat, kind))
+            if kind == 'raid_ban':
+                db.execute("DELETE FROM join_guard_stats WHERE chat=? AND kind='raid'", (chat,))
+    body, keyboard = stats_view(chat, kind, int(action) if action.isdigit() else 0, action == 'confirm')
+    await query.answer()
+    with suppress(TelegramBadRequest):
+        await query.message.edit_text(body, parse_mode='HTML', reply_markup=keyboard)
