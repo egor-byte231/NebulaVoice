@@ -389,6 +389,8 @@ async def allowed(bot, chat, user, mode):
     if mode == "all":
         return True
     try:
+        from nebulla_admin_levels import TEST_CHAT, group_permission
+        if chat==TEST_CHAT: return await group_permission(bot,chat,user.id,'калл')
         member = await bot.get_chat_member(chat, user.id)
         return member.status == "creator" or (mode == "admin" and member.status == "administrator")
     except Exception:
@@ -432,7 +434,8 @@ async def is_chat_owner(bot, chat, user):
     if not user or user.is_bot:
         return False
     try:
-        return (await bot.get_chat_member(chat, user.id)).status == "creator"
+        from nebulla_admin_levels import group_permission
+        return await group_permission(bot,chat,user.id,owner_only=True)
     except Exception:
         return False
 
