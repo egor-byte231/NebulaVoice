@@ -1,5 +1,6 @@
 """Test-only moderation commands. All member actions use live hierarchy checks."""
 import logging
+import html
 import time
 import sqlite3
 from contextlib import closing
@@ -62,8 +63,32 @@ async def handle(message):
                     return await message.reply('Недостатньо прав.')
                 if key=='!адміни':
                     admins=await bot.get_chat_administrators(TEST_CHAT)
-                    lines=[f'{a.user.full_name} — {effective_level(db,a)}/5'+(' (власник)' if a.status=='creator' else '') for a in admins if not a.user.is_bot]
-                    return await message.reply('Адміністратори:\n'+'\n'.join(lines),parse_mode=None)
+                    groups={level:[] for level in range(1,6)}
+                    unassigned=[]
+                    for member in admins:
+                        if member.user.is_bot: continue
+                        level=effective_level(db,member)
+                        user=member.user
+                        name=('@'+user.username) if user.username else user.full_name
+                        label=f'<a href="tg://user?id={user.id}">{html.escape(name)}</a>'
+                        if member.status=='creator': label+=' (власник)'
+                        if level in groups: groups[level].append((member.status!='creator',name.casefold(),label))
+                        else: unassigned.append(label)
+                    blocks=[]
+                    for level in range(5,0,-1):
+                        names=[item[2] for item in sorted(groups[level])]
+                        blocks.append(f'<b>{level} рівень:</b>\n'+('\n'.join(names) if names else '—'))
+                    if unassigned: blocks.append('<b>Без рівня Nebulla:</b>\n'+'\n'.join(unassigned))
+                    # Split on whole lines so Telegram HTML tags remain intact.
+                    chunks=[]; body=''
+                    for line in '\n\n'.join(blocks).split('\n'):
+                        if len(body)+len(line)>3500:
+                            chunks.append(body);body=''
+                        body+=('\n' if body else '')+line
+                    if body: chunks.append(body)
+                    for chunk in chunks:
+                        await message.reply('🛡 <b>Адміністрація чату</b>\n\n<blockquote>'+chunk+'</blockquote>',parse_mode='HTML')
+                    return
                 if key=='!правила':
                     row=db.execute('SELECT body FROM nebulla_mod_rules WHERE chat=?',(TEST_CHAT,)).fetchone()
                     return await message.reply(row[0] if row else 'Правила ще не встановлено.',parse_mode=None)
