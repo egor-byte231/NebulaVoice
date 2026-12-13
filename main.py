@@ -9316,9 +9316,6 @@ async def ai_settings_rights(bot,chat,key,value):
         member=await bot.get_chat_member(chat,bot.id)
         if member.status!='creator' and not getattr(member,'can_invite_users',False):
             return False
-    family=ai_settings_family(key)
-    if family and key!=family and not ai_settings_current(chat,family):
-        return False
     return True
 
 def ai_settings_log(chat,uid,key,value,actor):
@@ -9351,7 +9348,7 @@ async def ai_settings_batch(m,question,follow):
         return True
     for k,v in changes.items():
         if not await ai_settings_rights(m.bot,chat,k,v):
-            await m.reply('Недостатньо прав бота або відповідна функція вимкнена.')
+            await m.reply('Недостатньо прав бота або цей параметр не підтримується в групі.')
             return True
     old={k:ai_settings_current(chat,k) for k in changes}
     if old==changes:
@@ -9456,7 +9453,7 @@ async def ai_settings_request(m,question):
         await say('Я б допоміг, але змінювати ці налаштування може лише власник групи.')
         return True
     if not await ai_settings_rights(m.bot,chat,key,value):
-        await say('Для зміни потрібні права бота та активна відповідна функція. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
+        await say('Для зміни потрібні права бота. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
         return True
     old=ai_settings_current(chat,key)
     if old==value:
@@ -9506,7 +9503,7 @@ async def ai_settings_confirm(q:CallbackQuery):
             return await q.answer('Налаштування змінилися. Повтори запит.',show_alert=True)
         for k,v in value.items():
             if not await ai_settings_rights(q.bot,chat,k,v):
-                return await q.answer('Недостатньо прав бота або функція вимкнена.',show_alert=True)
+                return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
         try:
             with db:
                 db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
@@ -9522,7 +9519,7 @@ async def ai_settings_confirm(q:CallbackQuery):
         _ai_followups[(chat,q.message.message_id)]=(time.monotonic()+900,uid,question)
         return
     if not await ai_settings_rights(q.bot,chat,key,value):
-        return await q.answer('Недостатньо прав бота або функція вимкнена.',show_alert=True)
+        return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
     if not ai_settings_valid(key,value) or ai_settings_current(chat,key)!=old:
         return await q.answer('Налаштування змінилося. Повтори запит.',show_alert=True)
     try:

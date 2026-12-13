@@ -611,18 +611,6 @@ class MiniApp:
             defaults.update(protection.DEFAULTS)
             if action=='set':
                 if key in protection.DEFAULTS:
-                    toggle = {'raid_count': 'antiraid', 'raid_seconds': 'antiraid',
-                              'raid_ban': 'antiraid', 'captcha_seconds': 'captcha',
-                              'approval_admins': 'restrict_approvals'}.get(key)
-                    if toggle:
-                        modes = dict(protection.DEFAULTS)
-                        modes.update((name, int(stored)) for name, stored in c.execute(
-                            "SELECT key,value FROM chat_manager_options WHERE chat=? "
-                            "AND key IN ('antiraid','captcha','restrict_approvals')", (chat,),
-                        ))
-                        protection.normalize_modes(modes)
-                        if not modes[toggle]:
-                            return web.json_response({'error': 'Спочатку увімкніть цю функцію.'}, status=409)
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
