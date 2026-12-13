@@ -1589,6 +1589,13 @@ def broadcast_body(d, hours=0, expires=None):
 
 async def broadcast_deliver(chat,d,hours=0,expires=None):
     body,entities=broadcast_body(d,hours,expires)
+    kind=d.get('kind')
+    if kind in ('photo','audio','video','animation'):
+        # Reserve space for the pin footer when the delivery will later be edited.
+        full,_=broadcast_body(d,d.get('pin_hours',0),time.time()+d.get('pin_hours',0)*3600) if chat<0 else (body,entities)
+        if max(len(body.encode('utf-16-le'))//2,len(full.encode('utf-16-le'))//2)>1024:
+            await getattr(bot,'send_'+kind)(chat,d['file_id'])
+            return await bot.send_message(chat,body,entities=entities,parse_mode=None)
     if d.get('kind')=='photo':
         return await bot.send_photo(chat,d['file_id'],caption=body,caption_entities=entities,parse_mode=None)
     if d.get('kind')=='audio':
@@ -1632,7 +1639,7 @@ async def broadcast_capture(m:Message):
         body,entities=broadcast_parse_links(body,list(m.caption_entities or [] if kind!='text' else m.entities or []))
     except ValueError as error:
         return await m.answer('⚠️ '+str(error),parse_mode=None)
-    limit=700 if kind!='text' else 3700
+    limit=3700
     if len(body.encode('utf-16-le'))//2>limit:
         return await m.answer(f'Максимум {limit} символів. Надішли коротший текст.')
     file_id=m.photo[-1].file_id if m.photo else m.audio.file_id if m.audio else m.video.file_id if m.video else m.animation.file_id if m.animation else None
@@ -1707,7 +1714,7 @@ async def broadcast_action(c:CallbackQuery):
                                 raise
                             pinned+=1
                             body,entities=broadcast_body(d,hours,expires)
-                            if d.get('kind') in ('photo','audio','video','animation'):
+                            if any(getattr(sent,k,None) for k in ('photo','audio','video','animation')):
                                 await bot.edit_message_caption(chat_id=chat,message_id=sent.message_id,caption=body,caption_entities=entities,parse_mode=None)
                             else:
                                 await bot.edit_message_text(body,chat_id=chat,message_id=sent.message_id,entities=entities,parse_mode=None)
@@ -6496,11 +6503,12 @@ async def owner_panel_action(action, payload=None):
         kind=payload.get('kind','text')
         file_id=None
         if media:
-            if kind not in ('photo','video','animation','audio') or len(body.encode('utf-16-le'))//2>700: return view('Недопустимий тип або підпис понад 700 символів.')
+            if kind not in ('photo','video','animation','audio'): return view('Недопустимий тип медіа.')
             from aiogram.types import BufferedInputFile
             upload=BufferedInputFile(media,filename=payload.get('_filename','media'))
             try:
-                sent=await getattr(bot,'send_'+kind)(OWNER,upload,caption=body,caption_entities=entities,parse_mode=None)
+                fits=len(body.encode('utf-16-le'))//2<=1024
+                sent=await getattr(bot,'send_'+kind)(OWNER,upload,caption=body if fits else None,caption_entities=entities if fits else None,parse_mode=None)
                 file_id=sent.photo[-1].file_id if kind=='photo' else getattr(sent,kind).file_id
             except Exception:
                 logging.exception('Owner media preview failed')
