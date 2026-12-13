@@ -476,8 +476,19 @@ class MiniApp:
         uid=user['id']
         try: chat=resolve_chat(int(payload['chat']))
         except (ValueError,TypeError,KeyError): raise web.HTTPBadRequest()
+        readonly = payload.get('view') == 1
+        action=payload.get('action','get')
+        if readonly:
+            if uid != self.owner_id or action not in ('get','join_history','join_photo') or chat>=0:
+                raise web.HTTPForbidden()
+            with sqlite3.connect('state.db',timeout=5) as conn:
+                known=conn.execute('SELECT 1 FROM publication_membership WHERE chat=? AND present=1',(chat,)).fetchone()
+            if not known: raise web.HTTPForbidden()
+            member=await self.bot.get_chat_member(chat,self.bot.id)
+            if member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member):
+                raise web.HTTPForbidden()
         try:
-            if not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
+            if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
         action=payload.get('action','get')
@@ -685,7 +696,7 @@ class MiniApp:
             except TelegramAPIError:
                 logging.exception('Could not load approval administrators for chat %s', chat)
         join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'captcha_supported': group.type == 'supergroup'}
-        return web.json_response({'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'readonly':readonly,'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})

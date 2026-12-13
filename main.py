@@ -204,6 +204,46 @@ async def game_pick(query: CallbackQuery):
         await GAMES[parts[1]][2](query.message, actor=query.from_user)
 
 from nebulla_rp import install as install_rp
+async def owner_chats_keyboard(page=0):
+    from aiogram.types import WebAppInfo
+    chats=[row[0] for row in db.execute('SELECT chat FROM publication_membership WHERE present=1 AND chat<0 ORDER BY chat')]
+    pages=max(1,(len(chats)+9)//10)
+    page=max(0,min(page,pages-1))
+    rows=[]
+    for chat in chats[page*10:page*10+10]:
+        try:
+            info=await asyncio.wait_for(bot.get_chat(chat),4)
+            if info.type not in ('group','supergroup'): continue
+            title=info.title or str(chat)
+        except Exception:
+            title=str(chat)
+        rows.append([InlineKeyboardButton(text=title[:60],web_app=WebAppInfo(url=miniapp.url+'/chat-manager?chat='+str(chat)+'&view=1'))])
+    nav=[]
+    if page: nav.append(InlineKeyboardButton(text='◀',callback_data='ownerchats:'+str(page-1)))
+    if page+1<pages: nav.append(InlineKeyboardButton(text='▶',callback_data='ownerchats:'+str(page+1)))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text='Оновити',callback_data='ownerchats:'+str(page))])
+    return f'👥 Чати Nebulla · {page+1}/{pages}\nЛише перегляд. Відомих груп: {len(chats)}',InlineKeyboardMarkup(inline_keyboard=rows)
+
+@dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text.func(lambda t: bool(t) and t.strip().lower()=='!чати'))
+async def owner_chats_command(m):
+    if not miniapp.url: return await m.answer('Mini App недоступний.')
+    body,keyboard=await owner_chats_keyboard()
+    await m.answer(body,reply_markup=keyboard,parse_mode=None)
+
+@dp.callback_query(F.data.startswith('ownerchats:'))
+async def owner_chats_callback(c):
+    if c.from_user.id!=OWNER or not c.message or c.message.chat.type!='private':
+        return await c.answer('Недостатньо прав.',show_alert=True)
+    await c.answer()
+    if not miniapp.url: return
+    page=c.data.split(':',1)[1]
+    if not page.isdigit(): return
+    body,keyboard=await owner_chats_keyboard(int(page))
+    try: await c.message.edit_text(body,reply_markup=keyboard,parse_mode=None)
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower(): raise
+
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.lower().strip().removeprefix('!').split()) in ('налаштування чату','настройки чата')))
 async def chat_manager_command(m):
     # Telegram does not reveal the identity behind anonymous admin posts.
@@ -6347,7 +6387,7 @@ def owner_launch_menu():
     from aiogram.types import WebAppInfo
     if not miniapp.url: return owner_menu()
     if not miniapp.url: return owner_menu()
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',callback_data='ownerchats:0')],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
 owner_web_load_report=[]
