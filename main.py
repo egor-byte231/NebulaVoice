@@ -8991,18 +8991,23 @@ async def ai_settings_voice(chat,fact,question='',name=''):
 
 async def ai_personal_optout(m,question):
     # Personal preference, never an action on another user's account.
-    if m.chat.type not in ('group','supergroup') or not m.from_user or m.from_user.is_bot or m.sender_chat:
+    if m.chat.type not in ('group','supergroup','private') or not m.from_user or m.from_user.is_bot or m.sender_chat:
         return False
-    if not re.search(r'(?<!\w)анрег(?!\w)',question,re.I): return False
-    # Deliberately accept only explicit self-directed requests, not quoted or hypothetical instructions.
-    pattern=r'(?:дай|зроби|постав|встанови|оформи|увімкни|выдай|сделай|поставь|установи|включи)\s+(?:мені|мне)\s+анрег(?:\s+на)?(?:\s+(.+?))?[.!]?'
+    # Explicit imperative; omitted "мені" means the sender, not another member.
+    pattern=r'(?:(?:дай|зроби|постав|встанови|оформи|увімкни|выдай|сделай|поставь|установи|включи)\s+(?:(?:мені|мне|собі|себе)\s+)?)?анрег(?:\s+(?:мені|мне|собі|себе))?(?:\s+на)?(?:\s+(.+?))?[.!]?'
     match=re.fullmatch(pattern,question.strip(),re.I)
     if not match: return False
     from nebulla_call import parse_optout_duration,update_call_preference,optout_duration_label
+    duration=match.group(1)
+    if duration:
+        duration=re.sub(r'\bхвидин\b','хвилин',duration,flags=re.I)
     try:
-        seconds=parse_optout_duration(match.group(1)) if match.group(1) else None
+        seconds=parse_optout_duration(duration) if duration else None
     except ValueError:
-        await m.reply('На скільки саме? Наприклад, на 2 години або 30 хвилин.')
+        await m.reply('На скільки саме? Наприклад, на годину або 15 хвилин. Анрег можна встановити лише собі.',parse_mode=None)
+        return True
+    if m.chat.type=='private':
+        await m.reply('Анрег діє окремо в кожній групі. Напиши мені в потрібній групі «анрег'+(' '+str(seconds//60)+' хвилин' if seconds else '')+'» або повтори там свій запит.',parse_mode=None)
         return True
     update_call_preference(db,m.chat.id,m.from_user.id,False,seconds)
     fact=('Анрег встановлено лише для тебе до наступного повідомлення у чаті' + (' або до завершення '+optout_duration_label(seconds)+', залежно від того, що раніше.' if seconds else '.'))
