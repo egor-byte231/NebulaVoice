@@ -110,8 +110,9 @@ async def handle(bot, chat, payload, owner):
         except sqlite3.Error:
             logging.exception('Could not persist MTProto history for chat %s',chat)
             return error('Не вдалося зберегти список у базі. Повторіть спробу.',503)
-        local = query_rows(chat)
-        rows = merged_rows(remote, local, stored)
+        # Only the current Telegram response is visible and eligible for moderation.
+        # Both durable histories remain intact.
+        rows = sorted(remote.values(), key=lambda r: (r['joined'] is not None, r['joined'] or 0, r['id']), reverse=True)
         now=time.monotonic()
         for key,item in list(SNAPSHOTS.items()):
             if item[0]<now or item[1:3]==(chat,owner): SNAPSHOTS.pop(key,None)
