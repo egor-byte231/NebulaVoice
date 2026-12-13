@@ -9293,6 +9293,52 @@ def ai_settings_log(chat,uid,key,value,actor):
     db.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at,actor) VALUES (?,?,?,?,?,?)',
                (chat,uid,key,str(value),int(time.time()),actor))
 
+async def ai_settings_batch(m,question,follow):
+    from nebulla_call import is_chat_owner
+    chat=m.chat.id
+    if not await is_chat_owner(m.bot,chat,m.from_user):
+        await m.reply('Змінювати параметри може лише власник групи.')
+        return True
+    family=ai_settings_family(follow) or follow
+    keys=_AI_FAMILIES.get(family,(follow,))
+    prompt=('Extract explicit requested configuration changes from a reply to a settings report. '
+            'Return JSON object {"changes": {"key": value}}. Multiple changes are allowed. '
+            'Only these keys and their types/ranges are allowed: '+json.dumps({k:_AI_OPTIONS.get(k,_AI_SETTINGS_LABELS[k]) for k in keys},ensure_ascii=False)+
+            '. Integer toggles use 1 or 0. Never infer unspecified settings. No moderation actions, code, or changes outside this family. '
+            'For unclear or unrelated requests return {"changes":{}}.')
+    try:
+        result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],'classify',0,10,json_mode=True)
+        changes=json.loads(result['choices'][0]['message']['content'])['changes']
+    except Exception:
+        changes={}
+    if not isinstance(changes,dict) or not changes or any(k not in keys or not ai_settings_valid(k,v) for k,v in changes.items()):
+        await m.reply('Не вдалося розібрати параметри. Напиши конкретні значення, наприклад: поріг 7, період 10 секунд, бан увімкнено.')
+        return True
+    for k,v in changes.items():
+        if not await ai_settings_rights(m.bot,chat,k,v):
+            await m.reply('Недостатньо прав бота або відповідна функція вимкнена.')
+            return True
+    old={k:ai_settings_current(chat,k) for k in changes}
+    if old==changes:
+        await m.reply('Ці параметри вже встановлено.\n\n'+ai_settings_report(chat,follow))
+        return True
+    import secrets
+    now=time.monotonic()
+    for token,entry in list(_ai_settings_pending.items()):
+        if entry[0]<=now or (entry[1]==m.from_user.id and entry[7]==chat):
+            _ai_settings_pending.pop(token,None)
+    if len(_ai_settings_pending)>=100:
+        await m.reply('Забагато запитів. Спробуй пізніше.')
+        return True
+    token=secrets.token_hex(12)
+    lines=['Підтвердь зміни. Поки що нічого не змінено.','']
+    lines.extend(_AI_SETTINGS_LABELS[k]+': '+ai_settings_display(k,old[k])+' → '+ai_settings_display(k,v) for k,v in changes.items())
+    sent=await m.reply('\n'.join(lines),parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text='✅ Підтвердити',callback_data='aiset:yes:'+token),
+        InlineKeyboardButton(text='Скасувати',callback_data='aiset:no:'+token)]]))
+    _ai_settings_pending[token]=(now+120,m.from_user.id,sent.message_id,'__batch__',old,changes,follow,chat)
+    return True
+
 async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.type not in ('group','supergroup','private'):
@@ -9306,6 +9352,8 @@ async def ai_settings_request(m,question):
         entry=_ai_followups.get((m.chat.id,m.reply_to_message.message_id))
         if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
             follow=entry[2]
+    if follow and not moderation:
+        return await ai_settings_batch(m,question,follow)
     if not ((subject and change) or moderation or follow):
         return False
     async def say(fact):
@@ -9418,6 +9466,26 @@ async def ai_settings_confirm(q:CallbackQuery):
     if parts[1]=='no':
         await q.answer()
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
+    if key=='__batch__':
+        if any(not ai_settings_valid(k,v) or ai_settings_current(chat,k)!=old[k] for k,v in value.items()):
+            return await q.answer('Налаштування змінилися. Повтори запит.',show_alert=True)
+        for k,v in value.items():
+            if not await ai_settings_rights(q.bot,chat,k,v):
+                return await q.answer('Недостатньо прав бота або функція вимкнена.',show_alert=True)
+        try:
+            with db:
+                db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
+                for k,v in value.items():
+                    ai_settings_write(chat,k,v)
+                    ai_settings_log(chat,uid,k,v,q.from_user.full_name)
+                    db.execute('INSERT INTO ai_settings_audit VALUES (?,?,?,?,?,?)',(chat,uid,k,json.dumps(old[k]),json.dumps(v),time.time()))
+        except Exception:
+            logging.exception('AI settings batch failed')
+            return await q.answer('Не вдалося зберегти зміни.',show_alert=True)
+        await q.answer()
+        await q.message.edit_text('✅ Параметри оновлено.\n\n'+ai_settings_report(chat,question)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None,reply_markup=None)
+        _ai_followups[(chat,q.message.message_id)]=(time.monotonic()+900,uid,question)
+        return
     if not await ai_settings_rights(q.bot,chat,key,value):
         return await q.answer('Недостатньо прав бота або функція вимкнена.',show_alert=True)
     if not ai_settings_valid(key,value) or ai_settings_current(chat,key)!=old:
@@ -9447,6 +9515,12 @@ async def handle_ai_text(m,raw):
     group=m.chat.type!='private'
     chat=m.chat.id
     reply=m.reply_to_message
+    if group and reply and m.from_user and not m.sender_chat and reply.from_user and reply.from_user.id==bot.id:
+        entry=_ai_followups.get((chat,reply.message_id))
+        if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
+            return await ai_settings_request(m,raw)
+        if (reply.text or '').endswith('Щоб змінити параметри, відповідай на це повідомлення.'):
+            return await m.reply('Цей сеанс налаштувань завершився. Попроси мене знову показати або змінити налаштування.')
     if reply and reply.from_user and reply.from_user.id==bot.id and is_mafia_message(chat,reply.message_id): return
     icebreaker=None
     if group and reply and reply.from_user and reply.from_user.id==bot.id:
