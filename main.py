@@ -32,6 +32,8 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
+from nebulla_admin_levels import register as register_admin_levels
+register_admin_levels(dp)
 
 dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
 dp.callback_query.register(reply_confirm, F.message.chat.type=='private', F.from_user.id==OWNER, F.data.startswith('channelreply:'))
