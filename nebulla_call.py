@@ -68,6 +68,7 @@ def opted_out(db,chat):
 def parse_optout_duration(text):
     import re
     text=text.casefold().strip().rstrip('.!').strip()
+    text=re.sub(r'^на\s+','',text,count=1)
     match=re.fullmatch(r'(?:(\d{1,6}|один|одна|одну|одні|одне|одного)\s*)?(хв(?:илин[аиу]?)?|мин(?:ут[аыу]?)?|год(?:ин[аиу]?)?|час(?:а|ов)?|день|дні|днів|дня|дней|доб[ауи]|діб|сутки|суток|[mhd])',text)
     if not match: raise ValueError('duration')
     raw_amount,unit=match.groups()
