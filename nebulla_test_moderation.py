@@ -4,7 +4,7 @@ import time
 import sqlite3
 from contextlib import closing
 from aiogram.types import ChatPermissions
-from nebulla_admin_levels import TEST_CHAT, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level
+from nebulla_admin_levels import TEST_CHAT, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level, moderation_match
 
 def tables(db):
     schema(db)
@@ -15,12 +15,28 @@ def tables(db):
     CREATE TABLE IF NOT EXISTS nebulla_mod_rules(chat INTEGER PRIMARY KEY,body TEXT);
     """)
 
+WARN_DEFAULTS={'threshold':3,'action':'none','mute_minutes':10,'ban_days':1}
+def warn_settings():
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS nebulla_warn_settings(chat INTEGER PRIMARY KEY,threshold INTEGER,action TEXT,mute_minutes INTEGER,ban_days INTEGER)')
+        row=db.execute('SELECT threshold,action,mute_minutes,ban_days FROM nebulla_warn_settings WHERE chat=?',(TEST_CHAT,)).fetchone()
+        return dict(zip(WARN_DEFAULTS,row)) if row else WARN_DEFAULTS.copy()
+
+def set_warn_settings(value):
+    if not isinstance(value,dict) or set(value)!=set(WARN_DEFAULTS): raise ValueError('Некоректні налаштування варнів.')
+    if value['action'] not in ('none','mute','ban','kick'): raise ValueError('Некоректне покарання.')
+    for key,lo,hi in [('threshold',1,100),('mute_minutes',1,43200),('ban_days',1,365)]:
+        if type(value[key]) is not int or not lo<=value[key]<=hi: raise ValueError('Некоректне значення: '+key)
+    warn_settings()
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        with db: db.execute('INSERT OR REPLACE INTO nebulla_warn_settings VALUES (?,?,?,?,?)',(TEST_CHAT,*(value[k] for k in WARN_DEFAULTS)))
+
 async def handle(message):
     if message.chat.id!=TEST_CHAT or not message.from_user or message.sender_chat: return
     key=command_key(message.text or '')
     if key not in MOD_LEVELS: return
     raw=' '.join(message.text.strip().split())
-    rest=raw[len(key):].strip()
+    _,rest=moderation_match(raw)
     bot=message.bot
     actor_id=message.from_user.id
     async with LOCK:
@@ -107,12 +123,41 @@ async def handle(message):
                     group=await bot.get_chat(TEST_CHAT)
                     if group.permissions is None: return await message.reply('Не вдалося отримати стандартні дозволи групи.')
                     ok=await bot.restrict_chat_member(TEST_CHAT,uid,group.permissions)
-                elif key in ('+варн','-варн','!очистити варни'):
+                elif key in ('варн','-варн','!очистити варни'):
                     row=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(TEST_CHAT,uid)).fetchone()
                     n=row[0] if row else 0
-                    n=0 if key=='!очистити варни' else max(0,n+(1 if key=='+варн' else -1))
+                    n=0 if key=='!очистити варни' else max(0,n+(1 if key=='варн' else -1))
                     with db: db.execute('INSERT OR REPLACE INTO nebulla_mod_warn VALUES (?,?,?)',(TEST_CHAT,uid,n))
                     ok=True
+                    if key=='варн':
+                        cfg=warn_settings()
+                        action=cfg['action']
+                        if n>=cfg['threshold'] and action!='none':
+                            fresh_actor=await bot.get_chat_member(TEST_CHAT,actor_id)
+                            fresh_target=await bot.get_chat_member(TEST_CHAT,uid)
+                            if hierarchy_allows(db,fresh_actor,fresh_target) and fresh_target.status not in ('administrator','creator'):
+                                applied=False
+                                try:
+                                    if action=='mute':
+                                        expires=now+cfg['mute_minutes']*60
+                                        applied=await bot.restrict_chat_member(TEST_CHAT,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires)
+                                        if applied: kind='mute'
+                                    elif action=='ban':
+                                        expires=now+cfg['ban_days']*86400
+                                        applied=await bot.ban_chat_member(TEST_CHAT,uid,until_date=expires)
+                                        if applied: kind='ban'
+                                    elif action=='kick':
+                                        applied=await bot.ban_chat_member(TEST_CHAT,uid)
+                                        if applied: applied=await bot.unban_chat_member(TEST_CHAT,uid,only_if_banned=True)
+                                except Exception:
+                                    logging.exception('Automatic warning punishment failed')
+                                if applied:
+                                    with db:
+                                        db.execute('UPDATE nebulla_mod_warn SET n=0 WHERE chat=? AND uid=?',(TEST_CHAT,uid))
+                                        db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',(TEST_CHAT,actor_id,uid,'auto:'+action,'Ліміт варнів',now))
+                                    await message.reply('Досягнуто ліміту варнів. Автоматичне покарання: '+{'mute':'мут','ban':'бан','kick':'кік'}[action]+'. Варни скинуто.')
+                                else: await message.reply('Варн збережено, але автоматичне покарання не виконано.')
+                            else: await message.reply('Варн збережено. Автоматичне покарання недоступне щодо цього адміністратора.')
                 else: return
                 if not ok: return await message.reply('Telegram не підтвердив дію.')
                 with db:
