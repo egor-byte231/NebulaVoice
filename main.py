@@ -1284,7 +1284,10 @@ async def start(m:Message):
             logging.exception('Mini App bonus redemption failed')
             result='Не вдалося нарахувати бонус. Повтори відкриття чату з Mini App.'
         return await m.answer(result)
-    await m.answer(WELCOME,parse_mode='HTML')
+    if m.chat.type=='private':
+        await m.answer(WELCOME+'\n\n🌌 <b>Наш офіційний канал</b>\nНовини, оновлення та анонси Nebulla — будь у курсі всіх змін!',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Офіційний канал Nebulla',url='https://t.me/NebullaOfficial')]]))
+    else:
+        await m.answer(WELCOME,parse_mode='HTML')
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: await m.answer('Панель власника',reply_markup=owner_launch_menu())
 db.execute('CREATE TABLE IF NOT EXISTS publication_membership (chat INTEGER PRIMARY KEY, present INTEGER NOT NULL)')
 db.commit()
