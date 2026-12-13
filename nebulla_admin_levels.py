@@ -9,7 +9,7 @@ from contextlib import closing
 from aiogram import F
 from aiogram.methods import PromoteChatMember
 
-TEST_CHAT=-1005816672951
+TEST_CHAT=-1003926014033
 LOCK=asyncio.Lock()
 COMMAND=re.compile(r'^[+-]адм[іи]н(?:\s|$)',re.I)
 NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
