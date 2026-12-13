@@ -107,8 +107,6 @@ def call_error(stage, exc):
 async def run_call(message, text, db):
     if message.chat.type not in ("group", "supergroup"):
         return
-    if settings(db,message.chat.id)["enabled"] == "off":
-        return await message.reply("🔕 Заклики вимкнено в цьому чаті.")
     if not await message_allowed(message,settings(db,message.chat.id)["access"]):
         return
     chat_id = message.chat.id
@@ -280,7 +278,7 @@ async def run_call(message, text, db):
                 status = "Зупинено"
             await report()
 
-DEFAULTS = dict(enabled="on", access="admin", pin="off", pin_time=60, limit=0, delete=0, delay=0, batch=5)
+DEFAULTS = dict(access="admin", pin="off", pin_time=60, limit=0, delete=0, delay=0, batch=5)
 _pending = {}
 _tasks = set()
 
@@ -293,9 +291,11 @@ def schema(db):
 def settings(db, chat):
     schema(db)
     row = db.execute("SELECT config FROM nebulla_call_settings WHERE chat_id=?", (chat,)).fetchone()
-    return {**DEFAULTS, **(json.loads(row[0]) if row else {})}
+    stored=json.loads(row[0]) if row else {}
+    return {**DEFAULTS, **{k:v for k,v in stored.items() if k in DEFAULTS}}
 
 def save(db, chat, key, value):
+    if key not in DEFAULTS: return
     cfg = settings(db, chat)
     cfg[key] = value
     with db:
@@ -315,9 +315,8 @@ async def allowed(bot, chat, user, mode):
 def keyboard(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data="ncall:"+v) for t,v in row] for row in rows])
 
-LABELS = {"enabled":"🔔 Заклики","access":"👮 Хто може запускати заклик","pin":"📌 Закріплення повідомлень","pin_time":"⏱ Тривалість закріплення","limit":"👥 Кількість активних учасників","delete":"🗑 Автовидалення","delay":"⏳ Затримка між повідомленнями","batch":"🔔 Згадок в одному повідомленні"}
+LABELS = {"access":"👮 Хто може запускати заклик","pin":"📌 Закріплення повідомлень","pin_time":"⏱ Тривалість закріплення","limit":"👥 Кількість активних учасників","delete":"🗑 Автовидалення","delay":"⏳ Затримка між повідомленнями","batch":"🔔 Згадок в одному повідомленні"}
 DESCRIPTIONS = {
-    "enabled":"Увімкнути або вимкнути запуск закликів у цьому чаті.",
     "access":"Вибери, хто може запускати та зупиняти заклики.",
     "pin":"Вибери, які повідомлення бот закріплюватиме.",
     "pin_time":"Через скільки секунд бот відкріпить повідомлення?",
@@ -327,7 +326,7 @@ DESCRIPTIONS = {
     "batch":"Скільки людей згадувати в одному повідомленні?"
 }
 RANGES = {"pin_time":(1,86400),"limit":(1,1000000),"delete":(1,60),"delay":(1,60),"batch":(1,25)}
-CHOICES = {"enabled":[("Увімкнено","on"),("Вимкнено","off")],"access":[("Адміністратори","admin"),("Власник групи","owner"),("Усі","all")],"pin":[("Вимкнено","off"),("Лише початок","start"),("Кожне повідомлення","all")]}
+CHOICES = {"access":[("Адміністратори","admin"),("Власник групи","owner"),("Усі","all")],"pin":[("Вимкнено","off"),("Лише початок","start"),("Кожне повідомлення","all")]}
 PRESETS = {"pin_time":[30,60,120,300],"limit":[10,25,50,100],"delete":[5,10,30,60],"delay":[1,5,10,30,60],"batch":[1,5,10,15,20,25]}
 
 def display(key,value):
@@ -339,12 +338,12 @@ def display(key,value):
 
 def menu_text(db,chat,section="root"):
     c=settings(db,chat)
-    keys=["enabled","access"] if section=="root" else ["pin","pin_time","limit","delete","delay","batch"]
+    keys=["access"] if section=="root" else ["pin","pin_time","limit","delete","delay","batch"]
     return ("⚙️ Налаштування закликів" if section=="root" else "📢 Параметри заклику")+"\n\n"+"\n".join(LABELS[k]+": "+display(k,c[k]) for k in keys)
 
 def menu(db,chat,section="root"):
     if section=="root":
-        return keyboard([[("🔔 Заклики","enabled")],[("👮 Права доступу","access")],[("📢 Налаштування заклику","params")],[("✖️ Закрити","close")]])
+        return keyboard([[("👮 Права доступу","access")],[("📢 Налаштування заклику","params")],[("✖️ Закрити","close")]])
     return keyboard([[(LABELS[k],k)] for k in ("pin","pin_time","limit","delete","delay","batch")]+[[("⬅️ Назад","back")]])
 
 async def is_chat_owner(bot, chat, user):
@@ -362,6 +361,8 @@ async def callback(c, db):
     if not await is_chat_owner(c.bot,chat,c.from_user):
         return await c.answer("Налаштування доступні лише власнику чату.",show_alert=True)
     action=c.data.split(":",1)[1]
+    if action=="enabled" or action.startswith("enabled="):
+        return await c.answer("Заклики не можна повністю вимкнути.",show_alert=True)
     async def show(section):
         await c.message.edit_text(menu_text(db,chat,section),reply_markup=menu(db,chat,section),parse_mode=None)
     if action=="menu":
@@ -381,7 +382,7 @@ async def callback(c, db):
             if action in ("limit","delete","delay"):
                 rows.append([(("✓ " if not value else "")+display(action,0),action+"=0")])
             rows.append([("✏️ Ввести свою кількість" if action in ("limit","batch") else "✏️ Ввести свій час","input="+action)])
-        rows.append([("⬅️ Назад","back" if action in ("enabled","access") else "params")])
+        rows.append([("⬅️ Назад","back" if action=="access" else "params")])
         await c.message.edit_text(LABELS[action]+"\n\n"+DESCRIPTIONS[action]+"\n\nПоточне значення: "+display(action,value),reply_markup=keyboard(rows),parse_mode=None)
     elif action.startswith("input="):
         key=action.split("=")[1]
@@ -401,7 +402,7 @@ async def callback(c, db):
             lo,hi=RANGES[key]
             if lo<=n<=hi or (n==0 and key in ("limit","delete","delay")):
                 save(db,chat,key,n)
-        await show("root" if key in ("enabled","access") else "params")
+        await show("root" if key=="access" else "params")
     await c.answer()
 
 async def observe(message, db):
