@@ -131,6 +131,15 @@ async def handle(message):
                     return await message.reply('Недостатньо прав.')
                 if key=='!адміни':
                     admins=await bot.get_chat_administrators(TEST_CHAT)
+                    known={member.user.id:member for member in admins if member.status=='creator'}
+                    for (admin_id,) in db.execute('SELECT user_id FROM nebulla_admin_levels WHERE chat=?',(TEST_CHAT,)):
+                        if admin_id in known: continue
+                        try:
+                            member=await bot.get_chat_member(TEST_CHAT,admin_id)
+                            if effective_level(db,member)>0: known[admin_id]=member
+                        except Exception:
+                            logging.warning('Cannot verify Nebulla admin %s',admin_id)
+                    admins=list(known.values())
                     groups={level:[] for level in range(1,6)}
                     unassigned=[]
                     for member in admins:
