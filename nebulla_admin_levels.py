@@ -283,6 +283,9 @@ async def command_gate(handler,event,data):
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception:
         return await event.reply('Не вдалося перевірити права.')
+    if key in MOD_LEVELS:
+        from nebulla_test_moderation import handle
+        return await handle(event)
     return await handler(event,data)
 
 def register(dp):
