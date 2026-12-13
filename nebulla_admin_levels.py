@@ -1,4 +1,4 @@
-"""Experimental internal administrator hierarchy, confined to the test supergroup."""
+"""Per-group internal administrator hierarchy."""
 import asyncio
 import html
 import logging
@@ -12,7 +12,7 @@ from aiogram import F
 TEST_CHAT=-1003926014033
 
 def enabled(chat):
-    return isinstance(chat,int) and chat<0 and (chat==TEST_CHAT or os.getenv('NEBULLA_ADMIN_GLOBAL','0')=='1')
+    return isinstance(chat,int) and chat<0 and (chat==TEST_CHAT or os.getenv('NEBULLA_ADMIN_GLOBAL','1')=='1')
 LOCK=asyncio.Lock()
 COMMAND=re.compile(r'^[+-]адм[іи]н(?:\s|$)',re.I)
 NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
@@ -36,8 +36,6 @@ def effective_level(db, member, chat):
 def hierarchy_allows(db, actor, target, chat):
     if target.status == 'creator' or actor.user.id == target.user.id:
         return False
-    if actor.status == 'creator':
-        return True
     rank = effective_level(db, actor, chat)
     return rank > effective_level(db, target, chat)
 
@@ -114,7 +112,7 @@ async def admin_levels_command(message):
                 if target.status in ('left','kicked') or (target.status=='restricted' and not target.is_member):
                     return await message.reply('Користувач має бути звичайним учасником або адміністратором групи без обмежень.')
                 old=effective_level(db,target,chat)
-                if not hierarchy_allows(db, actor, target, chat) or (not owner and rank<=level):
+                if not owner and (not hierarchy_allows(db, actor, target, chat) or rank<=level):
                     return await message.reply('Можна керувати лише адміністраторами нижчого рівня та призначати рівень нижче свого.')
                 if not add and not old:
                     return await message.reply('Цей користувач не є адміністратором Nebulla.')
