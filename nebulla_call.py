@@ -108,7 +108,33 @@ async def set_call_preference(message, db, enabled, seconds=None):
         await message.reply(f"🔕 {name}, тебе не згадуватимуть до твого наступного повідомлення в цьому чаті. Також можеш написати «рег».", parse_mode=None)
 
 
-async def report_call(message, status, count, target, batches, errors, elapsed):
+def verified_mentions(sent):
+    return [int(entity.user.id) for entity in (sent.entities or [])
+            if entity.type == "text_mention" and entity.user is not None]
+
+def audit_message(db, chat, run, sent, expected, actual, auto_delete):
+    with db:
+        db.execute("""INSERT OR REPLACE INTO nebulla_call_audit
+            (chat_id,run_id,message_id,expected,actual,delete_state)
+            VALUES (?,?,?,?,?,?)""",
+            (chat,run,sent.message_id,json.dumps(expected),json.dumps(actual),
+             "pending" if auto_delete else "off"))
+        if auto_delete:
+            db.execute("INSERT OR REPLACE INTO nebulla_call_cleanup VALUES (?,?,?,?)",
+                       (chat,sent.message_id,"delete",time.time()+auto_delete))
+
+def deletion_stats(db, chat, run):
+    return dict(db.execute("""SELECT delete_state,COUNT(*) FROM nebulla_call_audit
+        WHERE chat_id=? AND run_id=? GROUP BY delete_state""",(chat,run)))
+
+def deletion_label(stats):
+    return (f"Автовидалено: {stats.get('deleted',0)}; "
+            f"очікують: {stats.get('pending',0)}; "
+            f"помилки: {stats.get('failed',0)}; "
+            f"без автовидалення: {stats.get('off',0)}")
+
+async def report_call(message, status, count, target, batches, errors, elapsed,
+                      optout_count=None, message_ids=(), stats=None):
     chat = message.chat
     user = None if message.sender_chat else message.from_user
     sender_label=('Анонімний адміністратор групи' if anonymous_group_sender(message) else 'Канал: '+(message.sender_chat.title or str(message.sender_chat.id))) if message.sender_chat else 'Невідомий'
@@ -121,7 +147,11 @@ async def report_call(message, status, count, target, batches, errors, elapsed):
         f"ID ініціатора: {user.id if user else message.sender_chat.id if message.sender_chat else '—'}\n"
         f"Запит: {link or 'Посилання недоступне'}\nID повідомлення: {message.message_id}\n"
         f"Статус: {status}\nЗгадано: {count} із {target}\n"
-        f"Повідомлень зі згадками: {batches}\nТривалість: {elapsed:.1f} с\n\n"
+        f"Повідомлень зі згадками: {batches}\n"
+        f"В анрег на початку: {optout_count if optout_count is not None else 'невідомо'}\n"
+        f"ID повідомлень зі згадками: {', '.join(map(str,message_ids)) or '—'}\n"
+        f"{deletion_label(stats or {})}\n"
+        f"Тривалість: {elapsed:.1f} с\n\n"
         + ("⚠️ Помилки та попередження:\n" + "\n".join(errors) if errors else "✅ Помилок немає.")
     )
     try:
@@ -152,8 +182,18 @@ async def run_call(message, text, db):
     errors = []
     count = target = batches = 0
     status = "Не розпочато"
+    optout_count = None
+    verified = set()
+    message_ids = []
+    run_id = message.message_id
     async def report():
-        await report_call(message,status,count,target,batches,errors,time.monotonic()-began)
+        stats = deletion_stats(db,chat_id,run_id)
+        if stats.get("pending"):
+            with db:
+                db.execute("INSERT OR REPLACE INTO nebulla_call_audit_followup VALUES (?,?)",
+                           (chat_id,run_id))
+        await report_call(message,status,count,target,batches,errors,time.monotonic()-began,
+                          optout_count,message_ids,stats)
     try:
         member = await message.bot.get_chat_member(chat_id, message.bot.id)
     except Exception as exc:
@@ -208,6 +248,7 @@ async def run_call(message, text, db):
         with db:
             ensure_call_preferences(db)
         excluded = opted_out(db,chat_id)
+        optout_count = len(set(ids) & excluded)
         ids = [uid for uid in ids if uid not in excluded]
         if cfg['limit']:
             recent = {row[0]: row[1] for row in db.execute(
@@ -269,8 +310,20 @@ async def run_call(message, text, db):
                         message_thread_id=message.message_thread_id if message.is_topic_message else None,
                         reply_parameters=ReplyParameters(message_id=message.message_id, allow_sending_without_reply=False),
                     )
-                    count += len(batch)
                     batches += 1
+                    message_ids.append(sent.message_id)
+                    actual = verified_mentions(sent)
+                    actual_ids = set(actual)
+                    expected_ids = set(batch)
+                    duplicates = len(actual)-len(actual_ids) + len(actual_ids & verified)
+                    missing = expected_ids - actual_ids
+                    unexpected = actual_ids - expected_ids
+                    verified.update(actual_ids & expected_ids)
+                    count = len(verified)
+                    audit_message(db,chat_id,run_id,sent,batch,actual,cfg["delete"])
+                    if missing or unexpected or duplicates:
+                        errors.append(f"ID {sent.message_id}: відсутні згадки {len(missing)}, "
+                                      f"неочікувані {len(unexpected)}, дублікати {duplicates}.")
                     if await lifecycle(sent, cfg, False, db, errors):
                         status = "Завершено через обмеження Telegram"
                         return
@@ -288,7 +341,7 @@ async def run_call(message, text, db):
         if not event.is_set():
             stage = "Надсилання повідомлення про завершення"
             await message.reply('Заклик завершено!')
-            status = "Завершено"
+            status = "Завершено" if count == target else "Завершено з неповними згадками"
     except TelegramRetryAfter as exc:
         status = "Завершено через обмеження Telegram"
         errors.append(call_error(stage,exc))
@@ -317,6 +370,12 @@ def schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_cleanup (chat_id INTEGER, message_id INTEGER, action TEXT, due REAL, PRIMARY KEY(chat_id,message_id,action))")
     db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_settings (chat_id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS nebulla_call_activity (chat_id INTEGER, user_id INTEGER, seen REAL, PRIMARY KEY(chat_id,user_id))")
+    db.execute("""CREATE TABLE IF NOT EXISTS nebulla_call_audit (
+        chat_id INTEGER, run_id INTEGER, message_id INTEGER,
+        expected TEXT NOT NULL, actual TEXT NOT NULL, delete_state TEXT NOT NULL,
+        PRIMARY KEY(chat_id,message_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nebulla_call_audit_followup (
+        chat_id INTEGER, run_id INTEGER, PRIMARY KEY(chat_id,run_id))""")
 
 def settings(db, chat):
     schema(db)
@@ -508,9 +567,11 @@ async def cleanup_worker(bot,db):
         try:
             rows=db.execute("SELECT chat_id,message_id,action FROM nebulla_call_cleanup WHERE due<=? ORDER BY due LIMIT 100",(time.time(),)).fetchall()
             for chat,mid,action in rows:
+                deletion_state = "deleted"
                 try:
                     if action=="delete":
-                        await bot.delete_message(chat,mid)
+                        if not await bot.delete_message(chat,mid):
+                            raise RuntimeError("Telegram не підтвердив видалення")
                     else:
                         await bot.unpin_chat_message(chat,mid)
                 except TelegramRetryAfter as exc:
@@ -518,13 +579,31 @@ async def cleanup_worker(bot,db):
                         db.execute("UPDATE nebulla_call_cleanup SET due=? WHERE chat_id=? AND message_id=? AND action=?",(time.time()+exc.retry_after+1,chat,mid,action))
                     continue
                 except Exception as exc:
+                    deletion_state = "failed"
                     logging.warning("Call cleanup failed",exc_info=True)
                     try:
                         await bot.send_message(int(os.environ["OWNER_ID"]), f"⚠️ Помилка після заклику\nЧат: {chat}\nПовідомлення: {mid}\n"+call_error(action,exc),parse_mode=None)
                     except Exception:
                         logging.exception("Cleanup error report failed")
                 with db:
+                    if action == "delete":
+                        db.execute("UPDATE nebulla_call_audit SET delete_state=? WHERE chat_id=? AND message_id=?",
+                                   (deletion_state,chat,mid))
                     db.execute("DELETE FROM nebulla_call_cleanup WHERE chat_id=? AND message_id=? AND action=?",(chat,mid,action))
+            followups = db.execute("SELECT chat_id,run_id FROM nebulla_call_audit_followup").fetchall()
+            for chat,run in followups:
+                stats = deletion_stats(db,chat,run)
+                if stats.get("pending"):
+                    continue
+                try:
+                    await bot.send_message(int(os.environ["OWNER_ID"]),
+                        f"🗑 Підсумок автовидалення заклику\nID чату: {chat}\n"
+                        f"ID запиту: {run}\n{deletion_label(stats)}",parse_mode=None)
+                except Exception:
+                    logging.exception("Call cleanup summary delivery failed")
+                    continue
+                with db:
+                    db.execute("DELETE FROM nebulla_call_audit_followup WHERE chat_id=? AND run_id=?",(chat,run))
         except Exception:
             logging.exception("Call cleanup worker failed")
         await asyncio.sleep(1)
