@@ -5355,7 +5355,10 @@ async def azure_video(m,status,url):
                         proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
                         try:
                             _,err=await asyncio.wait_for(proc.communicate(),180)
-                            if proc.returncode: raise RuntimeError(diag_safe(err.decode(errors='replace')))
+                            if proc.returncode:
+                                lines=err.decode(errors='replace').splitlines()
+                                detail=next((line for line in reversed(lines) if line.lstrip().startswith('ERROR:')), '\n'.join(lines[-3:]))
+                                raise RuntimeError(diag_safe(detail or f'yt-dlp exit code {proc.returncode}'))
                         finally:
                             if proc.returncode is None:
                                 proc.kill()
@@ -5363,7 +5366,7 @@ async def azure_video(m,status,url):
                         break
                     except (RuntimeError, asyncio.TimeoutError) as exc:
                         logging.warning('Media download attempt %s/3: %s',attempt+1,diag_safe(exc))
-                        if 'drm protected' in str(exc).lower() or attempt==2: raise
+                        if any(marker in str(exc).lower() for marker in ('drm protected','sign in to confirm','login_required','login required','private video','members-only','not available in your country')) or attempt==2: raise
                         for partial in Path(folder).glob('media.*'):
                             if partial.is_file(): partial.unlink()
                         await asyncio.sleep(2**attempt)
@@ -5380,6 +5383,10 @@ async def azure_video(m,status,url):
             logging.warning('Azure media failed: %s',diag_safe(e))
             if 'drm protected' in str(e).lower():
                 return await status.edit_text('⚠️ Це медіа захищене DRM.')
+            if any(marker in str(e).lower() for marker in ('sign in to confirm','login_required','login required')):
+                return await status.edit_text('⚠️ YouTube вимагає авторизацію. Відкрий відео за оригінальним посиланням.')
+            if 'media size or format' in str(e).lower():
+                return await status.edit_text('⚠️ Відео перевищує 25 МБ або має непідтримуваний формат.')
             return await status.edit_text('⚠️ Не вдалося завантажити медіа.')
 
 async def process_voice_inner(m,status,failures,selected,local_media=None,local_duration=None):
