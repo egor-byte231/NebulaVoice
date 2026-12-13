@@ -315,5 +315,7 @@ async def command_gate(handler,event,data):
     return await handler(event,data)
 
 def register(dp):
+    from nebulla_test_moderation import history_callback
+    dp.callback_query.register(history_callback,F.data.startswith('nhist:'))
     dp.message.outer_middleware(command_gate)
     dp.message.register(admin_levels_command,F.chat.id==TEST_CHAT,F.chat.type=='supergroup',F.text.regexp(COMMAND))
