@@ -67,10 +67,13 @@ def opted_out(db,chat):
 
 def parse_optout_duration(text):
     import re
-    match=re.fullmatch(r'\s*(\d{1,6})\s*(хв(?:илин[аиу]?)?|мин(?:ут[аыу]?)?|год(?:ин[аиу]?)?|час(?:а|ов)?|день|дні|днів|дня|дней|сутки|суток|[mhd])\s*',text.casefold())
+    text=text.casefold().strip().rstrip('.!').strip()
+    match=re.fullmatch(r'(?:(\d{1,6}|один|одна|одну|одні|одне|одного)\s*)?(хв(?:илин[аиу]?)?|мин(?:ут[аыу]?)?|год(?:ин[аиу]?)?|час(?:а|ов)?|день|дні|днів|дня|дней|доб[ауи]|діб|сутки|суток|[mhd])',text)
     if not match: raise ValueError('duration')
-    amount=int(match.group(1))
-    unit=match.group(2)
+    raw_amount,unit=match.groups()
+    if raw_amount is None and unit not in ('хв','хвилина','хвилину','мин','минута','минуту','год','година','годину','час','день','доба','добу','сутки','m','h','d'):
+        raise ValueError('duration')
+    amount=int(raw_amount) if raw_amount and raw_amount.isdecimal() else 1
     multiplier=60 if unit.startswith(('хв','мин')) or unit=='m' else 3600 if unit.startswith(('год','час')) or unit=='h' else 86400
     seconds=amount*multiplier
     if not 60<=seconds<=365*86400: raise ValueError('duration')
