@@ -4,7 +4,9 @@ import html
 import time
 import sqlite3
 from contextlib import closing
-from aiogram.types import ChatPermissions
+from aiogram.types import ChatPermissions, InlineKeyboardMarkup, InlineKeyboardButton
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from nebulla_admin_levels import TEST_CHAT, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level, moderation_match
 
 def tables(db):
@@ -44,6 +46,72 @@ def warning_text(name,n,cfg):
     if cfg['action']=='none':
         return f'⚠️ {name} отримав(-ла) попередження.\nВарнів: {n}\nАвтоматичне покарання вимкнено.'
     return f'⚠️ {name} отримав(-ла) попередження.\nВарнів: {n}/{cfg["threshold"]}\nДо покарання залишилося: {max(0,cfg["threshold"]-n)}\nПокарання: {punishment_label(cfg)}.'
+
+
+HISTORY_PAGE_SIZE=5
+HISTORY_LABELS={'!мут':'Мут','!бан':'Бан','!кік':'Кік','варн':'Попередження','+варн':'Попередження','-варн':'Зняття попередження','!очистити варни':'Очищення попереджень','!розмут':'Зняття муту','!розбан':'Розбан','auto:mute':'Автоматичний мут','auto:ban':'Автоматичний бан','auto:kick':'Автоматичний кік'}
+async def history_name(bot,uid):
+    try:
+        user=(await bot.get_chat_member(TEST_CHAT,uid)).user
+        name=user.full_name
+    except Exception:
+        name=str(uid)
+    return f'<a href="tg://user?id={uid}">{html.escape(name)}</a>'
+
+async def history_view(bot,db,uid,requester,page):
+    keys=tuple(HISTORY_LABELS)
+    condition='chat=? AND target=? AND command IN ('+','.join('?' for _ in keys)+')'
+    args=(TEST_CHAT,uid,*keys)
+    total=db.execute('SELECT COUNT(*) FROM nebulla_mod_log WHERE '+condition,args).fetchone()[0]
+    pages=max(1,(total+HISTORY_PAGE_SIZE-1)//HISTORY_PAGE_SIZE)
+    page=max(0,min(page,pages-1))
+    rows=db.execute('SELECT actor,command,reason,at FROM nebulla_mod_log WHERE '+condition+' ORDER BY id DESC LIMIT ? OFFSET ?',(*args,HISTORY_PAGE_SIZE,page*HISTORY_PAGE_SIZE)).fetchall()
+    target=await history_name(bot,uid)
+    blocks=[]
+    for i,(actor,key,reason,at) in enumerate(rows,page*HISTORY_PAGE_SIZE+1):
+        label=HISTORY_LABELS[key]
+        detail=reason or ''
+        if key=='!мут':
+            bits=detail.split(maxsplit=1)
+            minutes=int(bits[0]) if bits and bits[0].isdigit() and len(bits[0])<=6 else 10
+            if bits and bits[0].isdigit(): detail=bits[1] if len(bits)>1 else ''
+            label+=' на '+duration(minutes,('хвилину','хвилини','хвилин'))
+        stamp=datetime.fromtimestamp(at,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
+        admin=await history_name(bot,actor)
+        blocks.append(f'<b>{i}. {label}</b>\n📅 {stamp}\n👤 Адміністратор: {admin}\nПричина: {html.escape(detail[:300] or "Не вказана")}')
+    body=f'📋 <b>Історія покарань</b>\nУчасник: {target}\nУсього записів: {total}\n\n<blockquote>'+('\n\n'.join(blocks) if blocks else 'Історія покарань порожня.')+'</blockquote>'
+    keyboard=None
+    if pages>1:
+        row=[]
+        if page>0: row.append(InlineKeyboardButton(text='◀',callback_data=f'nhist:{uid}:{requester}:{page-1}'))
+        row.append(InlineKeyboardButton(text=f'{page+1}/{pages}',callback_data=f'nhist:{uid}:{requester}:{page}'))
+        if page+1<pages: row.append(InlineKeyboardButton(text='▶',callback_data=f'nhist:{uid}:{requester}:{page+1}'))
+        keyboard=InlineKeyboardMarkup(inline_keyboard=[row])
+    return body,keyboard
+
+async def history_callback(query):
+    if not query.message or query.message.chat.id!=TEST_CHAT:
+        return await query.answer('Недоступно.',show_alert=True)
+    try:
+        _,uid,requester,page=query.data.split(':')
+        uid,requester,page=map(int,(uid,requester,page))
+        if query.from_user.id!=requester:
+            return await query.answer('Гортати може лише автор запиту.',show_alert=True)
+        from nebulla_admin_levels import user_level
+        if await user_level(query.bot,TEST_CHAT,requester)<max(minimum_level('!історія покарань'),command_levels()['!історія покарань']):
+            return await query.answer('Недостатньо прав.',show_alert=True)
+        with closing(sqlite3.connect('state.db',timeout=5)) as db:
+            tables(db)
+            body,keyboard=await history_view(query.bot,db,uid,requester,page)
+        if query.message.html_text!=body or query.message.reply_markup!=keyboard:
+            try: await query.message.edit_text(body,parse_mode='HTML',reply_markup=keyboard)
+            except Exception as exc:
+                if 'message is not modified' not in str(exc).lower(): raise
+        await query.answer()
+    except Exception:
+        logging.exception('Punishment history pagination failed')
+        await query.answer('Не вдалося завантажити історію.',show_alert=True)
+
 
 async def handle(message):
     if message.chat.id!=TEST_CHAT or not message.from_user or message.sender_chat: return
@@ -129,8 +197,8 @@ async def handle(message):
                 if key in ('!рівень','!інфо','!варни','!історія покарань'):
                     n=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(TEST_CHAT,uid)).fetchone()
                     if key=='!історія покарань':
-                        rows=db.execute('SELECT command,reason,at FROM nebulla_mod_log WHERE chat=? AND target=? ORDER BY id DESC LIMIT 20',(TEST_CHAT,uid)).fetchall()
-                        return await message.reply(('Історія:\n'+'\n'.join(c+' · '+r for c,r,t in rows))[:3900] if rows else 'Історія порожня.',parse_mode=None)
+                        body,keyboard=await history_view(bot,db,uid,actor_id,0)
+                        return await message.reply(body,parse_mode='HTML',reply_markup=keyboard)
                     return await message.reply(f'{target.user.full_name}\nРівень: {effective_level(db,target)}/5\nПопередження: {n[0] if n else 0}',parse_mode=None)
                 if key=='!репорт':
                     if uid==actor_id or target.user.is_bot: return await message.reply('Некоректний учасник.')
