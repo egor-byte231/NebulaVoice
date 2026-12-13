@@ -365,8 +365,8 @@ async def guard_admin(bot, chat, user):
     if not user or user.is_bot:
         return False
     try:
-        from nebulla_admin_levels import TEST_CHAT, group_permission
-        if chat==TEST_CHAT: return await group_permission(bot,chat,user.id,minimum=5)
+        from nebulla_admin_levels import enabled, group_permission
+        if enabled(chat): return await group_permission(bot,chat,user.id,minimum=5)
         return permitted(await bot.get_chat_member(chat, user.id), 'can_restrict_members')
     except TelegramAPIError:
         return False
