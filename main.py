@@ -856,6 +856,50 @@ class RateLimited(Exception):
     def __init__(self,seconds,info=''):
         self.seconds=seconds
         self.info=info
+GROUP_RIGHTS_NOTICE = ('⚙️ Для повноцінної роботи Nebulla призначте мене адміністратором групи.\n'
+    'Потрібні права: видаляти повідомлення та блокувати користувачів. '
+    'Закріплення повідомлень — лише для функцій, де воно потрібне.\n'
+    'ШІ, транскрипція голосових і кружечків та пошук музики працюють і без цих прав.')
+_group_rights_cache={}
+async def nebulla_group_rights(chat, force=False):
+    now=time.monotonic()
+    cached=_group_rights_cache.get(chat)
+    if not force and cached and cached[0]>now: return cached[1]
+    try:
+        member=await bot.get_chat_member(chat,bot.id)
+        ok=member.status=='creator' or (member.status=='administrator' and
+            bool(getattr(member,'can_delete_messages',False)) and bool(getattr(member,'can_restrict_members',False)))
+        _group_rights_cache[chat]=(now+20,ok)
+        return ok
+    except Exception:
+        return False
+
+async def group_feature_gate(handler,event,data):
+    msg=getattr(event,'message',None) if isinstance(event,CallbackQuery) else event
+    if not msg or not getattr(msg,'chat',None) or msg.chat.type not in ('group','supergroup'):
+        return await handler(event,data)
+    matched=data.get('handler')
+    fn=getattr(matched,'callback',None)
+    name=getattr(fn,'__name__','')
+    module=getattr(fn,'__module__','')
+    if isinstance(event,Message):
+        if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id or event.migrate_from_chat_id or event.successful_payment:
+            return await handler(event,data)
+        if name in ('voice','music_search_command','recognition','help_command','start','limit') or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+            return await handler(event,data)
+        if name=='text_message':
+            raw=(event.text or '').strip()
+            if not re.fullmatch(r'(?:!?калл|!заклик|!?анрег)(?:\s+.*)?|!?рег|!стоп',raw,re.I|re.S):
+                return await handler(event,data)
+    elif isinstance(event,CallbackQuery):
+        if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+            return await handler(event,data)
+    if await nebulla_group_rights(msg.chat.id):
+        return await handler(event,data)
+    if isinstance(event,CallbackQuery):
+        return await event.answer('Потрібні права адміністратора: видалення повідомлень і блокування користувачів.',show_alert=True)
+    await msg.reply(GROUP_RIGHTS_NOTICE,parse_mode=None)
+
 WELCOME = """🇺🇦 Привіт! Я Nebulla — український бот для автоматичної транскрипції!
 
 🎙 Готовий перетворювати ваші голосові повідомлення та кружечки на текст.
@@ -1241,6 +1285,7 @@ def publication_membership(chat,present):
 async def joined(event:ChatMemberUpdated):
     if event.chat.type in ('group','supergroup'):
         publication_membership(event.chat.id,publication_present(event.new_chat_member))
+        _group_rights_cache.pop(event.chat.id,None)
     if event.chat.type in ('group','supergroup') and event.old_chat_member.status in ('left','kicked') and event.new_chat_member.status in ('member','administrator'):
         icebreaker_schema()
         with db:
@@ -1251,7 +1296,7 @@ async def joined(event:ChatMemberUpdated):
             )
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
         if silent_add_enabled(event.from_user.id): return
-        await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
+        await bot.send_message(event.chat.id,WELCOME+'\n\n'+GROUP_RIGHTS_NOTICE,parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
     if not v: raise ValueError('Не налаштовано '+k)
@@ -7498,6 +7543,8 @@ async def icebreaker_monitor():
                 SELECT 1 FROM publication_membership p WHERE p.chat=s.chat AND p.present=0
             )
         ''',(now,)).fetchall():
+            if not await nebulla_group_rights(chat):
+                continue
             if not enabled():
                 logging.info('Group question skipped: chat=%s bot disabled',chat)
                 continue
@@ -9863,6 +9910,8 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
 
 from nebulla_morning import install as install_morning
 morning_monitor = install_morning(dp, db, bot, OWNER)
+dp.message.middleware(group_feature_gate)
+dp.callback_query.middleware(group_feature_gate)
 
 async def main():
     global history_session
