@@ -555,7 +555,7 @@ async def lifecycle(message,cfg,opening,db,errors):
             pin=False
             logging.exception("Call pin failed")
     with db:
-        for delay,action in [(cfg["pin_time"] if pin else 0,"unpin"),(cfg["delete"],"delete")]:
+        for delay,action in [(cfg["pin_time"] if pin else 0,"unpin"),(cfg["delete"] if opening else 0,"delete")]:
             if delay:
                 db.execute("INSERT OR REPLACE INTO nebulla_call_cleanup VALUES (?,?,?,?)",(message.chat.id,message.message_id,action,time.time()+delay))
 
