@@ -5387,7 +5387,40 @@ async def azure_video(m,status,url):
                 target={'chat_id':m.chat.id,'reply_parameters':reply}
                 if m.is_topic_message and m.message_thread_id is not None:
                     target['message_thread_id']=m.message_thread_id
-                await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
+                # Telegram may not extract a preview from some downloaded MP4 files.
+                # Upload a fresh JPEG thumbnail alongside the original video.
+                thumbnail=Path(folder)/'preview.jpg'
+                video_options={}
+                for offset in ('1','0'):
+                    try:
+                        thumbnail.unlink(missing_ok=True)
+                        thumb_proc=await asyncio.create_subprocess_exec(
+                            'ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y',
+                            '-ss',offset,'-i',str(files[0]),'-map','0:v:0','-an',
+                            '-frames:v','1','-vf','scale=320:320:force_original_aspect_ratio=decrease,setsar=1',
+                            '-c:v','mjpeg','-q:v','5','-threads','1',str(thumbnail),
+                            stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+                        try:
+                            code=await asyncio.wait_for(thumb_proc.wait(),15)
+                        finally:
+                            if thumb_proc.returncode is None:
+                                thumb_proc.kill()
+                                await thumb_proc.wait()
+                        if code==0 and thumbnail.is_file() and 0<thumbnail.stat().st_size<200000:
+                            video_options['thumbnail']=FSInputFile(thumbnail)
+                            logging.info('Video thumbnail generated: %s bytes',thumbnail.stat().st_size)
+                            break
+                    except (OSError,asyncio.TimeoutError):
+                        logging.warning('Video thumbnail generation failed at offset %s',offset)
+                if not video_options:
+                    logging.warning('Video thumbnail unavailable; sending original video')
+                try:
+                    await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**video_options,**target)
+                except TelegramBadRequest as exc:
+                    if not video_options or not any(word in str(exc).lower() for word in ('thumbnail','thumb','image_process_failed')):
+                        raise
+                    logging.warning('Telegram rejected video thumbnail; retrying without thumbnail')
+                    await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
                 try: await status.delete()
                 except Exception: pass
         except Exception as e:
