@@ -9396,11 +9396,23 @@ def ai_settings_log(chat,uid,key,value,actor):
     db.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at,actor) VALUES (?,?,?,?,?,?)',
                (chat,uid,key,str(value),int(time.time()),actor))
 
+async def ai_settings_actor_allowed(bot,chat,user):
+    from nebulla_admin_levels import TEST_CHAT, group_permission
+    if not user or user.is_bot or chat>=0: return False
+    if chat==TEST_CHAT:
+        return await group_permission(bot,chat,user.id,owner_only=True)
+    from nebulla_call import is_chat_owner
+    return await is_chat_owner(bot,chat,user)
+
+def ai_settings_denied(chat):
+    from nebulla_admin_levels import TEST_CHAT
+    return 'Змінювати налаштування через ШІ можуть лише адміністратори Nebulla 5 рівня.' if chat==TEST_CHAT else 'Змінювати налаштування може лише власник групи.'
+
 async def ai_settings_batch(m,question,follow):
     from nebulla_call import is_chat_owner
     chat=m.chat.id
-    if not await is_chat_owner(m.bot,chat,m.from_user):
-        await m.reply('Змінювати параметри може лише власник групи.')
+    if not await ai_settings_actor_allowed(m.bot,chat,m.from_user):
+        await m.reply(ai_settings_denied(chat))
         return True
     family=ai_settings_family(follow) or follow
     keys=_AI_FAMILIES.get(family,(follow,))
@@ -9520,8 +9532,8 @@ async def ai_settings_request(m,question):
     if m.chat.type=='private':
         await say('Це налаштування групи. Напиши мені в потрібній групі; у приватному чаті я не змінюю налаштування груп.')
         return True
-    if not await is_chat_owner(m.bot,chat,m.from_user):
-        await say('Я б допоміг, але змінювати ці налаштування може лише власник групи.')
+    if not await ai_settings_actor_allowed(m.bot,chat,m.from_user):
+        await say(ai_settings_denied(chat))
         return True
     if not await ai_settings_rights(m.bot,chat,key,value):
         await say('Для зміни потрібні права бота. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
@@ -9562,8 +9574,8 @@ async def ai_settings_confirm(q:CallbackQuery):
         return await q.answer('Це підтвердження не для тебе.',show_alert=True)
     from nebulla_call import is_chat_owner,save
     chat=q.message.chat.id
-    if not await is_chat_owner(q.bot,chat,q.from_user):
-        return await q.answer('Недостатньо прав.',show_alert=True)
+    if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
+        return await q.answer(ai_settings_denied(chat),show_alert=True)
     if _ai_settings_pending.pop(parts[2],None) is None:
         return await q.answer('Дію вже оброблено.',show_alert=True)
     if parts[1]=='no':
@@ -9575,6 +9587,8 @@ async def ai_settings_confirm(q:CallbackQuery):
         for k,v in value.items():
             if not await ai_settings_rights(q.bot,chat,k,v):
                 return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
+        if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
+            return await q.answer(ai_settings_denied(chat),show_alert=True)
         try:
             with db:
                 db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
@@ -9593,6 +9607,8 @@ async def ai_settings_confirm(q:CallbackQuery):
         return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
     if not ai_settings_valid(key,value) or ai_settings_current(chat,key)!=old:
         return await q.answer('Налаштування змінилося. Повтори запит.',show_alert=True)
+    if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
+        return await q.answer(ai_settings_denied(chat),show_alert=True)
     try:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
