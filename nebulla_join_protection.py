@@ -160,7 +160,8 @@ async def handle_entry(event):
         allowed = option(chat, 'approval_admins', '').split(',')
         if actor.id != uid:
             approver = await bot.get_chat_member(chat, actor.id)
-            if approver.status != 'creator' and str(actor.id) not in allowed:
+            from nebulla_admin_levels import group_permission
+            if not await group_permission(bot,chat,actor.id,owner_only=True) and str(actor.id) not in allowed:
                 await bot.ban_chat_member(chat, uid)
                 await bot.send_message(
                     chat, f'🚫 Користувача {uid} заблоковано. Заявку схвалив адміністратор {actor.id} без дозволу власника.')
@@ -364,6 +365,8 @@ async def guard_admin(bot, chat, user):
     if not user or user.is_bot:
         return False
     try:
+        from nebulla_admin_levels import TEST_CHAT, group_permission
+        if chat==TEST_CHAT: return await group_permission(bot,chat,user.id,minimum=5)
         return permitted(await bot.get_chat_member(chat, user.id), 'can_restrict_members')
     except TelegramAPIError:
         return False
