@@ -214,8 +214,8 @@ class MiniApp:
         return allowed
 
     async def is_group_owner(self, chat, user_id):
-        member = await self.group_member(chat, user_id)
-        return member is not None and member.status == 'creator'
+        from nebulla_admin_levels import group_permission
+        return await group_permission(self.bot,chat,user_id,owner_only=True)
 
     def bonus_link(self, chat, user_id):
         context = f'b{user_id}_g{abs(chat) if chat < 0 else 0}'
