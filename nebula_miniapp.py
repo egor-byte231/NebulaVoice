@@ -479,7 +479,7 @@ class MiniApp:
         readonly = payload.get('view') == 1
         action=payload.get('action','get')
         if readonly:
-            if uid != self.owner_id or action not in ('get','join_history','join_photo') or chat>=0:
+            if uid != self.owner_id or action not in ('get','join_sync','join_history','join_photo') or chat>=0:
                 raise web.HTTPForbidden()
             with sqlite3.connect('state.db',timeout=5) as conn:
                 known=conn.execute('SELECT 1 FROM publication_membership WHERE chat=? AND present=1',(chat,)).fetchone()
@@ -495,7 +495,7 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        if action in ('join_history', 'join_photo', 'join_preview', 'join_ban'):
+        if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
             return await handle(self.bot, chat, payload, uid)
         if action in ('approve_all', 'decline_all'):

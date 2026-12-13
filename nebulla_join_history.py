@@ -3,6 +3,8 @@ import asyncio
 import base64
 import datetime
 import io
+import os
+import logging
 import re
 import secrets
 import sqlite3
@@ -15,6 +17,9 @@ from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 PREVIEWS = {}
 PHOTO_LIMIT = asyncio.Semaphore(3)
 BULK_LOCK = asyncio.Lock()
+SYNC_LOCK = asyncio.Lock()
+SNAPSHOTS = {}
+SNAPSHOT_TTL = 1800
 
 def query_rows(chat, cutoff=None):
     with closing(sqlite3.connect('state.db', timeout=5)) as db:
@@ -36,10 +41,72 @@ def query_rows(chat, cutoff=None):
 def error(message, status=400):
     return web.json_response({'error':message},status=status)
 
+async def fetch_telegram_rows(chat):
+    from telethon import TelegramClient
+    from telethon.sessions import MemorySession
+    from telethon.tl.types import ChannelParticipant, ChannelParticipantSelf, ChatParticipant
+    client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
+                            os.environ['TELEGRAM_API_HASH'], receive_updates=False,
+                            flood_sleep_threshold=0)
+    rows = {}
+    try:
+        await client.start(bot_token=os.environ['BOT_TOKEN'])
+        async for user in client.iter_participants(chat):
+            if getattr(user, 'bot', False) or getattr(user, 'deleted', False):
+                continue
+            participant = getattr(user, 'participant', None)
+            # Admin dates may refer to promotion rather than joining.
+            date = getattr(participant, 'date', None) if isinstance(participant, (ChannelParticipant, ChannelParticipantSelf, ChatParticipant)) else None
+            rows[str(user.id)] = dict(id=str(user.id),
+                name=' '.join(filter(None, (user.first_name, user.last_name))) or str(user.id),
+                username=user.username, joined=date.timestamp() if date else None, source='telegram')
+    finally:
+        await client.disconnect()
+    return rows
+
+
+def merged_rows(remote, local):
+    result = {r['id']: dict(r, source='nebulla') for r in local}
+    for uid, row in remote.items():
+        previous = result.get(uid)
+        result[uid] = dict(row)
+        if row['joined'] is None and previous:
+            result[uid]['joined'] = previous['joined']
+            result[uid]['source'] = 'nebulla'
+    return sorted(result.values(), key=lambda r: (r['joined'] is not None, r['joined'] or 0, r['id']), reverse=True)
+
+
+def snapshot_for(chat, owner, token):
+    if not isinstance(token, str):
+        return None
+    item = SNAPSHOTS.get(token)
+    if not item or item[0] < time.monotonic() or item[1:3] != (chat, owner):
+        return None
+    return item[3]
+
+
 async def handle(bot, chat, payload, owner):
     action = payload['action']
+    if action == 'join_sync':
+        if SYNC_LOCK.locked(): return error('Завантаження іншого списку вже триває. Повторіть спробу.',409)
+        async with SYNC_LOCK:
+            try:
+                remote = await asyncio.wait_for(fetch_telegram_rows(chat), timeout=90)
+            except Exception:
+                logging.exception('MTProto join sync failed for chat %s',chat)
+                return error('Не вдалося завантажити вступи з Telegram. Повторіть спробу.',503)
+        local = query_rows(chat)
+        rows = merged_rows(remote, local)
+        now=time.monotonic()
+        for key,item in list(SNAPSHOTS.items()):
+            if item[0]<now or item[1:3]==(chat,owner): SNAPSHOTS.pop(key,None)
+        if len(SNAPSHOTS)>=50: SNAPSHOTS.pop(next(iter(SNAPSHOTS)))
+        token=secrets.token_urlsafe(24)
+        SNAPSHOTS[token]=(now+SNAPSHOT_TTL,chat,owner,rows)
+        return web.json_response(dict(token=token,total=len(rows),telegram=len(remote),local_only=sum(r['id'] not in remote for r in local),unknown=sum(r['joined'] is None for r in rows)))
     if action == 'join_history':
-        rows = query_rows(chat)
+        rows = snapshot_for(chat,owner,payload.get('snapshot'))
+        if rows is None: return error('Спочатку завантажте вступи з Telegram.',409)
         search = str(payload.get('search','')).strip().casefold().lstrip('@')[:120]
         if search:
             rows = [r for r in rows if any(search in str(r[k] or '').casefold() for k in ('id','name','username'))]
@@ -50,9 +117,9 @@ async def handle(bot, chat, payload, owner):
     if action == 'join_photo':
         try: uid=int(payload['user_id'])
         except (KeyError,ValueError,TypeError): return error('Некоректний ID.')
-        with closing(sqlite3.connect('state.db',timeout=5)) as db:
-            if not db.execute('SELECT 1 FROM member_join_info WHERE chat=? AND user_id=?',(chat,uid)).fetchone():
-                return error('Учасника не знайдено.',404)
+        rows=snapshot_for(chat,owner,payload.get('snapshot'))
+        if rows is None or not any(r['id']==str(uid) for r in rows):
+            return error('Учасника не знайдено в завантаженому списку.',404)
         async with PHOTO_LIMIT:
             try:
                 photos=await bot.get_user_profile_photos(uid,limit=1)
@@ -81,7 +148,9 @@ async def handle(bot, chat, payload, owner):
             if any(not re.fullmatch(r'[a-z0-9_]{1,32}',x) for x in names): raise ValueError()
         except (KeyError,ValueError,TypeError): return error('Вкажіть дату, час і коректні ID винятків.')
         admins={a.user.id for a in await bot.get_chat_administrators(chat)}
-        candidates=[r for r in query_rows(chat,cutoff) if int(r['id']) not in admins|exceptions|{owner,bot.id}]
+        snapshot=snapshot_for(chat,owner,payload.get('snapshot'))
+        if snapshot is None: return error('Спочатку завантажте вступи з Telegram.',409)
+        candidates=[r for r in snapshot if r['joined'] is not None and r['joined']>=cutoff and int(r['id']) not in admins|exceptions|{owner,bot.id}]
         # Resolve username exceptions against live membership; never silently ignore an unknown exception.
         if names:
             found=set()
