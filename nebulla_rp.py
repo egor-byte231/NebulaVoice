@@ -688,7 +688,8 @@ def install(dp):
                 put('ignore:'+str(u.id),int(raw=='!ігнор рп'))
                 return await m.answer('Налаштування збережено.')
             member=await m.bot.get_chat_member(m.chat.id,u.id)
-            if member.status not in ('administrator','creator'): return await m.answer('Лише адміністратор.')
+            from nebulla_admin_levels import group_permission
+            if not await group_permission(m.bot,m.chat.id,u.id,minimum=5): return await m.answer('Лише адміністратор.')
             put('disabled:'+str(m.chat.id),int(raw=='!вимкнути рп'))
             return await m.answer('RP вимкнено.' if setting('disabled:'+str(m.chat.id)) else 'RP увімкнено.')
         match=PATTERN.fullmatch(raw)
