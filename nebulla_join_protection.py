@@ -33,6 +33,8 @@ DEFAULTS = dict.fromkeys(RANGES, 0) | {
 log = logging.getLogger(__name__)
 raid_activity = {}
 raid_locks = WeakValueDictionary()
+raid_ban_notices = {}
+RAID_NOTICE_INTERVAL = 15
 member_locks = WeakValueDictionary()
 bulk_locks = WeakValueDictionary()
 
@@ -288,6 +290,7 @@ async def captcha_expiry_monitor(bot):
                 if option(chat, 'antiraid', 0):
                     with suppress(TelegramAPIError):
                         await bot.send_message(chat, '✅ Антирейд: рейд завершено.')
+        await flush_raid_ban_notices(bot)
         await asyncio.sleep(1)
 
 
@@ -344,6 +347,9 @@ async def guard_ban(bot, chat, user, kind):
         log.exception('Join protection ban failed in %s for %s', chat, user.id)
         return False
     record_guard(chat, kind, user.id, user.full_name)
+    if kind == 'raid_ban':
+        queue, deadline = raid_ban_notices.setdefault(chat, (deque(), time.monotonic() + RAID_NOTICE_INTERVAL))
+        queue.append((user.id, user.full_name[:120]))
     return True
 
 
@@ -424,3 +430,31 @@ async def guard_stats_callback(query):
     await query.answer()
     with suppress(TelegramBadRequest):
         await query.message.edit_text(body, parse_mode='HTML', reply_markup=keyboard)
+
+
+async def flush_raid_ban_notices(bot):
+    for chat, (queue, deadline) in list(raid_ban_notices.items()):
+        if time.monotonic() < deadline:
+            continue
+        # Keep each Telegram message below its length limit, even during large raids.
+        while queue:
+            batch = list(queue)[:20]
+            links = [f'<a href="tg://user?id={uid}">{html.escape(name or str(uid))}</a>'
+                     for uid, name in batch]
+            if len(links) == 1:
+                body = f'🚫 Користувача {links[0]} заблоковано назавжди.\nПричина: антирейд.'
+            else:
+                body = (f'🚫 Заблоковано назавжди: {len(links)} учасників.\n'
+                        'Причина: антирейд.\n<blockquote expandable>'
+                        + '\n'.join(links) + '</blockquote>')
+            try:
+                await bot.send_message(chat, body, parse_mode='HTML')
+            except TelegramAPIError as error:
+                delay = max(RAID_NOTICE_INTERVAL, error.retry_after) if isinstance(error, TelegramRetryAfter) else RAID_NOTICE_INTERVAL
+                raid_ban_notices[chat] = (queue, time.monotonic() + delay)
+                log.warning('Could not send antiraid ban summary in %s: %s', chat, error)
+                break
+            for _ in batch:
+                queue.popleft()
+        if not queue:
+            raid_ban_notices.pop(chat, None)
