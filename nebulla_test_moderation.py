@@ -1,0 +1,127 @@
+"""Test-only moderation commands. All member actions use live hierarchy checks."""
+import logging
+import time
+import sqlite3
+from contextlib import closing
+from aiogram.types import ChatPermissions
+from nebulla_admin_levels import TEST_CHAT, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level
+
+def tables(db):
+    schema(db)
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS nebulla_mod_log(id INTEGER PRIMARY KEY,chat INTEGER,actor INTEGER,target INTEGER,command TEXT,reason TEXT,at INTEGER);
+    CREATE TABLE IF NOT EXISTS nebulla_mod_warn(chat INTEGER,uid INTEGER,n INTEGER,PRIMARY KEY(chat,uid));
+    CREATE TABLE IF NOT EXISTS nebulla_mod_state(chat INTEGER,uid INTEGER,kind TEXT,expires INTEGER,PRIMARY KEY(chat,uid,kind));
+    CREATE TABLE IF NOT EXISTS nebulla_mod_rules(chat INTEGER PRIMARY KEY,body TEXT);
+    """)
+
+async def handle(message):
+    if message.chat.id!=TEST_CHAT or not message.from_user or message.sender_chat: return
+    key=command_key(message.text or '')
+    if key not in MOD_LEVELS: return
+    raw=' '.join(message.text.strip().split())
+    rest=raw[len(key):].strip()
+    bot=message.bot
+    actor_id=message.from_user.id
+    async with LOCK:
+        try:
+            with closing(sqlite3.connect('state.db',timeout=5)) as db:
+                tables(db)
+                actor=await bot.get_chat_member(TEST_CHAT,actor_id)
+                rank=effective_level(db,actor)
+                if rank<max(minimum_level(key),command_levels()[key]):
+                    return await message.reply('Недостатньо прав.')
+                if key=='!адміни':
+                    admins=await bot.get_chat_administrators(TEST_CHAT)
+                    lines=[f'{a.user.full_name} — {effective_level(db,a)}/5'+(' (власник)' if a.status=='creator' else '') for a in admins if not a.user.is_bot]
+                    return await message.reply('Адміністратори:\n'+'\n'.join(lines),parse_mode=None)
+                if key=='!правила':
+                    row=db.execute('SELECT body FROM nebulla_mod_rules WHERE chat=?',(TEST_CHAT,)).fetchone()
+                    return await message.reply(row[0] if row else 'Правила ще не встановлено.',parse_mode=None)
+                if key=='!змінити правила':
+                    if not rest or len(rest)>3000: return await message.reply('Формат: !змінити правила текст (до 3000 символів).')
+                    with db: db.execute('INSERT OR REPLACE INTO nebulla_mod_rules VALUES (?,?)',(TEST_CHAT,rest))
+                    return await message.reply('Правила збережено.')
+                if key in ('!журнал','!статистика адмінів','!банлист','!мутлист','!неактив'):
+                    if key=='!журнал':
+                        rows=db.execute('SELECT actor,target,command,at FROM nebulla_mod_log WHERE chat=? ORDER BY id DESC LIMIT 20',(TEST_CHAT,)).fetchall()
+                        lines=[f'{a} → {t}: {c}' for a,t,c,at in rows]
+                    elif key=='!статистика адмінів':
+                        rows=db.execute('SELECT actor,COUNT(*) FROM nebulla_mod_log WHERE chat=? GROUP BY actor ORDER BY COUNT(*) DESC LIMIT 30',(TEST_CHAT,)).fetchall()
+                        lines=[f'{a}: {n} дій' for a,n in rows]
+                    elif key=='!неактив':
+                        rows=db.execute('SELECT name,last_seen FROM group_roster WHERE chat=? AND present=1 AND last_seen>0 AND last_seen<? ORDER BY last_seen LIMIT 40',(TEST_CHAT,int(time.time())-86400)).fetchall()
+                        lines=[f'{n}: {(int(time.time())-t)//86400} дн.' for n,t in rows]
+                    else:
+                        kind='ban' if key=='!банлист' else 'mute'
+                        rows=db.execute('SELECT uid FROM nebulla_mod_state WHERE chat=? AND kind=? AND (expires=0 OR expires>?) LIMIT 50',(TEST_CHAT,kind,int(time.time()))).fetchall()
+                        lines=[]
+                        for (uid,) in rows:
+                            try:
+                                member=await bot.get_chat_member(TEST_CHAT,uid)
+                                if (kind=='ban' and member.status=='kicked') or (kind=='mute' and member.status=='restricted' and not member.can_send_messages): lines.append(member.user.full_name+' · '+str(uid))
+                            except Exception: continue
+                    return await message.reply(('Записи (до 50):\n'+'\n'.join(lines))[:3900] if lines else 'Немає записів.',parse_mode=None)
+                parts=rest.split(maxsplit=1)
+                arg=parts[0] if parts and parts[0].startswith('@') else ''
+                reason=parts[1] if arg and len(parts)>1 else '' if arg else rest
+                if key in ('!закріпити','!відкріпити','!видалити') and not message.reply_to_message:
+                    return await message.reply('Відповідай на потрібне повідомлення.')
+                if key in ('!рівень','!варни','!інфо') and not arg and not message.reply_to_message: target=actor
+                elif key=='!розбан' and arg.isdigit(): target=await bot.get_chat_member(TEST_CHAT,int(arg))
+                elif key=='!розбан' and rest.isdigit(): target=await bot.get_chat_member(TEST_CHAT,int(rest));reason=''
+                else: target=await target_user(message,db,arg)
+                uid=target.user.id
+                if key in ('!рівень','!інфо','!варни','!історія покарань'):
+                    n=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(TEST_CHAT,uid)).fetchone()
+                    if key=='!історія покарань':
+                        rows=db.execute('SELECT command,reason,at FROM nebulla_mod_log WHERE chat=? AND target=? ORDER BY id DESC LIMIT 20',(TEST_CHAT,uid)).fetchall()
+                        return await message.reply(('Історія:\n'+'\n'.join(c+' · '+r for c,r,t in rows))[:3900] if rows else 'Історія порожня.',parse_mode=None)
+                    return await message.reply(f'{target.user.full_name}\nРівень: {effective_level(db,target)}/5\nПопередження: {n[0] if n else 0}',parse_mode=None)
+                if key=='!репорт':
+                    if uid==actor_id or target.user.is_bot: return await message.reply('Некоректний учасник.')
+                    with db: db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',(TEST_CHAT,actor_id,uid,key,reason[:300],int(time.time())))
+                    return await message.reply('Скаргу записано в журнал адміністрації.')
+                if target.user.is_bot or not hierarchy_allows(db,actor,target):
+                    return await message.reply('Не можна виконати дію щодо себе, власника, бота або адміністратора рівного чи вищого рівня.')
+                now=int(time.time())
+                kind=None;expires=0
+                if key=='!видалити': ok=await bot.delete_message(TEST_CHAT,message.reply_to_message.message_id)
+                elif key=='!закріпити': ok=await bot.pin_chat_message(TEST_CHAT,message.reply_to_message.message_id,disable_notification=True)
+                elif key=='!відкріпити': ok=await bot.unpin_chat_message(TEST_CHAT,message.reply_to_message.message_id)
+                elif key in ('!бан','!кік','!мут'):
+                    if target.status in ('administrator','creator'):
+                        return await message.reply('Telegram не дозволяє обмежувати чинного адміністратора. Спочатку окремо зніми його права.')
+                    if key=='!мут':
+                        bits=reason.split(maxsplit=1)
+                        minutes=int(bits[0]) if bits and bits[0].isdigit() else 10
+                        if not 1<=minutes<=43200: return await message.reply('Тривалість муту: 1–43200 хвилин.')
+                        expires=now+minutes*60;kind='mute'
+                        ok=await bot.restrict_chat_member(TEST_CHAT,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires)
+                    else:
+                        ok=await bot.ban_chat_member(TEST_CHAT,uid,revoke_messages=False)
+                        if ok and key=='!кік': ok=await bot.unban_chat_member(TEST_CHAT,uid,only_if_banned=True)
+                        if key=='!бан': kind='ban'
+                elif key=='!розбан': ok=await bot.unban_chat_member(TEST_CHAT,uid,only_if_banned=True)
+                elif key=='!розмут':
+                    group=await bot.get_chat(TEST_CHAT)
+                    if group.permissions is None: return await message.reply('Не вдалося отримати стандартні дозволи групи.')
+                    ok=await bot.restrict_chat_member(TEST_CHAT,uid,group.permissions)
+                elif key in ('+варн','-варн','!очистити варни'):
+                    row=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(TEST_CHAT,uid)).fetchone()
+                    n=row[0] if row else 0
+                    n=0 if key=='!очистити варни' else max(0,n+(1 if key=='+варн' else -1))
+                    with db: db.execute('INSERT OR REPLACE INTO nebulla_mod_warn VALUES (?,?,?)',(TEST_CHAT,uid,n))
+                    ok=True
+                else: return
+                if not ok: return await message.reply('Telegram не підтвердив дію.')
+                with db:
+                    if kind: db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(TEST_CHAT,uid,kind,expires))
+                    if key in ('!розбан','!розмут'): db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=?',(TEST_CHAT,uid,'ban' if key=='!розбан' else 'mute'))
+                    db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',(TEST_CHAT,actor_id,uid,key,reason[:300],now))
+                await message.reply('✅ '+key+' — '+target.user.full_name,parse_mode=None)
+        except ValueError as exc:
+            await message.reply(str(exc),parse_mode=None)
+        except Exception:
+            logging.exception('Test moderation command failed')
+            await message.reply('Не вдалося виконати дію. Перевір права бота та формат команди.')
