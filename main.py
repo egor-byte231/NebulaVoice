@@ -32,7 +32,7 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
-from nebulla_admin_levels import register as register_admin_levels
+from nebulla_admin_levels import register as register_admin_levels, TEST_CHAT, group_permission
 register_admin_levels(dp)
 
 dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
@@ -95,7 +95,7 @@ async def channel_action_confirm(q:CallbackQuery):
             from nebulla_call import allowed,settings
             if not await allowed(q.bot,source.chat.id,q.from_user,settings(db,source.chat.id)['access']):
                 return await q.answer('Недостатньо прав для заклику.',show_alert=True)
-        elif member.status not in ('creator','administrator'):
+        elif not await group_permission(q.bot,source.chat.id,q.from_user.id,minimum=5):
             return await q.answer('Лише адміністратори групи.',show_alert=True)
     except Exception:
         logging.exception('Channel action permission check failed: chat=%s',source.chat.id)
@@ -174,7 +174,7 @@ async def game_pick(query: CallbackQuery):
             return await query.answer("Недійсне меню.",show_alert=True)
         try:
             member=await query.bot.get_chat_member(query.message.chat.id,query.from_user.id)
-            if member.status not in ('creator','administrator'):
+            if not await group_permission(query.bot,query.message.chat.id,query.from_user.id,minimum=1):
                 return await query.answer("Це меню відкрив анонімний адміністратор. Напиши /game.",show_alert=True)
         except Exception:
             logging.exception('Anonymous game menu permission check failed: chat=%s uid=%s',query.message.chat.id,query.from_user.id)
@@ -326,7 +326,7 @@ async def chat_manager_moderation(handler,event,data):
     if spam:
         try:
             member=await event.bot.get_chat_member(chat,uid)
-            if member.status in ('administrator','creator'): spam=False
+            if await group_permission(event.bot,chat,uid): spam=False
         except Exception:
             spam=False
     if spam and (event.text or event.caption or event.voice or event.photo or event.video or event.sticker or event.animation or event.video_note or event.audio or event.document or event.poll or event.contact or event.location or event.venue or event.dice):
@@ -349,7 +349,7 @@ async def chat_manager_moderation(handler,event,data):
     if not reason: return await handler(event,data)
     try:
         member=await event.bot.get_chat_member(chat,uid)
-        if member.status in ('administrator','creator'):
+        if await group_permission(event.bot,chat,uid) or member.status in ('administrator','creator'):
             if ads and advertising_link(event,option(chat,'ad_platforms','telegram,discord').split(',')):
                 await event.delete()
                 return
@@ -436,7 +436,7 @@ async def owner_join_info(m: Message, command):
             return await m.reply('Команда доступна лише адміністраторам групи.')
         try:
             requester = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
-            if requester.status not in ('administrator','creator'):
+            if not await group_permission(m.bot,m.chat.id,m.from_user.id,minimum=1):
                 return await m.reply('Команда доступна лише адміністраторам групи.')
         except Exception:
             return await m.reply('Не вдалося перевірити права адміністратора.')
@@ -533,7 +533,7 @@ async def join_stats_button(q: CallbackQuery):
     try:
         _,action,c,u,p=q.data.split(':')
         chat_id,uid,page=int(c),int(u),max(0,int(p))
-        if (await q.bot.get_chat_member(chat_id,q.from_user.id)).status not in ('administrator','creator'):
+        if not await group_permission(q.bot,chat_id,q.from_user.id):
             return await q.answer('Лише для адміністраторів групи.',show_alert=True)
         if (await q.bot.get_chat_member(chat_id,q.bot.id)).status not in ('administrator','creator'):
             return await q.answer('Бот не має адмінки.',show_alert=True)
@@ -594,7 +594,7 @@ async def join_info_button(q: CallbackQuery):
     chat = q.message.chat
     try:
         requester = await q.bot.get_chat_member(chat.id, q.from_user.id)
-        if requester.status not in ('administrator','creator'):
+        if not await group_permission(q.bot,chat.id,q.from_user.id):
             return await q.answer('Лише для адміністраторів групи.', show_alert=True)
         admin = await q.bot.get_chat_member(chat.id, q.bot.id)
         if admin.status not in ('administrator','creator'):
@@ -1046,7 +1046,7 @@ async def help_access(chat,user,admin_chat=None):
     admin=False
     if chat.type in ('group','supergroup') or admin_chat is not None:
         try:
-            admin=(await bot.get_chat_member(admin_chat if admin_chat is not None else chat.id,user.id)).status in ('administrator','creator')
+            admin=await group_permission(bot,admin_chat if admin_chat is not None else chat.id,user.id)
         except Exception: pass
     quiet=chat.type=='private' and chat.id==user.id and silent_add_allowed(user.id)
     return owner,admin,quiet
@@ -6833,7 +6833,7 @@ async def social_top_page(c:CallbackQuery):
     if value=='delete':
         member=await c.bot.get_chat_member(c.message.chat.id,c.from_user.id)
         original=c.message.reply_to_message
-        if member.status not in ('administrator','creator') and (not original or not original.from_user or original.from_user.id!=c.from_user.id):
+        if not await group_permission(c.bot,c.message.chat.id,c.from_user.id,'!видалити') and (not original or not original.from_user or original.from_user.id!=c.from_user.id):
             return await c.answer('Лише автор запиту або адміністратор.',show_alert=True)
         await c.answer()
         try: await c.message.delete()
@@ -7049,6 +7049,9 @@ async def read_history(chat,before=None,diagnostic=None):
 
 async def group_admin(m):
     from nebulla_chat_flags import group_sender_admin
+    if m.chat.id==TEST_CHAT:
+        if m.sender_chat or not m.from_user or m.from_user.is_bot: return False
+        return await group_permission(bot,m.chat.id,m.from_user.id,minimum=1)
     if m.sender_chat: return await group_sender_admin(m)
     if not m.from_user or m.from_user.is_bot or m.sender_chat: return False
     try:
@@ -8502,7 +8505,7 @@ async def quota_premium_callback(c:CallbackQuery):
     if chat<0:
         try:
             member=await bot.get_chat_member(chat,c.from_user.id)
-            if member.status not in ('administrator','creator'):
+            if not await group_permission(bot,chat,c.from_user.id,minimum=1):
                 return await c.answer('Придбати Premium для групи може адміністратор.',show_alert=True)
         except Exception:
             return await c.answer('Не вдалося перевірити права адміністратора.',show_alert=True)
