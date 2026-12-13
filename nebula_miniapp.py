@@ -741,7 +741,7 @@ class MiniApp:
             except TelegramAPIError:
                 logging.exception('Could not load approval administrators for chat %s', chat)
         join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'captcha_supported': group.type == 'supergroup'}
-        return web.json_response({'readonly':readonly,'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'command_levels_available':chat==TEST_CHAT and not readonly,'readonly':readonly,'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
