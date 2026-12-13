@@ -680,8 +680,8 @@ def install(dp,owner):
         await mafia_send(message.bot,group,player_link(game.names[index],uid)+' виходить із гри.',parse_mode='HTML')
 
     async def lobby_admin(m,room):
-        from nebulla_admin_levels import TEST_CHAT, group_permission
-        if m.chat.id==TEST_CHAT: return await group_permission(m.bot,m.chat.id,m.from_user.id,'/stop')
+        from nebulla_admin_levels import enabled, group_permission
+        if enabled(m.chat.id): return await group_permission(m.bot,m.chat.id,m.from_user.id,'/stop')
         if room.get('test') and m.from_user.id==owner: return True
         if m.from_user.id==room['host'] and room['game'] is None: return True
         member=await m.bot.get_chat_member(m.chat.id,m.from_user.id)
