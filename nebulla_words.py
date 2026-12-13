@@ -130,6 +130,8 @@ def install(dp, owner):
             logging.info("Could not edit Words game message", exc_info=True)
 
     async def admin(bot, chat, uid):
+        from nebulla_admin_levels import TEST_CHAT, group_permission
+        if chat==TEST_CHAT: return await group_permission(bot,chat,uid,minimum=3)
         if uid == owner:
             return True
         try:
@@ -138,6 +140,8 @@ def install(dp, owner):
             return False
 
     async def can_manage(bot, location, game, uid):
+        from nebulla_admin_levels import TEST_CHAT, group_permission
+        if location[0]==TEST_CHAT: return await group_permission(bot,location[0],uid,'/words_stop')
         return uid == game.host or await admin(bot, location[0], uid)
 
     def settings_keys(selected):
