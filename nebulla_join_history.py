@@ -44,14 +44,24 @@ def error(message, status=400):
 async def fetch_telegram_rows(chat):
     from telethon import TelegramClient
     from telethon.sessions import MemorySession
+    from telethon.errors import FloodWaitError
     from telethon.tl.types import ChannelParticipant, ChannelParticipantSelf, ChatParticipant
     client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
                             os.environ['TELEGRAM_API_HASH'], receive_updates=False,
                             flood_sleep_threshold=0)
     rows = {}
     try:
-        await client.start(bot_token=os.environ['BOT_TOKEN'])
-        async for user in client.iter_participants(chat):
+        # Same collection method and short FloodWait handling as nebulla_call.py.
+        for attempt in range(3):
+            try:
+                await client.start(bot_token=os.environ['BOT_TOKEN'])
+                users = await client.get_participants(chat)
+                break
+            except FloodWaitError as exc:
+                if exc.seconds > 30 or attempt == 2:
+                    raise
+                await asyncio.sleep(exc.seconds + 1)
+        for user in users:
             if getattr(user, 'bot', False) or getattr(user, 'deleted', False):
                 continue
             participant = getattr(user, 'participant', None)
@@ -60,6 +70,9 @@ async def fetch_telegram_rows(chat):
             rows[str(user.id)] = dict(id=str(user.id),
                 name=' '.join(filter(None, (user.first_name, user.last_name))) or str(user.id),
                 username=user.username, joined=date.timestamp() if date else None, source='telegram')
+        logging.info('Join MTProto chat=%s raw=%s eligible=%s reported_total=%s known_dates=%s',
+                     chat,len(users),len(rows),getattr(users,'total',None),
+                     sum(row['joined'] is not None for row in rows.values()))
     finally:
         await client.disconnect()
     return rows
