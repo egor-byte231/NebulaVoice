@@ -44,12 +44,32 @@ def parse_body(raw):
     if '[link=' in body: raise ValueError('Перевір формат [link=https://example.com, tekst=Назва].')
     return body,entities
 
+def source_message(value, owner):
+    u=urlsplit(value.strip())
+    if u.scheme!='https' or u.netloc.lower()!='t.me' or u.query or u.fragment:
+        raise ValueError('Встав посилання на повідомлення Telegram.')
+    parts=u.path.strip('/').split('/')
+    if len(parts)==3 and parts[0]=='c' and parts[1].isdigit() and parts[2].isdigit():
+        chat=int('-100'+parts[1])
+    elif len(parts)==2 and re.fullmatch(r'[A-Za-z0-9_]{5,32}',parts[0]) and parts[1].isdigit():
+        chat='@'+parts[0]
+    elif len(parts)==2 and parts[0]=='private' and parts[1].isdigit():
+        chat=owner
+    else:
+        raise ValueError('Формат: https://t.me/c/ID/номер або https://t.me/username/номер.')
+    mid=int(parts[-1])
+    if mid<=0: raise ValueError('Некоректний номер повідомлення.')
+    return chat,mid
+
 def keyboard(button):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button[0],url=button[1])]]) if button else None
 
 async def send_post(bot,chat,draft):
     body,entities,files,button=draft
     kb=keyboard(button)
+    if isinstance(files,dict):
+        await bot.copy_message(chat_id=chat,from_chat_id=files['chat'],message_id=files['mid'],reply_markup=kb)
+        return 1
     if not files:
         await bot.send_message(chat,body,entities=entities,parse_mode=None,reply_markup=kb)
         return 1
@@ -102,7 +122,8 @@ async def handle(app,request):
             raw=payload.get('body','')
             if not isinstance(raw,str) or units(raw)>3700: raise ValueError('Текст: до 3700 символів.')
             body,entities=parse_body(raw)
-            label=payload.get('button_text','').strip(); url=payload.get('button_url','').strip()
+            enabled=payload.get('button_enabled') is True
+            label=payload.get('button_text','').strip() if enabled else ''; url=payload.get('button_url','').strip() if enabled else ''
             if (label or url) and (not label or len(label)>64 or not valid_url(url)): raise ValueError('Вкажи назву кнопки до 64 символів та правильне HTTPS/HTTP посилання.')
             button=(label,url) if label else None
             total=0
@@ -121,6 +142,16 @@ async def handle(app,request):
                 suffix=Path(name).suffix.lower()
                 kind='photo' if suffix in ('.jpg','.jpeg','.png','.webp') else 'video' if suffix in ('.mp4','.mov','.m4v') else 'document'
                 files.append((kind,name,bytes(data)))
+            source=payload.get('source','').strip()
+            if source:
+                if body.strip() or files: raise ValueError('Для копіювання повідомлення прибери власний текст і файли.')
+                source_chat,mid=source_message(source,user['id'])
+                # Copy to the owner first to verify access and provide an exact Telegram preview.
+                try:
+                    await app.bot.copy_message(chat_id=user['id'],from_chat_id=source_chat,message_id=mid,reply_markup=keyboard(button))
+                except Exception:
+                    return err('Не вдалося скопіювати повідомлення. Бот повинен мати доступ до джерела.',409)
+                files={'chat':source_chat,'mid':mid}
             if not body.strip() and not files: raise ValueError('Додай текст або файли.')
         except (ValueError,TypeError,AttributeError) as e:
             return err(str(e))
@@ -132,7 +163,7 @@ async def handle(app,request):
             draft=(body,entities,files,button)
             DRAFTS[token]=(now+900,user['id'],draft)
         return web.json_response({'token':token,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities],
-            'files':[{'name':n,'kind':k} for k,n,_ in files],'button_text':label,'button_url':url})
+            'files':[] if isinstance(files,dict) else [{'name':n,'kind':k} for k,n,_ in files],'source':source,'button_text':label,'button_url':url})
     if action=='discard':
         async with LOCK:
             token=payload.get('token')
