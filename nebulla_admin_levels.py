@@ -168,6 +168,38 @@ COMMAND_LEVELS = {k:0 for k in (
     'шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення')}
 COMMAND_LEVELS.update({k:3 for k in ('калл','!стоп','/stop','/whoamistop','/dare_stop','/words_stop')})
 COMMAND_LEVELS.update({'+адмін':4,'-адмін':4})
+# New test-group moderation commands, with safe minimum privilege floors.
+MOD_LEVELS = {
+    '!адміни':0,'!рівень':0,'!правила':0,'!варни':0,'!інфо':0,'!репорт':0,
+    '!видалити':1,'+варн':1,'-варн':1,
+    '!мут':2,'!розмут':2,'!кік':2,'!неактив':2,
+    '!бан':3,'!розбан':3,'!закріпити':3,'!відкріпити':3,
+    '!очистити варни':3,'!банлист':3,'!мутлист':3,'!історія покарань':3,
+    '!змінити правила':4,'!статистика адмінів':5,'!журнал':5,
+}
+COMMAND_LEVELS.update(MOD_LEVELS)
+def minimum_level(key):
+    if key in ('+адмін','-адмін'): return 1
+    if key in MOD_LEVELS and MOD_LEVELS[key]>0: return 1
+    return 0
+
+def command_categories():
+    from nebulla_rp import ACTIONS
+    groups={
+        'Основні':['/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','/detect','/morning'],
+        'Музика':['найти','/webapp','/myplaylist','/track'],
+        'Social та активність':['/social','зп','баланс','топ'],
+        'Ігри':['/game','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites','/whoami','/dare','/words','/leave','/extend','/stop','/whoamistop','/dare_stop','/words_stop'],
+        'Ігнорування':['+ігнор','-ігнор','!ігнор'],
+        'Заклики':['калл','!стоп','рег','анрег'],
+        'RP':['!рп','!ігнор рп','!зняти ігнор рп']+[row[0] for row in ACTIONS],
+        'Шлюби та сім’я':['шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'],
+        'Інформація':['!адміни','!рівень','!правила','!варни','!інфо','!репорт'],
+        'Модерація':['!видалити','+варн','-варн','!мут','!розмут','!кік','!неактив','!бан','!розбан','!закріпити','!відкріпити','!очистити варни','!банлист','!мутлист','!історія покарань'],
+        'Адміністрація':['+адмін','-адмін','!змінити правила','!статистика адмінів','!журнал'],
+    }
+    return groups
+
 PANEL_ONLY = set(('/ai_on','/ai_off','/questions_on','/questions_off','/top_settings',
     '/lockjoin','/unlockjoin','/raidstats','/lockstats','!дозволити вступ',
     '!статистика блокувань','!статистика антирейду','!вимкнути рп','!увімкнути рп'))
@@ -182,15 +214,24 @@ def command_levels():
         defaults.update({k:v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(TEST_CHAT,)) if k in defaults})
     return defaults
 
-def set_command_level(uid,key,value):
-    if key not in command_defaults() or type(value) is not int or not 0<=value<=5:
-        raise ValueError('Некоректна команда або рівень.')
-    if key in ('+адмін','-адмін') and value<1:
-        raise ValueError('Призначення адміністратора потребує рівня 1 або вище.')
+def set_command_levels(uid,changes):
+    defaults=command_defaults()
+    if not isinstance(changes,dict) or len(changes)>len(defaults):
+        raise ValueError('Некоректний список змін.')
+    for key,value in changes.items():
+        if key not in defaults or type(value) is not int or not minimum_level(key)<=value<=5:
+            raise ValueError('Некоректна команда або рівень: '+str(key))
     command_levels()
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         with db:
-            db.execute('INSERT OR REPLACE INTO nebulla_command_levels VALUES (?,?,?)',(TEST_CHAT,key,value))
+            for key,value in changes.items():
+                if value==defaults[key]:
+                    db.execute('DELETE FROM nebulla_command_levels WHERE chat=? AND command=?',(TEST_CHAT,key))
+                else:
+                    db.execute('INSERT OR REPLACE INTO nebulla_command_levels VALUES (?,?,?)',(TEST_CHAT,key,value))
+
+def set_command_level(uid,key,value):
+    set_command_levels(uid,{key:value})
 
 async def user_level(bot,chat,uid):
     member=await bot.get_chat_member(chat,uid)
@@ -212,6 +253,8 @@ def command_key(raw):
         '!калл':'калл','!заклик':'калл','!рег':'рег','!анрег':'анрег','!rp':'!рп','rp':'!рп','рп':'!рп',
         '/gameinvites':'/mafiainvites'}
     if raw.startswith('небулла найди '): return 'найти'
+    for key in sorted(MOD_LEVELS,key=len,reverse=True):
+        if raw==key or raw.startswith(key+' '): return key
     key=aliases.get(first,first)
     if key in COMMAND_LEVELS: return key
     normalized=raw.lstrip('!')
