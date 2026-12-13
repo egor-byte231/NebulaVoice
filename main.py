@@ -1523,6 +1523,8 @@ async def broadcast_observe(handler,event,data):
             db.execute('INSERT OR IGNORE INTO broadcast_chats VALUES (?)',(event.chat.id,))
     return await handler(event,data)
 
+BROADCAST_AUDIENCES={'private':'Лише особисті повідомлення (ЛС)','groups':'Лише групи','both':'ЛС та групи'}
+
 def broadcast_keyboard(stage,nonce):
     rows=[]
     if stage=='draft':
@@ -1531,6 +1533,9 @@ def broadcast_keyboard(stage,nonce):
         if hours:
             rows.append([InlineKeyboardButton(text='Без закріплення',callback_data='broadcast:nopin:'+nonce)])
         rows.append([InlineKeyboardButton(text='📢 Опублікувати',callback_data='broadcast:preview:'+nonce)])
+    elif stage=='audience':
+        for target,label in BROADCAST_AUDIENCES.items():
+            rows.append([InlineKeyboardButton(text=label,callback_data='broadcast:aud_'+target+':'+nonce)])
     elif stage=='preview':
         rows.append([InlineKeyboardButton(text='✅ Підтвердити розсилку',callback_data='broadcast:send:'+nonce)])
     rows.append([InlineKeyboardButton(text='❌ Скасувати',callback_data='broadcast:cancel:'+nonce)])
@@ -1670,16 +1675,24 @@ async def broadcast_action(c:CallbackQuery):
         await c.answer()
         return await c.message.edit_reply_markup(reply_markup=broadcast_keyboard('draft',nonce))
     if action=='preview' and d['stage']=='draft':
+        d['stage']='audience'
+        await c.answer()
+        await c.message.edit_reply_markup(reply_markup=None)
+        return await c.message.answer('Кому надіслати оповіщення?',reply_markup=broadcast_keyboard('audience',nonce))
+    if action.startswith('aud_') and d['stage']=='audience' and action[4:] in BROADCAST_AUDIENCES:
+        d['audience']=action[4:]
         d['stage']='preview'
         await c.answer()
         await c.message.edit_reply_markup(reply_markup=None)
         hours=d.get('pin_hours',0)
-        await c.message.answer('👥 Попередній вигляд у групах (за наявності прав; дата орієнтовна):' if hours else '👥 Попередній вигляд у групах:')
-        await broadcast_deliver(c.message.chat.id,d,hours,time.time()+hours*3600)
-        await c.message.answer('👤 Попередній вигляд у ЛС:')
-        await broadcast_deliver(c.message.chat.id,d)
-        return await c.message.answer('Надіслати оповіщення всім відомим групам і користувачам ЛС?',reply_markup=broadcast_keyboard('preview',nonce))
-    if action!='send' or d['stage']!='preview':
+        if d['audience'] in ('groups','both'):
+            await c.message.answer('👥 Попередній вигляд у групах (за наявності прав; дата орієнтовна):' if hours else '👥 Попередній вигляд у групах:')
+            await broadcast_deliver(c.message.chat.id,d,hours,time.time()+hours*3600)
+        if d['audience'] in ('private','both'):
+            await c.message.answer('👤 Попередній вигляд у ЛС:')
+            await broadcast_deliver(c.message.chat.id,d)
+        return await c.message.answer('Отримувачі: '+BROADCAST_AUDIENCES[d['audience']]+'\nПідтвердити надсилання?',reply_markup=broadcast_keyboard('preview',nonce))
+    if action!='send' or d['stage']!='preview' or d.get('audience') not in BROADCAST_AUDIENCES:
         return await c.answer('Недоступна дія.')
     broadcast_running=True
     broadcast_draft=None
@@ -1694,11 +1707,14 @@ async def broadcast_action(c:CallbackQuery):
         chats.update(chat for chat,present in membership.items() if present)
         chats.difference_update(chat for chat,present in membership.items() if not present)
         chats.discard(0)
+        if d['audience']=='groups': chats={chat for chat in chats if chat<0}
+        elif d['audience']=='private': chats={chat for chat in chats if chat>0}
         counts={'groups':[0,0],'private':[0,0]}
         pinned=0
         pin_failed=0
         hours=d.get('pin_hours',0)
-        await c.message.answer(f'⏳ Розсилка: {len(chats)} отримувачів.')
+        if d['audience']=='private': hours=0
+        await c.message.answer(f'⏳ Розсилка: {len(chats)} отримувачів.\n'+BROADCAST_AUDIENCES[d['audience']])
         for chat in sorted(chats):
             scope='groups' if chat<0 else 'private'
             try:
@@ -6499,7 +6515,9 @@ async def owner_panel_action(action, payload=None):
         if broadcast_running or (owner_web_broadcast_task and not owner_web_broadcast_task.done()): return view('Розсилка вже триває.')
         try:
             raw=payload.get('body','')
-            hours=float(payload.get('hours',0))
+            audience=payload.get('audience')
+            if audience not in BROADCAST_AUDIENCES: return view('Обери отримувачів розсилки.')
+            hours=0 if audience=='private' else float(payload.get('hours',0))
             if not isinstance(raw,str) or (not raw.strip() and not payload.get('_media')) or len(raw.encode('utf-16-le'))//2>3700 or not 0<=hours<=720: raise ValueError()
             body,entities=broadcast_parse_links(raw,[])
         except (ValueError,TypeError): return view('Некоректний текст або час закріплення.')
@@ -6519,9 +6537,12 @@ async def owner_panel_action(action, payload=None):
                 return view('Telegram не прийняв файл.')
         else: kind='text'
         nonce=secrets.token_hex(16)
-        owner_web_broadcast={'nonce':nonce,'stage':'preview','body':body,'entities':entities,'kind':kind,'file_id':file_id,'pin_hours':hours}
+        owner_web_broadcast={'nonce':nonce,'stage':'preview','body':body,'entities':entities,'kind':kind,'file_id':file_id,'pin_hours':hours,'audience':audience}
         group_body,_=broadcast_body(owner_web_broadcast,hours,time.time()+hours*3600)
-        return {'text':'Групи:\n'+group_body+'\n\nОсобисті повідомлення:\n'+body,'buttons':[{'label':'Підтвердити глобальну розсилку','action':'broadcast:confirm:'+nonce},{'label':'Скасувати','action':'broadcast:discard'}]}
+        preview='Отримувачі: '+BROADCAST_AUDIENCES[audience]
+        if audience in ('groups','both'): preview+='\n\nГрупи:\n'+group_body
+        if audience in ('private','both'): preview+='\n\nОсобисті повідомлення:\n'+body
+        return {'text':preview,'buttons':[{'label':'Підтвердити розсилку','action':'broadcast:confirm:'+nonce},{'label':'Скасувати','action':'broadcast:discard'}]}
     if action=='broadcast:discard':
         owner_web_broadcast=None
         return await owner_panel_action('owner:broadcast')
