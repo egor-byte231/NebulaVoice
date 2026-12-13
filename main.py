@@ -239,8 +239,8 @@ async def owner_chats_keyboard(page=0):
 @dp.message(F.chat.type=='private',F.from_user.id==OWNER,F.text.func(lambda t: bool(t) and t.strip().lower()=='!чати'))
 async def owner_chats_command(m):
     if not miniapp.url: return await m.answer('Mini App недоступний.')
-    body,keyboard=await owner_chats_keyboard()
-    await m.answer(body,reply_markup=keyboard,parse_mode=None)
+    from aiogram.types import WebAppInfo
+    await m.answer('👥 Чати Nebulla',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Відкрити список чатів',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))]]))
 
 @dp.callback_query(F.data.startswith('ownerchats:'))
 async def owner_chats_callback(c):
@@ -6402,7 +6402,7 @@ def owner_launch_menu():
     from aiogram.types import WebAppInfo
     if not miniapp.url: return owner_menu()
     if not miniapp.url: return owner_menu()
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',callback_data='ownerchats:0')],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
 owner_web_load_report=[]

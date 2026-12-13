@@ -86,6 +86,8 @@ class MiniApp:
         app.router.add_post('/api', self.api)
         app.router.add_get('/owner-panel', self.owner_panel_page)
         app.router.add_post('/owner-panel/api', self.owner_panel_api)
+        app.router.add_get('/owner-chats', self.owner_chats_page)
+        app.router.add_post('/owner-chats/api', self.owner_chats_api)
         app.router.add_get('/chat-manager', self.chat_manager_page)
         app.router.add_post('/chat-manager/api', self.chat_manager_api)
         app.router.add_get('/marriage', self.marriage_page)
@@ -460,6 +462,41 @@ class MiniApp:
         if not isinstance(action,str) or len(action)>100:
             raise web.HTTPBadRequest()
         return web.json_response(await self.owner_panel_action(action,payload))
+
+    async def owner_chats_page(self, request):
+        return web.FileResponse(Path(__file__).with_name('nebulla_owner_chats.html'),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+    async def owner_chats_api(self, request):
+        import asyncio
+        import sqlite3
+        from contextlib import closing
+        try:
+            payload=await request.json()
+            user,_=self.authenticate(payload['initData'],max_age=12*3600)
+        except Exception:
+            raise web.HTTPUnauthorized() from None
+        if user['id']!=self.owner_id:
+            raise web.HTTPForbidden()
+        with closing(sqlite3.connect('state.db',timeout=5)) as db:
+            ids=[row[0] for row in db.execute('SELECT chat FROM publication_membership WHERE present=1 AND chat<0 ORDER BY chat')]
+        sem=asyncio.Semaphore(5)
+        async def group(chat):
+            async with sem:
+                try:
+                    info=await asyncio.wait_for(self.bot.get_chat(chat),5)
+                    if info.type not in ('group','supergroup'): return None
+                    member=await asyncio.wait_for(self.bot.get_chat_member(chat,self.bot.id),5)
+                    if member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): return None
+                    count=await asyncio.wait_for(self.bot.get_chat_member_count(chat),5)
+                    link='https://t.me/'+info.username if info.username else info.invite_link
+                    if not link and str(chat).startswith('-100'):
+                        link='https://t.me/c/'+str(chat)[4:]
+                    return dict(id=str(chat),title=info.title or str(chat),count=count,link=link)
+                except Exception:
+                    return dict(id=str(chat),title=str(chat),count=None,link=None,unavailable=True)
+        rows=[r for r in await asyncio.gather(*(group(chat) for chat in ids)) if r is not None]
+        rows.sort(key=lambda r:r['title'].casefold())
+        return web.json_response({'rows':rows},headers={'Cache-Control':'no-store'})
 
     async def chat_manager_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_chat_manager.html'),headers={'Cache-Control':'no-store'})
