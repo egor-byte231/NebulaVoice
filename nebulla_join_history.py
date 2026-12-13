@@ -40,6 +40,9 @@ async def handle(bot, chat, payload, owner):
     action = payload['action']
     if action == 'join_history':
         rows = query_rows(chat)
+        search = str(payload.get('search','')).strip().casefold().lstrip('@')[:120]
+        if search:
+            rows = [r for r in rows if any(search in str(r[k] or '').casefold() for k in ('id','name','username'))]
         pages = max(1,(len(rows)+19)//20)
         try: page = max(0,min(pages-1,int(payload.get('page',0))))
         except (ValueError,TypeError): return error('Некоректна сторінка.')
@@ -72,9 +75,28 @@ async def handle(bot, chat, payload, owner):
             raw=str(payload.get('exceptions',''))
             if len(raw)>20000: raise ValueError()
             exceptions={int(x) for x in re.split(r'[,\s]+',raw.strip()) if x}
+            raw_names=str(payload.get('exception_usernames',''))
+            if len(raw_names)>20000: raise ValueError()
+            names={x.lstrip('@').casefold() for x in re.split(r'[,\s]+',raw_names.strip()) if x}
+            if any(not re.fullmatch(r'[a-z0-9_]{1,32}',x) for x in names): raise ValueError()
         except (KeyError,ValueError,TypeError): return error('Вкажіть дату, час і коректні ID винятків.')
         admins={a.user.id for a in await bot.get_chat_administrators(chat)}
-        rows=[r for r in query_rows(chat,cutoff) if int(r['id']) not in admins|exceptions|{owner,bot.id}]
+        candidates=[r for r in query_rows(chat,cutoff) if int(r['id']) not in admins|exceptions|{owner,bot.id}]
+        # Resolve username exceptions against live membership; never silently ignore an unknown exception.
+        if names:
+            found=set()
+            for row in candidates:
+                try:
+                    member=await bot.get_chat_member(chat,int(row['id']))
+                except TelegramAPIError:
+                    return error('Не вдалося перевірити username винятків. Використайте ID або повторіть спробу.',409)
+                username=(member.user.username or '').casefold()
+                if username in names:
+                    found.add(username)
+                    exceptions.add(int(row['id']))
+            if names-found:
+                return error('Не знайдено серед кандидатів: '+', '.join('@'+x for x in sorted(names-found))+'. Використайте ID або видаліть зайві username.',409)
+        rows=[r for r in candidates if int(r['id']) not in exceptions]
         now=time.monotonic()
         for key,value in list(PREVIEWS.items()):
             if value[0]<now: PREVIEWS.pop(key,None)
