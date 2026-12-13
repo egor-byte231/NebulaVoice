@@ -16,6 +16,8 @@ MAX_FILE=20*1024*1024
 MAX_TOTAL=60*1024*1024
 DRAFTS={}
 LOCK=asyncio.Lock()
+REPLY_PENDING={}
+REPLY_DRAFTS={}
 
 def err(message,status=400):
     return web.json_response({'error':message},status=status)
@@ -99,6 +101,55 @@ async def send_post(bot,chat,draft):
         sent+=1
     return sent
 
+async def reply_select(message):
+    uid=message.from_user.id
+    async with LOCK:
+        pending=REPLY_PENDING.get(uid)
+        if not pending or pending[0]<=time.monotonic():
+            REPLY_PENDING.pop(uid,None)
+            return await message.answer('Спочатку обери «Надіслати старе повідомлення» в редакторі каналу.')
+        original=message.reply_to_message
+        if original is None:
+            return await message.answer('Виберіть старе повідомлення в цьому чаті та дайте відповідь на нього командою /reply.')
+        try:
+            preview=await message.bot.copy_message(chat_id=uid,from_chat_id=uid,message_id=original.message_id,reply_markup=keyboard(pending[1]))
+        except Exception:
+            return await message.answer('Telegram не дозволив скопіювати це повідомлення. Обери інше.')
+        REPLY_PENDING.pop(uid,None)
+        nonce=secrets.token_hex(12)
+        REPLY_DRAFTS[uid]=(time.monotonic()+900,nonce,preview.message_id,pending[1])
+        markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='✅ Опублікувати в каналі',callback_data='channelreply:send:'+nonce)],
+            [InlineKeyboardButton(text='❌ Скасувати',callback_data='channelreply:cancel:'+nonce)]])
+        await message.answer('🌌 Попередній перегляд вище. Опублікувати це повідомлення в каналі Nebulla?',reply_markup=markup)
+
+async def reply_confirm(callback):
+    uid=callback.from_user.id
+    _,action,nonce=callback.data.split(':',2)
+    async with LOCK:
+        draft=REPLY_DRAFTS.get(uid)
+        if not draft or draft[0]<=time.monotonic() or draft[1]!=nonce:
+            return await callback.answer('Чернетка недоступна.',show_alert=True)
+        if action not in ('send','cancel'): return await callback.answer()
+        REPLY_DRAFTS.pop(uid,None)
+        await callback.answer()
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        if action=='cancel': return await callback.message.answer('Публікацію скасовано.')
+        try:
+            bot=callback.bot
+            channel=await bot.get_chat(CHANNEL)
+            member=await bot.get_chat_member(CHANNEL,bot.id)
+            if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
+                return await callback.message.answer('Бот не має права публікувати в каналі.')
+            await bot.copy_message(chat_id=CHANNEL,from_chat_id=uid,message_id=draft[2],reply_markup=keyboard(draft[3]))
+        except Exception:
+            logging.exception('Channel reply publication failed')
+            return await callback.message.answer('Помилка публікації. Перевір канал перед повтором.')
+        await callback.message.answer('✅ Повідомлення опубліковано в каналі Nebulla!')
+
 async def handle(app,request):
     try:
         files=[]
@@ -116,6 +167,21 @@ async def handle(app,request):
         return err('Не вдалося підтвердити особу.',401)
     if user['id']!=app.owner_id: return err('Лише для власника бота.',403)
     action=payload.get('action')
+    if action=='reply:start':
+        enabled=payload.get('button_enabled') is True
+        label=payload.get('button_text','')
+        url=payload.get('button_url','')
+        if enabled and (not isinstance(label,str) or not isinstance(url,str) or not label.strip() or len(label.strip())>64 or not valid_url(url.strip())):
+            return err('Вкажи назву кнопки та коректне посилання.')
+        button=(label.strip(),url.strip()) if enabled else None
+        async with LOCK:
+            try:
+                await app.bot.send_message(user['id'],'📨 Виберіть повідомлення в нашому особистому чаті та дайте відповідь на нього командою /reply.\n\nПісля цього я покажу попередній перегляд і запропоную опублікувати його в каналі. Дія доступна 15 хвилин.')
+            except Exception:
+                return err('Не вдалося надіслати інструкцію в ЛС.',502)
+            REPLY_DRAFTS.pop(user['id'],None)
+            REPLY_PENDING[user['id']]=(time.monotonic()+900,button)
+        return web.json_response({'ok':True})
     if action=='preview':
         if request.content_type!='multipart/form-data': return err('Некоректний формат.')
         try:

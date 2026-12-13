@@ -31,6 +31,10 @@ MODELS={'assemblyai':('assemblyai',1,'universal-3-pro'),'groq1':('groq',1,'whisp
 NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini':'Gemini','ovh':'OVHcloud Gladia'}[p]} #{n} • {model.split('/')[-1]}" for k,(p,n,model) in MODELS.items()}
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
+from nebulla_channel_posts import reply_select, reply_confirm
+
+dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
+dp.callback_query.register(reply_confirm, F.message.chat.type=='private', F.from_user.id==OWNER, F.data.startswith('channelreply:'))
 
 dp.chat_join_request.register(join_protection.keep_request, F.chat.type.in_({'group', 'supergroup'}))
 dp.callback_query.register(join_protection.check_answer,
