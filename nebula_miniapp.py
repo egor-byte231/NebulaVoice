@@ -415,8 +415,8 @@ class MiniApp:
 
     async def chat_manager_allowed(self, uid, chat):
         if chat>=0: return False
-        from nebulla_admin_levels import TEST_CHAT, user_level
-        if chat==TEST_CHAT:
+        from nebulla_admin_levels import enabled, user_level
+        if enabled(chat):
             try: return await user_level(self.bot,chat,uid)==5
             except Exception: raise ChatOwnerCheckUnavailable() from None
         try:
@@ -541,23 +541,23 @@ class MiniApp:
             if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
-        from nebulla_admin_levels import TEST_CHAT, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants
+        from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants
         if action in ('warn_settings','warn_settings_save'):
-            if readonly or chat!=TEST_CHAT: raise web.HTTPForbidden()
+            if readonly or not enabled(chat): raise web.HTTPForbidden()
             from nebulla_test_moderation import warn_settings, set_warn_settings
             if action=='warn_settings_save':
-                try: set_warn_settings(payload.get('settings'))
+                try: set_warn_settings(payload.get('settings'),chat)
                 except ValueError as exc: return web.json_response({'error':str(exc)},status=400)
-            return web.json_response({'settings':warn_settings()})
+            return web.json_response({'settings':warn_settings(chat)})
         if action in ('command_levels','command_level_set','command_levels_save'):
-            if readonly or chat!=TEST_CHAT: raise web.HTTPForbidden()
+            if readonly or not enabled(chat): raise web.HTTPForbidden()
             if action!='command_levels':
                 try:
                     changes=payload.get('changes') if action=='command_levels_save' else {payload.get('key'):payload.get('value')}
-                    set_command_levels(uid,changes)
+                    set_command_levels(uid,changes,chat)
                 except (ValueError,TypeError) as exc: return web.json_response({'error':str(exc)},status=400)
             defaults=command_defaults()
-            return web.json_response({'levels':command_levels(),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults}})
+            return web.json_response({'levels':command_levels(chat),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults}})
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
@@ -751,7 +751,7 @@ class MiniApp:
             except TelegramAPIError:
                 logging.exception('Could not load approval administrators for chat %s', chat)
         join_protection = {'pending': protection.pending_count(chat), 'admins': admins, 'captcha_supported': group.type == 'supergroup'}
-        return web.json_response({'command_levels_available':chat==TEST_CHAT and not readonly,'readonly':readonly,'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
+        return web.json_response({'command_levels_available':enabled(chat) and not readonly,'readonly':readonly,'title':group.title,'settings':settings,'logs':logs,'stats':stats,'history':history,'permissions':permissions,'bot_status':str(member.status),'join_protection':join_protection,'linked_channel':{'id':linked_id,'title':linked_title,'trusted_id':linked_id}},headers={'Cache-Control':'no-store'})
 
     async def marriage_page(self, request):
         return web.FileResponse(Path(__file__).with_name('nebulla_marriage.html'), headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
