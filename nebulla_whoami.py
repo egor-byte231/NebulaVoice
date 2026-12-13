@@ -84,8 +84,8 @@ def install(dp, owner):
         return await bot.send_message(location[0], text, message_thread_id=location[1], **kwargs)
 
     async def admin(bot, chat, uid):
-        from nebulla_admin_levels import TEST_CHAT, group_permission
-        if chat==TEST_CHAT: return await group_permission(bot,chat,uid,minimum=3)
+        from nebulla_admin_levels import enabled, group_permission
+        if enabled(chat): return await group_permission(bot,chat,uid,minimum=3)
         if uid == owner:
             return True
         try:
