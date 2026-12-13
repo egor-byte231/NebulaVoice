@@ -5348,6 +5348,17 @@ async def azure_video(m,status,url):
             with tempfile.TemporaryDirectory() as folder:
                 downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
                 args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
+                # Use the configured browser session for ordinary YouTube authentication.
+                from urllib.parse import urlsplit
+                host=(urlsplit(url).hostname or '').lower()
+                if host in ('youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','youtu.be'):
+                    profile=os.getenv('YOUTUBE_FIREFOX_PROFILE','').strip()
+                    if profile:
+                        profile_path=Path(profile).expanduser().resolve()
+                        if not (profile_path/'cookies.sqlite').is_file():
+                            raise RuntimeError('YouTube Firefox profile unavailable')
+                        args+=['--cookies-from-browser',f'firefox:{profile_path}']
+                        logging.info('YouTube video authentication: configured Firefox profile')
                 args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
                 args+=['-o',str(Path(folder)/'media.%(ext)s'),'--',url]
                 for attempt in range(3):
