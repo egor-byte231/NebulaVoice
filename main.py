@@ -275,6 +275,8 @@ _chat_manager_flood={}
 _chat_manager_albums={}
 @dp.message.outer_middleware()
 async def call_activity_middleware(handler,event,data):
+    if isinstance(event, Message) and event.new_chat_members:
+        record_service_joins(event)
     from nebulla_call import observe
     if isinstance(event, Message) and await observe(event, db):
         return
@@ -4318,6 +4320,8 @@ def testing_enabled():
     return bool(db.execute('SELECT enabled FROM testing_mode WHERE id=1').fetchone()[0])
 
 async def testing_gate(handler,event,data):
+    if isinstance(event,ChatMemberUpdated) and event.chat.type in ('group','supergroup'):
+        record_exact_join(event)
     # Join information is released publicly; handlers enforce group admin rights.
     if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:','joincheck:')):
         return await handler(event,data)
@@ -7179,6 +7183,78 @@ def roster_update(chat,user,at,kind):
             (chat,user.id,user.full_name[:120],user.username,at,at if kind!='join' else None,at if kind=='join' else None,1,int(kind!='join'),int(kind=='voice'),int(kind=='circle')))
     db.commit()
 
+def record_exact_join(event):
+    if event.chat.type not in ('group','supergroup') or event.new_chat_member.user.is_bot:
+        return
+    def present(member):
+        return member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member)
+    if present(event.old_chat_member) or not present(event.new_chat_member):
+        return
+    actor = event.from_user
+    invite = event.invite_link
+    if invite:
+        method = 'За запрошувальним посиланням'
+    elif getattr(event,'via_join_request',False):
+        method = 'За заявкою на вступ'
+    elif getattr(event,'via_chat_folder_invite_link',False):
+        method = 'Через посилання на папку чатів'
+    elif actor.id != event.new_chat_member.user.id:
+        method = 'Додано іншим користувачем'
+    else:
+        method = 'Самостійний вступ; точне джерело невідоме'
+    creator = invite.creator if invite else None
+    db.execute("""INSERT INTO member_join_info
+        (chat,user_id,joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
+        actor_id=excluded.actor_id,actor_name=excluded.actor_name,
+        actor_username=excluded.actor_username,method=excluded.method,
+        invite=excluded.invite,invite_name=excluded.invite_name,
+        invite_creator_id=excluded.invite_creator_id,invite_creator_name=excluded.invite_creator_name,
+        invite_creator_username=excluded.invite_creator_username
+        WHERE excluded.joined>=member_join_info.joined""",
+        (event.chat.id,event.new_chat_member.user.id,event.date.timestamp(),actor.id,actor.full_name,
+         actor.username,method,invite.invite_link if invite else None,invite.name if invite else None,
+         creator.id if creator else None,creator.full_name if creator else None,creator.username if creator else None))
+    db.commit()
+
+def record_service_joins(message):
+    if message.chat.type not in ('group','supergroup'):
+        return
+    at=message.date.timestamp()
+    actor=message.from_user
+    for user in message.new_chat_members or []:
+        if user.is_bot: continue
+        roster_update(message.chat.id,user,at,'join')
+        db.execute("""INSERT INTO member_join_info
+            (chat,user_id,joined,actor_id,actor_name,actor_username,method)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
+                actor_id=excluded.actor_id,actor_name=excluded.actor_name,
+                actor_username=excluded.actor_username,method=excluded.method,
+                invite=NULL,invite_name=NULL,invite_creator_id=NULL,
+                invite_creator_name=NULL,invite_creator_username=NULL
+            WHERE excluded.joined>member_join_info.joined""",
+            (message.chat.id,user.id,at,actor.id if actor else None,
+             actor.full_name if actor else None,actor.username if actor else None,
+             'Службове повідомлення Telegram; джерело вступу невідоме'))
+    db.commit()
+
+def recover_recorded_joins():
+    group_roster_schema()
+    with db:
+        cursor=db.execute("""INSERT INTO member_join_info(chat,user_id,joined,method)
+            SELECT chat,user_id,joined,'Відновлено з журналу учасників; джерело невідоме'
+            FROM group_roster WHERE joined IS NOT NULL AND joined>0 AND chat<0
+            ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
+                actor_id=NULL,actor_name=NULL,actor_username=NULL,method=excluded.method,
+                invite=NULL,invite_name=NULL,invite_creator_id=NULL,
+                invite_creator_name=NULL,invite_creator_username=NULL
+            WHERE excluded.joined>member_join_info.joined""")
+    logging.info('Join history recovery: %s records inserted or updated',cursor.rowcount)
+
+recover_recorded_joins()
+
 @dp.chat_member()
 async def roster_membership(event):
     if event.chat.type not in ('group','supergroup'): return
@@ -7190,37 +7266,11 @@ async def roster_membership(event):
         if not present(new) and not new.user.is_bot:
             await join_protection.forget_challenge(event.chat.id, new.user.id)
         if present(new) and not new.user.is_bot:
+            record_exact_join(event)
             try:
                 await join_protection.handle_entry(event)
             except TelegramAPIError:
                 logging.exception('Join protection failed in chat %s', event.chat.id)
-            actor = event.from_user
-            invite = event.invite_link
-            if invite:
-                method = 'За запрошувальним посиланням'
-            elif getattr(event,'via_join_request',False):
-                method = 'За заявкою на вступ'
-            elif getattr(event,'via_chat_folder_invite_link',False):
-                method = 'Через посилання на папку чатів'
-            elif actor.id != new.user.id:
-                method = 'Додано іншим користувачем'
-            else:
-                method = 'Самостійний вступ; точне джерело невідоме'
-            creator = invite.creator if invite else None
-            db.execute("""INSERT INTO member_join_info
-                (chat,user_id,joined,actor_id,actor_name,actor_username,method,invite,invite_name,invite_creator_id,invite_creator_name,invite_creator_username)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(chat,user_id) DO UPDATE SET joined=excluded.joined,
-                actor_id=excluded.actor_id,actor_name=excluded.actor_name,
-                actor_username=excluded.actor_username,method=excluded.method,
-                invite=excluded.invite,invite_name=excluded.invite_name,
-                invite_creator_id=excluded.invite_creator_id,invite_creator_name=excluded.invite_creator_name,
-                invite_creator_username=excluded.invite_creator_username
-                WHERE excluded.joined>=member_join_info.joined""",
-                (event.chat.id,new.user.id,event.date.timestamp(),actor.id,actor.full_name,
-                 actor.username,method,invite.invite_link if invite else None,invite.name if invite else None,
-                 creator.id if creator else None,creator.full_name if creator else None,creator.username if creator else None))
-            db.commit()
             try:
                 bot_member = await event.bot.get_chat_member(event.chat.id, event.bot.id)
                 if bot_member.status not in ('administrator','creator'):
