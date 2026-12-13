@@ -36,15 +36,20 @@ jobs:
               assert m.needs_history('А Максим?')
               assert not m.needs_history('Яка столиця Франції?')
               import asyncio
-              calls=[]
-              async def fake_query(session,sql,params=()):
-                  calls.append((sql,params))
-                  return [{'line':'new'},{'line':'old'}] if sql.startswith('SELECT') else []
-              m.d1_query=fake_query
               async def check_history():
-                  await m.remember_group(-123,'test',1,0)
-                  assert 'LIMIT 50' in calls[-1][0]
-                  assert await m.read_history(-123,2)==['old','new']
+                  await m.local_initialize(None)
+                  await m.remember_group(-123,'old',1,0)
+                  await m.remember_group(-123,'new',2,1)
+                  await m.remember_group(-456,'other chat',1,0)
+                  assert await m.read_history(-123,3)==['[Повідомлення #1] old','[Повідомлення #2] new']
+                  assert await m.read_history(-123,2)==['[Повідомлення #1] old']
+                  assert await m.read_history(-456)==['[Повідомлення #1] other chat']
+                  for i in range(3,53):
+                      await m.remember_group(-123,str(i),i,i)
+                  history=await m.read_history(-123)
+                  assert len(history)==50
+                  assert history[0]=='[Повідомлення #3] 3'
+                  assert history[-1]=='[Повідомлення #52] 52'
               asyncio.run(check_history())
               assert 'Статистика' in m.report()
               assert 'Статистика' in m.text_report()
