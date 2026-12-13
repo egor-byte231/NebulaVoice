@@ -214,6 +214,9 @@ async def handle(bot, chat, payload, owner):
                     uid=int(row['id'])
                     current=await bot.get_chat_member(chat,uid)
                     reason=current_member_reason(current)
+                    from nebulla_admin_levels import can_punish
+                    if not reason and not await can_punish(bot,chat,owner,uid):
+                        reason='Захищено ієрархією Nebulla.'
                     if reason:
                         counts['skipped']+=1
                         details.append(dict(id=row['id'],name=row['name'],reason=reason))
@@ -224,6 +227,10 @@ async def handle(bot, chat, payload, owner):
                         if e.retry_after>30:
                             raise
                         await asyncio.sleep(e.retry_after+0.25)
+                        if not await can_punish(bot,chat,owner,uid):
+                            counts['skipped']+=1
+                            details.append(dict(id=row['id'],name=row['name'],reason='Права змінилися.'))
+                            continue
                         ok=await bot.ban_chat_member(chat,uid)
                     if ok:
                         counts['done']+=1
