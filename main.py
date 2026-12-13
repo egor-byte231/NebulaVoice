@@ -9267,6 +9267,14 @@ _AI_FAMILIES={
 def ai_settings_family(key):
     return next((family for family,keys in _AI_FAMILIES.items() if key in keys),None)
 
+def ai_settings_natural_intro(stage):
+    # Natural phrasing, but never let generated prose contradict verified state.
+    if stage=='preview':
+        return random.choice(('Звісно, можу! Підтвердь, будь ласка, і я внесу зміни.', 'Домовились! Глянь, чи все правильно, і підтвердь.'))
+    if stage=='same':
+        return random.choice(('Уже все так, як ти хочеш 😊', 'Це вже налаштовано, нічого міняти не потрібно.'))
+    return random.choice(('Готово, зробив, як ти просив 💜', 'Все, налаштував! Ось що маємо зараз:', 'Є, зміни збережено. Ось актуальні параметри:'))
+
 def ai_settings_report(chat,key):
     family=ai_settings_family(key)
     keys=_AI_FAMILIES[family] if family else (key,)
@@ -9331,7 +9339,7 @@ async def ai_settings_batch(m,question,follow):
         await m.reply('Забагато запитів. Спробуй пізніше.')
         return True
     token=secrets.token_hex(12)
-    lines=['Підтвердь зміни. Поки що нічого не змінено.','']
+    lines=[ai_settings_natural_intro('preview'),'Поки що нічого не змінено.','']
     lines.extend(_AI_SETTINGS_LABELS[k]+': '+ai_settings_display(k,old[k])+' → '+ai_settings_display(k,v) for k,v in changes.items())
     sent=await m.reply('\n'.join(lines),parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text='✅ Підтвердити',callback_data='aiset:yes:'+token),
@@ -9425,7 +9433,7 @@ async def ai_settings_request(m,question):
         return True
     old=ai_settings_current(chat,key)
     if old==value:
-        sent=await m.reply(ai_settings_phrase(key,value,'same')+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None)
+        sent=await m.reply(ai_settings_natural_intro('same')+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None)
         _ai_followups[(chat,sent.message_id)]=(time.monotonic()+900,m.from_user.id,key)
         return True
     import secrets
@@ -9436,7 +9444,7 @@ async def ai_settings_request(m,question):
     if len(_ai_settings_pending)>=100:
         return True
     token=secrets.token_hex(12)
-    preview='Можу змінити це налаштування. Підтвердь дію нижче. Поки що нічого не змінено.'
+    preview=ai_settings_natural_intro('preview')+' Поки що нічого не змінено.'
     # Keep the exact proposed setting visible regardless of model wording.
     sent=await m.reply(preview+'\n\nНалаштування: '+_AI_SETTINGS_LABELS[key]+'\nПоточний стан: '+ai_settings_display(key,old)+'\nПісля підтвердження: '+ai_settings_display(key,value),
         parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -9483,7 +9491,7 @@ async def ai_settings_confirm(q:CallbackQuery):
             logging.exception('AI settings batch failed')
             return await q.answer('Не вдалося зберегти зміни.',show_alert=True)
         await q.answer()
-        await q.message.edit_text('✅ Параметри оновлено.\n\n'+ai_settings_report(chat,question)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None,reply_markup=None)
+        await q.message.edit_text(ai_settings_natural_intro('done')+'\n\n<blockquote>'+html.escape(ai_settings_report(chat,question))+'</blockquote>\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode='HTML',reply_markup=None)
         _ai_followups[(chat,q.message.message_id)]=(time.monotonic()+900,uid,question)
         return
     if not await ai_settings_rights(q.bot,chat,key,value):
@@ -9501,7 +9509,7 @@ async def ai_settings_confirm(q:CallbackQuery):
         return await q.answer('Не вдалося зберегти налаштування.',show_alert=True)
     logging.info('AI settings changed chat=%s actor=%s key=%s old=%s new=%s',chat,uid,key,old,value)
     await q.answer()
-    await q.message.edit_text(ai_settings_phrase(key,value,'done')+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None,reply_markup=None)
+    await q.message.edit_text(ai_settings_natural_intro('done')+'\n\n<blockquote>'+html.escape(ai_settings_report(chat,key))+'</blockquote>\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode='HTML',reply_markup=None)
     now=time.monotonic()
     for identity,item in list(_ai_followups.items()):
         if item[0]<=now: _ai_followups.pop(identity,None)
