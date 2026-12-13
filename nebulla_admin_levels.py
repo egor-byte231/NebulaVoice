@@ -238,6 +238,18 @@ def command_variants():
         result[key]=[v for word in FAMILY_ALIASES[key] for v in (word,'!'+word)]
     return result
 
+async def group_permission(bot,chat,uid,command=None,minimum=1,owner_only=False):
+    """Internal rank in test chat, unchanged Telegram authorization elsewhere."""
+    try:
+        if chat==TEST_CHAT:
+            rank=await user_level(bot,chat,uid)
+            required=command_levels().get(command,minimum) if command else minimum
+            return rank >= (5 if owner_only else required)
+        member=await bot.get_chat_member(chat,uid)
+        return member.status=='creator' if owner_only else member.status in ('creator','administrator')
+    except Exception:
+        return False
+
 def command_key(raw):
     from nebulla_rp import ACTIONS, PATTERN
     raw=' '.join(raw.strip().casefold().split())
