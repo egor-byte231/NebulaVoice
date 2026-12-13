@@ -32,7 +32,7 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
-from nebulla_admin_levels import register as register_admin_levels, enabled, group_permission
+from nebulla_admin_levels import register as register_admin_levels, enabled as admin_levels_enabled, group_permission
 register_admin_levels(dp)
 
 dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
@@ -7049,7 +7049,7 @@ async def read_history(chat,before=None,diagnostic=None):
 
 async def group_admin(m):
     from nebulla_chat_flags import group_sender_admin
-    if enabled(m.chat.id):
+    if admin_levels_enabled(m.chat.id):
         if m.sender_chat or not m.from_user or m.from_user.is_bot: return False
         return await group_permission(bot,m.chat.id,m.from_user.id,minimum=1)
     if m.sender_chat: return await group_sender_admin(m)
