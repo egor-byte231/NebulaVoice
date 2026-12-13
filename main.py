@@ -10055,6 +10055,7 @@ async def local_initialize(session):
     await local_query(session,'CREATE TABLE IF NOT EXISTS transcript_numbers (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, message_id INTEGER NOT NULL, UNIQUE(chat,message_id))')
     await local_query(session,'CREATE TABLE IF NOT EXISTS transcript_diagnostics (number INTEGER PRIMARY KEY, data TEXT NOT NULL)')
     with db:
+        diag_table()
         for (raw,) in db.execute('SELECT data FROM audio_diagnostics').fetchall():
             try:
                 item=json.loads(raw)
