@@ -154,8 +154,8 @@ def install(dp, owner):
         return message.chat.id, message.message_thread_id if message.is_topic_message else None
 
     async def admin(bot, chat, user):
-        from nebulla_admin_levels import TEST_CHAT, group_permission
-        if chat==TEST_CHAT: return await group_permission(bot,chat,user,minimum=3)
+        from nebulla_admin_levels import enabled, group_permission
+        if enabled(chat): return await group_permission(bot,chat,user,minimum=3)
         if user == owner:
             return True
         try:
