@@ -856,9 +856,11 @@ class RateLimited(Exception):
     def __init__(self,seconds,info=''):
         self.seconds=seconds
         self.info=info
-GROUP_RIGHTS_NOTICE = ('⚙️ Для повноцінної роботи Nebulla призначте мене адміністратором групи.\n'
-    'Потрібні права: видаляти повідомлення та блокувати користувачів. '
-    'Закріплення повідомлень — лише для функцій, де воно потрібне.\n'
+GROUP_RIGHTS_NOTICE = ('⚙️ Для повноцінної роботи Nebulla призначте мене адміністратором групи.\n\n'
+    '<blockquote><b>Потрібні права:</b>\n'
+    '• Видаляти повідомлення.\n'
+    '• Блокувати користувачів.\n'
+    '• Закріплювати повідомлення — лише для функцій, де це потрібно.</blockquote>\n\n'
     'ШІ, транскрипція голосових і кружечків та пошук музики працюють і без цих прав.')
 _group_rights_cache={}
 async def nebulla_group_rights(chat, force=False):
@@ -898,7 +900,7 @@ async def group_feature_gate(handler,event,data):
         return await handler(event,data)
     if isinstance(event,CallbackQuery):
         return await event.answer('Потрібні права адміністратора: видалення повідомлень і блокування користувачів.',show_alert=True)
-    await msg.reply(GROUP_RIGHTS_NOTICE,parse_mode=None)
+    await msg.reply(GROUP_RIGHTS_NOTICE,parse_mode='HTML')
 
 WELCOME = """🇺🇦 Привіт! Я Nebulla — український бот для автоматичної транскрипції!
 
