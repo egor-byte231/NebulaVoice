@@ -267,7 +267,7 @@ function drawWarnSettings(root){
   if(key==='action'){for(const [v,t] of [['none','Без покарання'],['mute','Мут'],['ban','Бан'],['kick','Кік']]){const o=document.createElement('option');o.value=v;o.textContent=t;input.append(o)}}else{input.type='number';input.min=min;input.max=max}
   input.value=warnDraft[key];input.disabled=commandSaving;input.onchange=()=>{warnDraft[key]=key==='action'?input.value:Math.max(min,Math.min(max,Number(input.value)||min));if(key==='action')drawCommandLevels();else{input.value=warnDraft[key];syncCommandSave()}};row.append(input);root.append(row)
  }
- const reset=document.createElement('button');reset.textContent='↺ Скинути налаштування варнів';reset.onclick=()=>{warnDraft={threshold:3,action:'none',mute_minutes:10,ban_days:1};drawCommandLevels()};root.append(reset)
+ const reset=document.createElement('button');reset.textContent='↺ Скинути налаштування варнів';reset.onclick=()=>{warnDraft={threshold:3,action:'ban',mute_minutes:10,ban_days:30};drawCommandLevels()};root.append(reset)
 }
 el('commandSearch').oninput=drawCommandLevels;
 </script></body></html>
