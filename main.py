@@ -8979,6 +8979,18 @@ _AI_MAFIA={
     'rating':('Рейтинг Мафії',True,(True,False)),
     'reveal':('Розкриття ролі Мафії',True,(True,False)),
 }
+_AI_PROTECTION_OPTIONS={
+    'antiraid':('Антирейд',0,0,1),'raid_count':('Поріг вступів',5,2,100),
+    'raid_seconds':('Період антирейду (сек.)',10,1,600),'raid_ban':('Бан під час рейду',0,0,1),
+    'captcha':('CAPTCHA',0,0,1),'captcha_seconds':('Час CAPTCHA (сек.)',60,10,3600),
+    'lock_join':('Блокування вступів',0,0,1),'restrict_approvals':('Обмеження схвалення заявок',0,0,1),
+    'antispam':('Антиспам',0,0,1),'spam_rate':('Поріг повідомлень',5,2,120),
+    'spam_seconds':('Період антиспаму (сек.)',10,1,60),'spam_mute_minutes':('Мут за спам (хв.)',1,1,1440),
+    'antiads':('Антиреклама',0,0,1),'ads_warn_limit':('Попередження за рекламу',3,1,20),
+    'ads_mute_minutes':('Мут за рекламу (хв.)',10,1,1440),
+    'welcome_topic':('Тема привітань',0,0,2147483647),
+}
+_AI_OPTIONS.update(_AI_PROTECTION_OPTIONS)
 _AI_SETTINGS_LABELS={
     **_AI_TOGGLES, **{k:v[0] for k,v in _AI_OPTIONS.items()},
     **{'mafia_'+k:v[0] for k,v in _AI_MAFIA.items()},
@@ -9244,6 +9256,43 @@ async def ai_settings_manual_reply(m,question,manual_key=None):
     # Exact instructions remain visible even if the generated introduction is incomplete.
     return await m.reply(intro+'\n\n'+guide,parse_mode=None)
 
+_ai_followups={}
+_AI_FAMILIES={
+    'antiraid':('antiraid','raid_count','raid_seconds','raid_ban'),
+    'captcha':('captcha','captcha_seconds'),
+    'antispam':('antispam','spam_rate','spam_seconds','spam_mute_minutes'),
+    'antiads':('antiads','ads_warn_limit','ads_mute_minutes'),
+    'lock_join':('lock_join',),'restrict_approvals':('restrict_approvals',),
+}
+def ai_settings_family(key):
+    return next((family for family,keys in _AI_FAMILIES.items() if key in keys),None)
+
+def ai_settings_report(chat,key):
+    family=ai_settings_family(key)
+    keys=_AI_FAMILIES[family] if family else (key,)
+    return '\n'.join(_AI_SETTINGS_LABELS[k]+': '+ai_settings_display(k,ai_settings_current(chat,k)) for k in keys)
+
+async def ai_settings_rights(bot,chat,key,value):
+    if not await nebulla_group_rights(chat,force=True):
+        return False
+    if key=='captcha' and value and (await bot.get_chat(chat)).type!='supergroup':
+        return False
+    if key=='restrict_approvals' and value:
+        member=await bot.get_chat_member(chat,bot.id)
+        if member.status!='creator' and not getattr(member,'can_invite_users',False):
+            return False
+    family=ai_settings_family(key)
+    if family and key!=family and not ai_settings_current(chat,family):
+        return False
+    return True
+
+def ai_settings_log(chat,uid,key,value,actor):
+    db.execute('CREATE TABLE IF NOT EXISTS chat_manager_log (id INTEGER PRIMARY KEY,chat INTEGER,uid INTEGER,key TEXT,value TEXT,at INTEGER)')
+    if 'actor' not in {r[1] for r in db.execute('PRAGMA table_info(chat_manager_log)')}:
+        db.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
+    db.execute('INSERT INTO chat_manager_log(chat,uid,key,value,at,actor) VALUES (?,?,?,?,?,?)',
+               (chat,uid,key,str(value),int(time.time()),actor))
+
 async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.type not in ('group','supergroup','private'):
@@ -9252,7 +9301,12 @@ async def ai_settings_request(m,question):
     subject=bool(re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|антирейд|captcha|капч|заявк|схваленн|одобрен|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
     change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли|скинь|скинути|сброс|обери|вибери|выбери',question,re.I))
     moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
-    if not ((subject and change) or moderation):
+    follow=None
+    if m.reply_to_message and m.from_user and not m.sender_chat:
+        entry=_ai_followups.get((m.chat.id,m.reply_to_message.message_id))
+        if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
+            follow=entry[2]
+    if not ((subject and change) or moderation or follow):
         return False
     async def say(fact):
         return await m.reply(await ai_settings_voice(m.chat.id,fact,question,m.from_user.first_name if m.from_user and not m.sender_chat else ''),parse_mode=None)
@@ -9277,8 +9331,10 @@ async def ai_settings_request(m,question):
             'The call feature cannot be turned off or on. For such a request return {"key":"unsupported_call_toggle","value":null}. '
             'call_limit integer 0..1000000 (0 means all members, positive means most recently active); questions on/off (activity questions only). '
             'Other allowed keys: '+json.dumps(_AI_SETTINGS_LABELS,ensure_ascii=False)+'; toggles '+str(list(_AI_TOGGLES))+' and dare_voting use on/off; options '+json.dumps(_AI_OPTIONS,ensure_ascii=False)+' use the indicated integer or text type and bounds; mafia phase choices '+json.dumps(_AI_MAFIA,ensure_ascii=False)+' use native JSON boolean or integer; top_ttl 0 or 5..3600 seconds; words_seconds 30/45/60/90/120; dare_replacements -1/0/1/2/3. Convert Kyiv HH:MM to minutes for morning_time. '
-            'For a clear request to change a setting that is not in the allowed registry, including global settings, moderation configuration, or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
+            'Protection options in the registry are allowed configuration changes, not direct moderation. Toggle values for integer options are 1 for on and 0 for off. For a clear request to change a setting that is not in the allowed registry, including global settings or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
             'Do not interpret stopping a currently running call as disabling the feature.')
+    if follow:
+        prompt+=' The user is replying to a verified settings report for '+follow+'. Interpret a parameter-only reply in this family; do not infer unspecified values.'
     try:
         result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],
             'classify',0,10,json_mode=True)
@@ -9316,9 +9372,13 @@ async def ai_settings_request(m,question):
     if not await is_chat_owner(m.bot,chat,m.from_user):
         await say('Я б допоміг, але змінювати ці налаштування може лише власник групи.')
         return True
+    if not await ai_settings_rights(m.bot,chat,key,value):
+        await say('Для зміни потрібні права бота та активна відповідна функція. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
+        return True
     old=ai_settings_current(chat,key)
     if old==value:
-        await say(ai_settings_phrase(key,value,'same'))
+        sent=await m.reply(ai_settings_phrase(key,value,'same')+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None)
+        _ai_followups[(chat,sent.message_id)]=(time.monotonic()+900,m.from_user.id,key)
         return True
     import secrets
     now=time.monotonic()
@@ -9358,19 +9418,27 @@ async def ai_settings_confirm(q:CallbackQuery):
     if parts[1]=='no':
         await q.answer()
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
+    if not await ai_settings_rights(q.bot,chat,key,value):
+        return await q.answer('Недостатньо прав бота або функція вимкнена.',show_alert=True)
     if not ai_settings_valid(key,value) or ai_settings_current(chat,key)!=old:
         return await q.answer('Налаштування змінилося. Повтори запит.',show_alert=True)
     try:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
             ai_settings_write(chat,key,value)
+            ai_settings_log(chat,uid,key,value,q.from_user.full_name)
             db.execute('INSERT INTO ai_settings_audit VALUES (?,?,?,?,?,?)',(chat,uid,key,json.dumps(old),json.dumps(value),time.time()))
     except Exception:
         logging.exception('AI settings write failed')
         return await q.answer('Не вдалося зберегти налаштування.',show_alert=True)
     logging.info('AI settings changed chat=%s actor=%s key=%s old=%s new=%s',chat,uid,key,old,value)
     await q.answer()
-    await q.message.edit_text(await ai_settings_voice(chat,ai_settings_phrase(key,value,'done'),question,q.from_user.first_name),parse_mode=None,reply_markup=None)
+    await q.message.edit_text(ai_settings_phrase(key,value,'done')+'\n\n'+ai_settings_report(chat,key)+'\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode=None,reply_markup=None)
+    now=time.monotonic()
+    for identity,item in list(_ai_followups.items()):
+        if item[0]<=now: _ai_followups.pop(identity,None)
+    if len(_ai_followups)>=500: _ai_followups.pop(next(iter(_ai_followups)))
+    _ai_followups[(chat,q.message.message_id)]=(now+900,uid,key)
 
 
 async def handle_ai_text(m,raw):
