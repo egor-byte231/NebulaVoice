@@ -8754,7 +8754,7 @@ def ai_speaker_name(m):
 
 
 # Experimental natural-language settings: only the verified test group.
-_AI_SETTINGS_CHAT = int(os.getenv('AI_SETTINGS_TEST_CHAT_ID','-1005816672951'))
+_AI_SETTINGS_CHAT = int(os.getenv('AI_SETTINGS_TEST_CHAT_ID','-1003926014033'))
 
 
 _ai_settings_pending = {}
