@@ -1,0 +1,157 @@
+"""Owner-only channel publishing. The destination is fixed server-side."""
+import asyncio
+import json
+import logging
+import re
+import secrets
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+from aiohttp import web
+from aiogram.types import (BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+    InputMediaPhoto, InputMediaVideo, InputMediaDocument, MessageEntity)
+
+CHANNEL=-1006069307071
+MAX_FILE=20*1024*1024
+MAX_TOTAL=60*1024*1024
+DRAFTS={}
+LOCK=asyncio.Lock()
+
+def err(message,status=400):
+    return web.json_response({'error':message},status=status)
+
+def units(s):
+    return len(s.encode('utf-16-le'))//2
+
+def valid_url(value):
+    try:
+        u=urlsplit(value)
+        return u.scheme in ('http','https') and bool(u.hostname) and not any(c.isspace() for c in value) and len(value)<=2048
+    except ValueError:
+        return False
+
+def parse_body(raw):
+    parts=[]; entities=[]; pos=0; offset=0
+    for m in re.finditer(r'\[link=([^\]\r\n]+?),\s*tekst=([^\]\r\n]+)\]',raw):
+        url,label=(v.strip() for v in m.groups())
+        if not valid_url(url) or not label: raise ValueError('Некоректне посилання.')
+        prefix=raw[pos:m.start()]
+        parts.extend((prefix,label)); offset+=units(prefix)
+        entities.append(MessageEntity(type='text_link',offset=offset,length=units(label),url=url))
+        offset+=units(label); pos=m.end()
+    parts.append(raw[pos:])
+    body=''.join(parts)
+    if '[link=' in body: raise ValueError('Перевір формат [link=https://example.com, tekst=Назва].')
+    return body,entities
+
+def keyboard(button):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button[0],url=button[1])]]) if button else None
+
+async def send_post(bot,chat,draft):
+    body,entities,files,button=draft
+    kb=keyboard(button)
+    if not files:
+        await bot.send_message(chat,body,entities=entities,parse_mode=None,reply_markup=kb)
+        return 1
+    if len(files)==1:
+        kind,name,data=files[0]
+        if units(body)<=1024:
+            await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name),caption=body or None,
+                caption_entities=entities or None,parse_mode=None,reply_markup=kb)
+            return 1
+    sent=0
+    # Telegram allows photo/video albums and document-only albums, not mixed document/photo albums.
+    index=0
+    while index<len(files):
+        group=[]
+        is_doc=files[index][0]=='document'
+        while index<len(files) and (files[index][0]=='document')==is_doc and len(group)<10:
+            group.append(files[index]);index+=1
+        if len(group)==1:
+            kind,name,data=group[0]
+            await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name))
+        else:
+            classes={'photo':InputMediaPhoto,'video':InputMediaVideo,'document':InputMediaDocument}
+            await bot.send_media_group(chat,[classes[k](media=BufferedInputFile(data,filename=n)) for k,n,data in group])
+        sent+=len(group)
+    if body or button:
+        await bot.send_message(chat,body or 'Детальніше:',entities=entities,parse_mode=None,reply_markup=kb)
+        sent+=1
+    return sent
+
+async def handle(app,request):
+    try:
+        files=[]
+        if request.content_type=='multipart/form-data':
+            reader=await request.multipart()
+            part=await reader.next()
+            if not part or part.name!='payload': return err('Некоректний запит.')
+            raw=await part.read_chunk(32768)
+            if len(raw)>=32768 or await part.read_chunk(): return err('Завеликий запит.')
+            payload=json.loads(raw)
+        else:
+            payload=await request.json()
+        user,_=app.authenticate(payload['initData'])
+    except Exception:
+        return err('Не вдалося підтвердити особу.',401)
+    if user['id']!=app.owner_id: return err('Лише для власника бота.',403)
+    action=payload.get('action')
+    if action=='preview':
+        if request.content_type!='multipart/form-data': return err('Некоректний формат.')
+        try:
+            raw=payload.get('body','')
+            if not isinstance(raw,str) or units(raw)>3700: raise ValueError('Текст: до 3700 символів.')
+            body,entities=parse_body(raw)
+            label=payload.get('button_text','').strip(); url=payload.get('button_url','').strip()
+            if (label or url) and (not label or len(label)>64 or not valid_url(url)): raise ValueError('Вкажи назву кнопки до 64 символів та правильне HTTPS/HTTP посилання.')
+            button=(label,url) if label else None
+            total=0
+            while True:
+                part=await reader.next()
+                if part is None: break
+                if part.name!='media' or len(files)>=10: raise ValueError('До 10 файлів.')
+                data=bytearray()
+                while True:
+                    chunk=await part.read_chunk(65536)
+                    if not chunk: break
+                    data.extend(chunk);total+=len(chunk)
+                    if len(data)>MAX_FILE or total>MAX_TOTAL: raise ValueError('До 20 МБ на файл та 60 МБ загалом.')
+                if not data: raise ValueError('Порожній файл.')
+                name=Path(part.filename or 'file').name[:120]
+                suffix=Path(name).suffix.lower()
+                kind='photo' if suffix in ('.jpg','.jpeg','.png','.webp') else 'video' if suffix in ('.mp4','.mov','.m4v') else 'document'
+                files.append((kind,name,bytes(data)))
+            if not body.strip() and not files: raise ValueError('Додай текст або файли.')
+        except (ValueError,TypeError,AttributeError) as e:
+            return err(str(e))
+        async with LOCK:
+            now=time.monotonic()
+            for key,entry in list(DRAFTS.items()):
+                if entry[0]<=now or entry[1]==user['id']: DRAFTS.pop(key,None)
+            token=secrets.token_urlsafe(24)
+            draft=(body,entities,files,button)
+            DRAFTS[token]=(now+900,user['id'],draft)
+        return web.json_response({'token':token,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities],
+            'files':[{'name':n,'kind':k} for k,n,_ in files],'button_text':label,'button_url':url})
+    if action=='discard':
+        async with LOCK:
+            token=payload.get('token')
+            if isinstance(token,str) and token in DRAFTS and DRAFTS[token][1]==user['id']: DRAFTS.pop(token,None)
+        return web.json_response({'ok':True})
+    if action!='publish': return err('Невідома дія.')
+    async with LOCK:
+        token=payload.get('token')
+        entry=DRAFTS.get(token) if isinstance(token,str) else None
+        if not entry or entry[0]<=time.monotonic() or entry[1]!=user['id']: return err('Чернетка застаріла. Зроби попередній перегляд знову.',409)
+        # Consume before sending; do not retry an uncertain partial publication.
+        DRAFTS.pop(token,None)
+        try:
+            channel=await app.bot.get_chat(CHANNEL)
+            member=await app.bot.get_chat_member(CHANNEL,app.bot.id)
+            if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
+                return err('Бот не має права публікувати в каналі.',403)
+            count=await send_post(app.bot,CHANNEL,entry[2])
+        except Exception:
+            logging.exception('Channel publication failed')
+            return err('Помилка публікації. Частина поста могла надіслатися — перевір канал перед повтором.',502)
+        return web.json_response({'ok':True,'count':count})

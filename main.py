@@ -1081,6 +1081,9 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         rows.append([InlineKeyboardButton(text='📢 Заклики',callback_data='ncall:menu')])
     if owner and page in ('root','owner'):
         rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
+        if chat_id==OWNER and miniapp.url:
+            from aiogram.types import WebAppInfo
+            rows.append([InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url+'/channel-posts'))])
     if page in ('root','mafia'):
         rows.append([InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/'+('games/mafia.html' if page=='mafia' else ''))])
     if page=='mini' and miniapp.username:
@@ -6462,7 +6465,7 @@ def owner_launch_menu():
     from aiogram.types import WebAppInfo
     if not miniapp.url: return owner_menu()
     if not miniapp.url: return owner_menu()
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))],[InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/channel-posts'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
 owner_web_load_report=[]
@@ -6481,6 +6484,7 @@ async def owner_panel_action(action, payload=None):
     if action=='home':
         data=view('Панель власника',owner_menu())
         data['buttons'].append({'label':'🎭 Запрошення в ігри','action':'invites'})
+        data['buttons'].insert(1,{'label':'📝 Оголошення в каналі','action':'owner:channel_posts'})
         return data
     if action in ('invites','invites:on','invites:off'):
         with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
