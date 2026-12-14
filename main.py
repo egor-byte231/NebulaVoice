@@ -1306,6 +1306,10 @@ async def joined(event:ChatMemberUpdated):
     if event.chat.type in ('group','supergroup'):
         publication_membership(event.chat.id,publication_present(event.new_chat_member))
         _group_rights_cache.pop(event.chat.id,None)
+        if event.new_chat_member.status in ('administrator','creator') and event.old_chat_member.status not in ('administrator','creator'):
+            from nebulla_mtproto_members import initial_roster_sync
+            group_roster_schema()
+            asyncio.create_task(initial_roster_sync(event.bot,OWNER,only_chat=event.chat.id))
     if event.chat.type in ('group','supergroup') and event.old_chat_member.status in ('left','kicked') and event.new_chat_member.status in ('member','administrator'):
         icebreaker_schema()
         with db:
