@@ -132,8 +132,9 @@ async def _initial_roster_sync(bot, owner, only_chat=None):
             try: chats.update(r[0] for r in db.execute(f'SELECT DISTINCT chat FROM {table} WHERE chat<0'))
             except sqlite3.OperationalError: continue
         done={r[0] for r in db.execute('SELECT chat FROM mtproto_roster_sync_v1')}
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
     me=await bot.get_me()
-    counts=dict(ok=0,skipped=0,failed=0,members=0)
+    counts=dict(ok=0,skipped=0,unavailable=0,incomplete=0,failed=0,members=0)
     pending={only_chat} if only_chat is not None else chats-done
     for chat in sorted(pending):
         try:
@@ -153,7 +154,7 @@ async def _initial_roster_sync(bot, owner, only_chat=None):
             total=getattr(users,'total',None)
             actual=await bot.get_chat_member_count(chat)
             if (total is not None and len(users)<total) or len(users)<actual:
-                counts['failed']+=1
+                counts['incomplete']+=1
                 logging.warning('Initial roster snapshot incomplete chat=%s raw=%s total=%s actual=%s',chat,len(users),total,actual)
             else:
                 with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
@@ -164,15 +165,23 @@ async def _initial_roster_sync(bot, owner, only_chat=None):
             counts['failed']+=1
             logging.warning('Initial roster sync paused by Telegram for %s seconds',exc.seconds)
             break
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            detail=str(exc).casefold()
+            if any(reason in detail for reason in ('chat not found','bot was kicked','bot is not a member','group chat was deactivated','bot was blocked')):
+                counts['unavailable']+=1
+                logging.info('Initial roster skipped inaccessible chat=%s',chat)
+            else:
+                counts['failed']+=1
+                logging.exception('Initial roster sync failed chat=%s',chat)
         except Exception:
             counts['failed']+=1
             logging.exception('Initial roster sync failed chat=%s',chat)
         finally:
             await asyncio.sleep(2)
-    if counts['ok'] or counts['failed']:
+    if pending:
         try:
             await bot.send_message(owner, 'MTProto: оновлення бази учасників\n'
-                f"Групи: {counts['ok']} успішно, {counts['skipped']} без адмінки, {counts['failed']} неповно/помилка.\n"
+                f"Групи: {counts['ok']} успішно, {counts['skipped']} без адмінки, {counts['unavailable']} недоступні, {counts['incomplete']} неповні, {counts['failed']} помилки.\n"
                 f"Оброблено записів: {counts['members']}. Старі записи збережено.")
         except Exception:
             logging.exception('Initial roster sync report failed')
