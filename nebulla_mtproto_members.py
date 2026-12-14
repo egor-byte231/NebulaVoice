@@ -132,27 +132,37 @@ async def _initial_roster_sync(bot, owner, only_chat=None):
             try: chats.update(r[0] for r in db.execute(f'SELECT DISTINCT chat FROM {table} WHERE chat<0'))
             except sqlite3.OperationalError: continue
         done={r[0] for r in db.execute('SELECT chat FROM mtproto_roster_sync_v1')}
-    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-    me=await bot.get_me()
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramServerError, TelegramNetworkError, TelegramRetryAfter
+    async def retry_read(fn, *args):
+        for attempt in range(4):
+            try:
+                return await fn(*args)
+            except (TelegramServerError, TelegramNetworkError, TelegramRetryAfter) as exc:
+                delay=max(2**(attempt+1),getattr(exc,'retry_after',0))
+                if attempt==3 or delay>60:
+                    raise
+                logging.warning('Initial roster temporary Telegram error; retry in %s seconds (%s)',delay,type(exc).__name__)
+                await asyncio.sleep(delay)
+    me=await retry_read(bot.get_me)
     counts=dict(ok=0,skipped=0,unavailable=0,incomplete=0,failed=0,members=0)
     pending={only_chat} if only_chat is not None else chats-done
     for chat in sorted(pending):
         try:
-            member=await bot.get_chat_member(chat,me.id)
+            member=await retry_read(bot.get_chat_member,chat,me.id)
             if member.status not in ('administrator','creator'):
                 counts['skipped']+=1
                 continue
             started=time.time()
             users,rows=await collect_members(bot,chat,'initial-roster')
             if users is None: continue
-            member=await bot.get_chat_member(chat,me.id)
+            member=await retry_read(bot.get_chat_member,chat,me.id)
             if member.status not in ('administrator','creator'):
                 counts['skipped']+=1
                 continue
             merge_roster(chat,rows,started)
             persist_telegram_rows(chat,rows)
             total=getattr(users,'total',None)
-            actual=await bot.get_chat_member_count(chat)
+            actual=await retry_read(bot.get_chat_member_count,chat)
             if (total is not None and len(users)<total) or len(users)<actual:
                 counts['incomplete']+=1
                 logging.warning('Initial roster snapshot incomplete chat=%s raw=%s total=%s actual=%s',chat,len(users),total,actual)
