@@ -123,6 +123,52 @@ async def history_callback(query):
         await query.answer('Не вдалося завантажити історію.',show_alert=True)
 
 
+async def prepare_admin_punishment(message, db, actor_id, uid, key):
+    """Demote an editable Telegram admin only after live authorization checks."""
+    bot, chat = message.bot, message.chat.id
+    actor = await bot.get_chat_member(chat, actor_id)
+    target = await bot.get_chat_member(chat, uid)
+    if target.user.is_bot or not hierarchy_allows(db, actor, target, chat):
+        return '⛔ Не можна покарати цього користувача: недостатній рівень або захищений учасник.'
+    if effective_level(db, actor, chat) < max(minimum_level(key), command_levels(chat)[key]):
+        return '⛔ Недостатньо прав для виконання команди.'
+    if target.status != 'administrator':
+        return None
+    own = await bot.get_chat_member(chat, bot.id)
+    if own.status != 'administrator' or not getattr(own, 'can_restrict_members', False):
+        return '⚠️ Надайте Nebulla право «Блокувати користувачів».'
+    if not getattr(own, 'can_promote_members', False):
+        logging.info('Admin punishment blocked: missing promote right chat=%s actor=%s target=%s', chat, actor_id, uid)
+        return ('⚠️ Цей користувач є адміністратором Telegram.\n\n'
+                'Надайте мені право «Призначати адміністраторів», щоб я міг автоматично зняти його адміністративні права та застосувати покарання.\n\n'
+                'Після надання права повторіть команду.')
+    if not getattr(target, 'can_be_edited', False):
+        logging.info('Admin punishment blocked: uneditable target chat=%s actor=%s target=%s', chat, actor_id, uid)
+        return '⚠️ Telegram не дозволяє мені зняти права цього адміністратора. Попросіть власника групи зняти їх вручну та повторіть команду.'
+    try:
+        # Passing False for every administrator privilege demotes the member.
+        ok = await bot.promote_chat_member(
+            chat, uid, is_anonymous=False, can_manage_chat=False,
+            can_delete_messages=False, can_manage_video_chats=False,
+            can_restrict_members=False, can_promote_members=False,
+            can_change_info=False, can_invite_users=False,
+            can_post_stories=False, can_edit_stories=False, can_delete_stories=False,
+            can_post_messages=False, can_edit_messages=False,
+            can_pin_messages=False, can_manage_topics=False)
+        if not ok:
+            raise RuntimeError('Telegram did not confirm demotion')
+        with db:
+            db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',
+                       (chat, actor_id, uid, 'auto:demote', 'Зняття прав Telegram перед '+key, int(time.time())))
+        logging.info('Telegram admin demoted chat=%s actor=%s target=%s command=%s', chat, actor_id, uid, key)
+        fresh = await bot.get_chat_member(chat, uid)
+        if fresh.status in ('administrator', 'creator'):
+            return '⚠️ Telegram не підтвердив зняття адміністративних прав. Покарання не виконано.'
+    except Exception:
+        logging.exception('Telegram admin demotion failed chat=%s actor=%s target=%s', chat, actor_id, uid)
+        return '⚠️ Не вдалося підтвердити зняття прав адміністратора. Перевірте його статус вручну; покарання не виконано.'
+    return None
+
 async def handle(message):
     chat=message.chat.id
     if not enabled(chat) or not message.from_user or message.sender_chat: return
@@ -231,17 +277,21 @@ async def handle(message):
                 if key in ('!кік','!мут','!розмут','варн') and (target.status in ('left','kicked') or (target.status=='restricted' and not target.is_member)):
                     return await message.reply('Користувач зараз не є учасником групи.')
                 now=int(time.time())
-                kind=None;expires=0;response=None
+                kind=None;expires=0;response=None;demoted=False
                 if key=='!видалити': ok=await bot.delete_message(chat,message.reply_to_message.message_id)
                 elif key=='!закріпити': ok=await bot.pin_chat_message(chat,message.reply_to_message.message_id,disable_notification=True)
                 elif key=='!відкріпити': ok=await bot.unpin_chat_message(chat,message.reply_to_message.message_id)
                 elif key in ('!бан','!кік','!мут'):
-                    if target.status in ('administrator','creator'):
+                    if key=='!кік' and target.status in ('administrator','creator'):
                         return await message.reply('Telegram не дозволяє обмежувати чинного адміністратора. Спочатку окремо зніми його права.')
                     if key=='!мут':
                         bits=reason.split(maxsplit=1)
                         minutes=int(bits[0]) if bits and bits[0].isdigit() else None
                         if minutes is not None and not 1<=minutes<=43200: return await message.reply('Тривалість муту: 1–43200 хвилин.')
+                        if target.status=='administrator':
+                            error=await prepare_admin_punishment(message,db,actor_id,uid,key)
+                            if error: return await message.reply(error)
+                            demoted=True
                         expires=now+minutes*60 if minutes is not None else 0
                         kind='mute'
                         response='🔇 '+mention(target.user)+' тепер у муті '+('на '+duration(minutes,('хвилину','хвилини','хвилин')) if minutes is not None else 'назавжди')+'.'
@@ -250,6 +300,10 @@ async def handle(message):
                         bits=reason.split(maxsplit=1)
                         days=int(bits[0]) if key=='!бан' and bits and bits[0].isdigit() else None
                         if days is not None and not 1<=days<=365: return await message.reply('Тривалість бану: 1–365 днів.')
+                        if key=='!бан' and target.status=='administrator':
+                            error=await prepare_admin_punishment(message,db,actor_id,uid,key)
+                            if error: return await message.reply(error)
+                            demoted=True
                         expires=now+days*86400 if days is not None else 0
                         ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires or None)
                         if ok and key=='!кік': ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
@@ -298,7 +352,7 @@ async def handle(message):
                                 else: response+='\n⚠️ Варн збережено, але автоматичне покарання не виконано.'
                             else: response+='\n⚠️ Автоматичне покарання недоступне щодо цього адміністратора.'
                 else: return
-                if not ok: return await message.reply('Telegram не підтвердив дію.')
+                if not ok: return await message.reply('⚠️ Права Telegram знято, але покарання не підтверджено.' if demoted else 'Telegram не підтвердив дію.')
                 with db:
                     if kind: db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(chat,uid,kind,expires))
                     if key in ('!розбан','!розмут'): db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
@@ -308,4 +362,4 @@ async def handle(message):
             await message.reply(str(exc),parse_mode=None)
         except Exception:
             logging.exception('Test moderation command failed')
-            await message.reply('Не вдалося виконати дію. Перевір права бота та формат команди.')
+            await message.reply('⚠️ Права Telegram знято, але покарання не підтверджено. Перевірте статус учасника.' if locals().get('demoted',False) else 'Не вдалося виконати дію. Перевір права бота та формат команди.')
