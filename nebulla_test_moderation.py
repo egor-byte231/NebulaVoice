@@ -226,6 +226,10 @@ async def handle(message):
                     return await message.reply('Скаргу записано в журнал адміністрації.')
                 if target.user.is_bot or not hierarchy_allows(db,actor,target,chat):
                     return await message.reply('Не можна виконати дію щодо себе, власника, бота або адміністратора рівного чи вищого рівня.')
+                if key=='!бан' and target.status=='kicked':
+                    return await message.reply('🚫 '+mention(target.user)+' вже заблокований у цій групі.',parse_mode='HTML')
+                if key in ('!кік','!мут','!розмут','варн') and (target.status in ('left','kicked') or (target.status=='restricted' and not target.is_member)):
+                    return await message.reply('Користувач зараз не є учасником групи.')
                 now=int(time.time())
                 kind=None;expires=0;response=None
                 if key=='!видалити': ok=await bot.delete_message(chat,message.reply_to_message.message_id)
