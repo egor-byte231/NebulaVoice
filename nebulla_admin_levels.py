@@ -19,7 +19,45 @@ NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
 def schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS nebulla_admin_levels(chat INTEGER NOT NULL,user_id INTEGER NOT NULL,level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 5),updated INTEGER NOT NULL,PRIMARY KEY(chat,user_id))')
     db.execute('CREATE TABLE IF NOT EXISTS nebulla_admin_level_log(id INTEGER PRIMARY KEY,chat INTEGER,actor INTEGER,target INTEGER,old_level INTEGER,new_level INTEGER,created INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS nebulla_chat_owner(chat INTEGER PRIMARY KEY,user_id INTEGER NOT NULL)')
     db.commit()
+
+async def sync_chat_owner(bot, chat):
+    """Use the live Telegram owner, never a cached or assigned level 5."""
+    if not enabled(chat): return
+    admins = await bot.get_chat_administrators(chat)
+    owners = [m.user.id for m in admins if m.status == 'creator']
+    if len(owners) != 1:
+        raise RuntimeError('Cannot verify current Telegram owner')
+    uid = owners[0]
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        schema(db)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT user_id FROM nebulla_chat_owner WHERE chat=?',(chat,)).fetchone()
+            if row and row[0] != uid:
+                previous = row[0]
+                db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,previous))
+                db.execute('INSERT INTO nebulla_admin_level_log(chat,actor,target,old_level,new_level,created) VALUES (?,?,?,?,?,?)',(chat,uid,previous,5,0,int(time.time())))
+                logging.info('Telegram owner changed chat=%s old=%s new=%s',chat,previous,uid)
+            # Never retain a manual rank underneath the owner's automatic rank.
+            db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,uid))
+            db.execute('INSERT OR REPLACE INTO nebulla_chat_owner VALUES (?,?)',(chat,uid))
+    return uid
+
+async def owner_membership_changed(event):
+    """Handle transfers even if the previous owner was never cached."""
+    if not enabled(event.chat.id): return
+    old,new = event.old_chat_member,event.new_chat_member
+    if old.status != 'creator' and new.status != 'creator': return
+    async with LOCK:
+        chat = event.chat.id
+        uid = await sync_chat_owner(event.bot,chat)
+        if old.status == 'creator' and new.status != 'creator' and old.user.id != uid:
+            with closing(sqlite3.connect('state.db',timeout=5)) as db:
+                schema(db)
+                with db:
+                    db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,old.user.id))
 
 def stored(db,uid,chat):
     row=db.execute('SELECT level FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,uid)).fetchone()
@@ -36,6 +74,8 @@ def effective_level(db, member, chat):
 def hierarchy_allows(db, actor, target, chat):
     if target.status == 'creator' or actor.user.id == target.user.id:
         return False
+    if actor.status == 'creator':
+        return True
     rank = effective_level(db, actor, chat)
     return rank > effective_level(db, target, chat)
 
@@ -44,6 +84,7 @@ async def can_punish(bot, chat_id, actor_id, target_id):
     if not enabled(chat_id):
         return True
     try:
+        await sync_chat_owner(bot, chat_id)
         actor = await bot.get_chat_member(chat_id, actor_id)
         target = await bot.get_chat_member(chat_id, target_id)
         with closing(sqlite3.connect('state.db', timeout=5)) as db:
@@ -111,6 +152,7 @@ async def admin_levels_command(message):
     add=level>0
     async with LOCK:
         try:
+            await sync_chat_owner(message.bot,chat)
             with closing(sqlite3.connect('state.db',timeout=5)) as db:
                 schema(db)
                 actor=await message.bot.get_chat_member(chat,message.from_user.id)
@@ -221,6 +263,8 @@ def set_command_level(uid,key,value,chat):
     set_command_levels(uid,{key:value},chat)
 
 async def user_level(bot,chat,uid):
+    if enabled(chat):
+        await sync_chat_owner(bot,chat)
     member=await bot.get_chat_member(chat,uid)
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         schema(db)
@@ -261,6 +305,8 @@ async def group_permission(bot,chat,uid,command=None,minimum=1,owner_only=False)
     """Internal rank in test chat, unchanged Telegram authorization elsewhere."""
     try:
         if enabled(chat):
+            if owner_only:
+                return (await bot.get_chat_member(chat,uid)).status=='creator'
             rank=await user_level(bot,chat,uid)
             required=command_levels(chat).get(command,minimum) if command else minimum
             return rank >= (5 if owner_only else required)
