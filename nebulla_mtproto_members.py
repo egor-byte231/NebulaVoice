@@ -113,7 +113,13 @@ def merge_roster(chat, remote, started):
                     (uid,username,name))
 
 
-async def initial_roster_sync(bot, owner):
+SYNC_LOCK=asyncio.Lock()
+
+async def initial_roster_sync(bot, owner, only_chat=None):
+    async with SYNC_LOCK:
+        await _initial_roster_sync(bot,owner,only_chat)
+
+async def _initial_roster_sync(bot, owner, only_chat=None):
     """One successful initial snapshot per known group; retry incomplete runs on restart."""
     if not all(os.getenv(k) for k in ('TELEGRAM_API_ID','TELEGRAM_API_HASH','BOT_TOKEN')):
         logging.warning('Initial roster sync unavailable: missing MTProto configuration')
@@ -128,7 +134,8 @@ async def initial_roster_sync(bot, owner):
         done={r[0] for r in db.execute('SELECT chat FROM mtproto_roster_sync_v1')}
     me=await bot.get_me()
     counts=dict(ok=0,skipped=0,failed=0,members=0)
-    for chat in sorted(chats-done):
+    pending={only_chat} if only_chat is not None else chats-done
+    for chat in sorted(pending):
         try:
             member=await bot.get_chat_member(chat,me.id)
             if member.status not in ('administrator','creator'):
@@ -137,6 +144,10 @@ async def initial_roster_sync(bot, owner):
             started=time.time()
             users,rows=await collect_members(bot,chat,'initial-roster')
             if users is None: continue
+            member=await bot.get_chat_member(chat,me.id)
+            if member.status not in ('administrator','creator'):
+                counts['skipped']+=1
+                continue
             merge_roster(chat,rows,started)
             persist_telegram_rows(chat,rows)
             total=getattr(users,'total',None)
