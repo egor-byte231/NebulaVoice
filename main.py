@@ -7374,6 +7374,12 @@ async def roster_membership(event):
     def present(member):
         return member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member)
     old,new=event.old_chat_member,event.new_chat_member
+    if old.status == 'creator' or new.status == 'creator':
+        try:
+            from nebulla_admin_levels import owner_membership_changed
+            await owner_membership_changed(event)
+        except Exception:
+            logging.exception('Owner transfer synchronization failed chat=%s', event.chat.id)
     if present(old)!=present(new):
         roster_update(event.chat.id,new.user,event.date.timestamp(),'join' if present(new) else 'leave')
         if not present(new) and not new.user.is_bot:
