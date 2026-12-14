@@ -10405,6 +10405,9 @@ async def main():
     from nebulla_call import cleanup_worker
     tasks.append(asyncio.create_task(cleanup_worker(bot, db)))
     tasks.append(asyncio.create_task(history_capture_worker()))
+    from nebulla_mtproto_members import initial_roster_sync
+    group_roster_schema()
+    tasks.append(asyncio.create_task(initial_roster_sync(bot, OWNER)))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
     tasks.append(asyncio.create_task(music_queue_expiry()))
