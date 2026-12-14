@@ -97,11 +97,20 @@ def merge_roster(chat, remote, started):
                   AND COALESCE(group_roster.left_at,0)<=?
                   AND COALESCE(group_roster.joined,0)<=?""",
                 (chat,uid,name,username,now,row['joined'],started,started,started))
-            db.execute("""INSERT OR IGNORE INTO ignore_group_users
-                (chat,user_id,username,display_name) VALUES (?,?,?,?)""",
-                (chat,uid,username,name))
-            db.execute("""INSERT OR IGNORE INTO ignore_global_users
-                (user_id,username,display_name) VALUES (?,?,?)""",(uid,username,name))
+            # Do not overwrite profiles observed by live updates after the scan began.
+            if not db.execute("""SELECT 1 FROM group_roster WHERE user_id=?
+                    AND MAX(COALESCE(last_seen,0),COALESCE(joined,0),COALESCE(left_at,0))>?
+                    LIMIT 1""",(uid,started)).fetchone():
+                db.execute("""INSERT INTO ignore_group_users
+                    (chat,user_id,username,display_name) VALUES (?,?,?,?)
+                    ON CONFLICT(chat,user_id) DO UPDATE SET
+                    username=excluded.username,display_name=excluded.display_name""",
+                    (chat,uid,username,name))
+                db.execute("""INSERT INTO ignore_global_users
+                    (user_id,username,display_name) VALUES (?,?,?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                    username=excluded.username,display_name=excluded.display_name""",
+                    (uid,username,name))
 
 
 async def initial_roster_sync(bot, owner):
