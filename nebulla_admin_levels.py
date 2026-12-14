@@ -61,20 +61,29 @@ async def target_user(message, db, arg):
     if not enabled(chat): raise ValueError('Недоступно.')
     if arg:
         if not NAME.fullmatch(arg): raise ValueError('Вкажи @username або відповідай на повідомлення.')
+        username=arg[1:].casefold()
+        ids=set()
+        # Search remembered identities across chats, including departed users.
+        # A cached username is never trusted without fresh Telegram verification.
+        for sql in (
+            'SELECT DISTINCT user_id FROM group_roster WHERE lower(username)=?',
+            'SELECT DISTINCT user_id FROM ignore_group_users WHERE lower(username)=?',
+            'SELECT DISTINCT user_id FROM ignore_global_users WHERE lower(username)=?',
+        ):
+            try: ids.update(row[0] for row in db.execute(sql,(username,)))
+            except sqlite3.OperationalError: continue
         try:
-            rows=db.execute('SELECT DISTINCT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1',(chat,arg[1:].lower())).fetchall()
-        except sqlite3.OperationalError:
-            rows=[]
-        ids={row[0] for row in rows}
-        # Check administrators as well, even if they have not spoken recently.
-        ids.update(m.user.id for m in await message.bot.get_chat_administrators(chat) if (m.user.username or '').lower()==arg[1:].lower())
+            ids.update(m.user.id for m in await message.bot.get_chat_administrators(chat) if (m.user.username or '').casefold()==username)
+        except Exception:
+            logging.warning('Administrator username lookup unavailable',exc_info=True)
         matches=[]
         for uid in ids:
             try: member=await message.bot.get_chat_member(chat,uid)
             except Exception: continue
-            if (member.user.username or '').lower()==arg[1:].lower() and member.status not in ('left','kicked'):
+            if (member.user.username or '').casefold()==username:
                 matches.append(member)
-        if len(matches)!=1: raise ValueError('Не вдалося однозначно знайти користувача. Скористайся reply.')
+        if len(matches)!=1:
+            raise ValueError('Не вдалося підтвердити @username через Telegram. Скористайся reply.')
         return matches[0]
     original=message.reply_to_message
     if not original or not original.from_user or original.sender_chat: raise ValueError('Відповідай на повідомлення користувача або вкажи @username.')
