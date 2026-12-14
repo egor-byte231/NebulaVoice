@@ -76,3 +76,83 @@ def persist_telegram_rows(chat, remote):
                 for uid,name,username,joined in db.execute(
                     'SELECT user_id,name,username,joined FROM mtproto_join_history WHERE chat=?',(chat,))]
 
+
+
+def merge_roster(chat, remote, started):
+    """Merge snapshot without inventing activity or deleting existing identities."""
+    now=time.time()
+    with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
+        for row in remote.values():
+            uid=int(row['id'])
+            name=row['name'][:120]
+            username=row['username']
+            db.execute("""INSERT INTO group_roster
+                (chat,user_id,name,username,first_seen,joined,present)
+                VALUES (?,?,?,?,?,?,1)
+                ON CONFLICT(chat,user_id) DO UPDATE SET
+                name=excluded.name,username=excluded.username,
+                joined=COALESCE(group_roster.joined,excluded.joined),
+                present=1,left_at=NULL
+                WHERE COALESCE(group_roster.last_seen,0)<=?
+                  AND COALESCE(group_roster.left_at,0)<=?
+                  AND COALESCE(group_roster.joined,0)<=?""",
+                (chat,uid,name,username,now,row['joined'],started,started,started))
+            db.execute("""INSERT OR IGNORE INTO ignore_group_users
+                (chat,user_id,username,display_name) VALUES (?,?,?,?)""",
+                (chat,uid,username,name))
+            db.execute("""INSERT OR IGNORE INTO ignore_global_users
+                (user_id,username,display_name) VALUES (?,?,?)""",(uid,username,name))
+
+
+async def initial_roster_sync(bot, owner):
+    """One successful initial snapshot per known group; retry incomplete runs on restart."""
+    if not all(os.getenv(k) for k in ('TELEGRAM_API_ID','TELEGRAM_API_HASH','BOT_TOKEN')):
+        logging.warning('Initial roster sync unavailable: missing MTProto configuration')
+        return
+    from telethon.errors import FloodWaitError
+    with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS mtproto_roster_sync_v1 (chat INTEGER PRIMARY KEY, completed REAL NOT NULL, members INTEGER NOT NULL)')
+        chats=set()
+        for table in ('broadcast_chats','text_groups','group_overview_daily','publication_membership','group_roster'):
+            try: chats.update(r[0] for r in db.execute(f'SELECT DISTINCT chat FROM {table} WHERE chat<0'))
+            except sqlite3.OperationalError: continue
+        done={r[0] for r in db.execute('SELECT chat FROM mtproto_roster_sync_v1')}
+    me=await bot.get_me()
+    counts=dict(ok=0,skipped=0,failed=0,members=0)
+    for chat in sorted(chats-done):
+        try:
+            member=await bot.get_chat_member(chat,me.id)
+            if member.status not in ('administrator','creator'):
+                counts['skipped']+=1
+                continue
+            started=time.time()
+            users,rows=await collect_members(bot,chat,'initial-roster')
+            if users is None: continue
+            merge_roster(chat,rows,started)
+            persist_telegram_rows(chat,rows)
+            total=getattr(users,'total',None)
+            actual=await bot.get_chat_member_count(chat)
+            if (total is not None and len(users)<total) or len(users)<actual:
+                counts['failed']+=1
+                logging.warning('Initial roster snapshot incomplete chat=%s raw=%s total=%s actual=%s',chat,len(users),total,actual)
+            else:
+                with closing(sqlite3.connect('state.db',timeout=10)) as db, db:
+                    db.execute('INSERT OR REPLACE INTO mtproto_roster_sync_v1 VALUES (?,?,?)',(chat,time.time(),len(rows)))
+                counts['ok']+=1
+            counts['members']+=len(rows)
+        except FloodWaitError as exc:
+            counts['failed']+=1
+            logging.warning('Initial roster sync paused by Telegram for %s seconds',exc.seconds)
+            break
+        except Exception:
+            counts['failed']+=1
+            logging.exception('Initial roster sync failed chat=%s',chat)
+        finally:
+            await asyncio.sleep(2)
+    if counts['ok'] or counts['failed']:
+        try:
+            await bot.send_message(owner, 'MTProto: оновлення бази учасників\n'
+                f"Групи: {counts['ok']} успішно, {counts['skipped']} без адмінки, {counts['failed']} неповно/помилка.\n"
+                f"Оброблено записів: {counts['members']}. Старі записи збережено.")
+        except Exception:
+            logging.exception('Initial roster sync report failed')
