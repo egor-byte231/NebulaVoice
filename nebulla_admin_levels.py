@@ -14,7 +14,7 @@ TEST_CHAT=-1003926014033
 def enabled(chat):
     return isinstance(chat,int) and chat<0 and (chat==TEST_CHAT or os.getenv('NEBULLA_ADMIN_GLOBAL','1')=='1')
 LOCK=asyncio.Lock()
-COMMAND=re.compile(r'^(?:[+-]адм[іи]н(?:\s|$)|!?адм[іи]н\s+(?:[1-5](?:\s|$)|@[A-Za-z0-9_]{5,32}\s+[1-5](?:\s|$)))',re.I)
+COMMAND=re.compile(r'^(?:[+-]адм[іи]н(?:\s|$)|!?адм[іи]н\s+(?:[0-5](?:\s|$)|@[A-Za-z0-9_]{5,32}\s+[0-5](?:\s|$)))',re.I)
 NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
 def schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS nebulla_admin_levels(chat INTEGER NOT NULL,user_id INTEGER NOT NULL,level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 5),updated INTEGER NOT NULL,PRIMARY KEY(chat,user_id))')
@@ -89,14 +89,15 @@ async def admin_levels_command(message):
     add=not parts[0].startswith('-')
     level=0; arg=''
     if add:
-        numbers=[x for x in parts[1:] if x in ('1','2','3','4','5')]
+        numbers=[x for x in parts[1:] if x in ('0','1','2','3','4','5')]
         names=[x for x in parts[1:] if x.startswith('@')]
         if len(numbers)!=1 or len(names)>1 or len(parts)!=1+len(numbers)+len(names):
-            return await message.reply('Формат: +админ 1–5 (reply) або +админ 3 @username.')
+            return await message.reply('Формат: адмін 0–5 (reply) або адмін 3 @username. 0 — зняти адмінку.')
         level=int(numbers[0]);arg=names[0] if names else ''
     else:
         if len(parts)>2: return await message.reply('Формат: -админ (reply) або -админ @username.')
         arg=parts[1] if len(parts)==2 else ''
+    add=level>0
     async with LOCK:
         try:
             with closing(sqlite3.connect('state.db',timeout=5)) as db:
@@ -240,7 +241,7 @@ def command_variants():
     result['!адміни']=['!адміни','адміни','хто адмін','кто админ','!хто адмін','!кто админ']
     for row in ACTIONS:
         result[row[0]]=list(dict.fromkeys([row[0],row[1],'!'+row[0],'!'+row[1]]))
-    result.update({'/track':['/track','!трек','!track'],'найти':['найти','небулла найди'],'калл':['калл','!калл','!заклик'],'рег':['рег','!рег'],'анрег':['анрег','!анрег'],'!рп':['рп','!рп','rp','!rp'],'!ігнор':['!ігнор','!ігнори'],'+адмін':['+адмін','+админ','адмін','админ','!адмін','!админ'],'-адмін':['-адмін','-админ'],'/mafiainvites':['/mafiainvites','/gameinvites'],'!ігнор рп':['!ігнор рп','ігнор рп'],'!зняти ігнор рп':['!зняти ігнор рп','зняти ігнор рп']})
+    result.update({'/track':['/track','!трек','!track'],'найти':['найти','небулла найди'],'калл':['калл','!калл','!заклик'],'рег':['рег','!рег'],'анрег':['анрег','!анрег'],'!рп':['рп','!рп','rp','!rp'],'!ігнор':['!ігнор','!ігнори'],'+адмін':['+адмін','+админ','адмін','админ','!адмін','!админ'],'-адмін':['-адмін','-админ','адмін 0','админ 0','!адмін 0','!админ 0','+адмін 0','+админ 0'],'/mafiainvites':['/mafiainvites','/gameinvites'],'!ігнор рп':['!ігнор рп','ігнор рп'],'!зняти ігнор рп':['!зняти ігнор рп','зняти ігнор рп']})
     for key in ('шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'):
         result[key]=[v for word in FAMILY_ALIASES[key] for v in (word,'!'+word)]
     return result
@@ -271,7 +272,7 @@ def command_key(raw):
         '!калл':'калл','!заклик':'калл','!рег':'рег','!анрег':'анрег','!rp':'!рп','rp':'!рп','рп':'!рп',
         '/gameinvites':'/mafiainvites'}
     if raw.startswith('небулла найди '): return 'найти'
-    if COMMAND.match(raw): return '-адмін' if raw.startswith('-') else '+адмін'
+    if COMMAND.match(raw): return '-адмін' if raw.startswith('-') or '0' in raw.split()[1:] else '+адмін'
     mod,_=moderation_match(raw)
     if mod: return mod
     key=aliases.get(first,first)
