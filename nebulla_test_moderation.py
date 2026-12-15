@@ -1,5 +1,6 @@
 """Test-only moderation commands. All member actions use live hierarchy checks."""
 import logging
+import asyncio
 import re
 import html
 import time
@@ -16,6 +17,7 @@ def tables(db):
     CREATE TABLE IF NOT EXISTS nebulla_mod_log(id INTEGER PRIMARY KEY,chat INTEGER,actor INTEGER,target INTEGER,command TEXT,reason TEXT,at INTEGER);
     CREATE TABLE IF NOT EXISTS nebulla_mod_warn(chat INTEGER,uid INTEGER,n INTEGER,PRIMARY KEY(chat,uid));
     CREATE TABLE IF NOT EXISTS nebulla_mod_state(chat INTEGER,uid INTEGER,kind TEXT,expires INTEGER,PRIMARY KEY(chat,uid,kind));
+    CREATE TABLE IF NOT EXISTS nebulla_short_punishments(chat INTEGER,uid INTEGER,kind TEXT,expires INTEGER,PRIMARY KEY(chat,uid,kind));
     CREATE TABLE IF NOT EXISTS nebulla_mod_rules(chat INTEGER PRIMARY KEY,body TEXT);
     """)
     if "duration_seconds" not in {row[1] for row in db.execute("PRAGMA table_info(nebulla_mod_log)")}:
@@ -24,12 +26,12 @@ def tables(db):
 
 PUNISHMENT_DEFAULTS={'mute_seconds':3600,'ban_seconds':2592000}
 TIME_UNITS=(
-    (1,'с сек секунда секунду секунди секунд секундти секунды s sec secs second seconds'),
+    (1,'с сек секунда секунду секунди секунд секундти секунды секунду s sec secs second seconds'),
     (60,'х хв хвилина хвилину хвилини хвилин м мин минута минуту минуты минут m min mins minute minutes'),
     (3600,'г год година годину години годин ч час часа часов h hr hrs hour hours'),
     (86400,'д дн день дні днів дня дней d day days'),
     (604800,'тиж тиждень тижні тижнів нед неделя неделю недели недель w week weeks'),
-    (2592000,'міс місяць місяці місяців мес месяц месяца месяцев mo month months'),
+    (2592000,'міс місяць місяцю місяці місяців мес месяц месяца месяцев mo month months'),
     (31536000,'рік роки років годів года лет y year years'),
 )
 _UNIT_SECONDS={word:factor for factor,words in TIME_UNITS for word in words.split()}
@@ -53,7 +55,7 @@ def set_punishment_defaults(chat,changes):
 def parse_punishment(raw,key,chat):
     raw=raw.strip()
     default=punishment_defaults(chat)['mute_seconds' if key=='!мут' else 'ban_seconds']
-    match=re.match(r'^(\d{1,9})(?:\s*([^\W\d_]+)\\.?)?(?=\s|$)',raw,re.UNICODE)
+    match=re.match(r'^(\d{1,9})(?:\s*([^\W\d_]+)\.?)?(?=\s|$)',raw,re.UNICODE)
     if not match:
         if raw and (raw[0].isdigit() or re.match(r'^[-+]\d',raw)):
             raise ValueError('Некоректна тривалість.')
@@ -171,6 +173,41 @@ async def history_callback(query):
         logging.exception('Punishment history pagination failed')
         await query.answer('Не вдалося завантажити історію.',show_alert=True)
 
+
+async def short_punishment_monitor(bot):
+    # Telegram treats deadlines less than 30 seconds away as permanent.
+    # Give short sanctions a finite fallback deadline, then release on schedule.
+    while True:
+        try:
+            async with LOCK:
+                with closing(sqlite3.connect('state.db',timeout=5)) as db:
+                    tables(db)
+                    rows=db.execute('SELECT chat,uid,kind,expires FROM nebulla_short_punishments WHERE expires>0 AND expires<=? AND expires>?',(int(time.time()),int(time.time())-90)).fetchall()
+                    for chat,uid,kind,expires in rows:
+                        try:
+                            member=await bot.get_chat_member(chat,uid)
+                            until=getattr(member,'until_date',None)
+                            stamp=int(until.timestamp()) if hasattr(until,'timestamp') else int(until or 0)
+                            # Never remove a different or extended sanction.
+                            if abs(stamp-(expires+60))>1:
+                                with db: db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
+                                continue
+                            if kind=='mute' and member.status=='restricted':
+                                group=await bot.get_chat(chat)
+                                if group.permissions is None: continue
+                                ok=await bot.restrict_chat_member(chat,uid,group.permissions)
+                            elif kind=='ban' and member.status=='kicked':
+                                ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
+                            else: continue
+                            if ok:
+                                with db:
+                                    db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
+                                    db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
+                        except Exception:
+                            logging.exception('Short punishment release failed')
+        except Exception:
+            logging.exception('Short punishment monitor failed')
+        await asyncio.sleep(1)
 
 async def handle(message):
     chat=message.chat.id
@@ -294,9 +331,9 @@ async def handle(message):
                         response=('🔇 '+mention(target.user)+' тепер у муті на ' if kind=='mute' else '🚫 '+mention(target.user)+' заблоковано на ')+seconds_label(seconds)+'.'
                         if reason: response+='\nПричина: '+html.escape(reason[:300])
                         if kind=='mute':
-                            ok=await bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires)
+                            ok=await bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires+60 if seconds<90 else expires)
                         else:
-                            ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires)
+                            ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires+60 if seconds<90 else expires)
                     else:
                         ok=await bot.ban_chat_member(chat,uid,revoke_messages=False)
                         if ok: ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
@@ -344,7 +381,13 @@ async def handle(message):
                 else: return
                 if not ok: return await message.reply('Telegram не підтвердив дію.')
                 with db:
-                    if kind: db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(chat,uid,kind,expires))
+                    if kind:
+                        db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(chat,uid,kind,expires))
+                        db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
+                        if key in ('!мут','!бан') and seconds<90:
+                            db.execute('INSERT OR REPLACE INTO nebulla_short_punishments VALUES (?,?,?,?)',(chat,uid,kind,expires))
+                    if key in ('!розбан','!розмут'):
+                        db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
                     if key in ('!розбан','!розмут'): db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
                     db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at,duration_seconds) VALUES (?,?,?,?,?,?,?)',(chat,actor_id,uid,key,reason[:300],now,(expires-now if expires else 0) if key in ('!мут','!бан') else None))
                 await message.reply(response or ('✅ '+key+' — '+mention(target.user)),parse_mode='HTML')
