@@ -182,14 +182,14 @@ async def short_punishment_monitor(bot):
             async with LOCK:
                 with closing(sqlite3.connect('state.db',timeout=5)) as db:
                     tables(db)
-                    rows=db.execute('SELECT chat,uid,kind,expires FROM nebulla_short_punishments WHERE expires>0 AND expires<=? AND expires>?',(int(time.time()),int(time.time())-90)).fetchall()
+                    rows=db.execute('SELECT chat,uid,kind,expires FROM nebulla_short_punishments WHERE expires>0 AND expires<=? ORDER BY expires',(int(time.time()),)).fetchall()
                     for chat,uid,kind,expires in rows:
                         try:
                             member=await bot.get_chat_member(chat,uid)
                             until=getattr(member,'until_date',None)
                             stamp=int(until.timestamp()) if hasattr(until,'timestamp') else int(until or 0)
                             # Never remove a different or extended sanction.
-                            if abs(stamp-(expires+60))>1:
+                            if abs(stamp-(expires+60))>1 or (kind=='mute' and member.status!='restricted') or (kind=='ban' and member.status!='kicked'):
                                 with db: db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
                                 continue
                             if kind=='mute' and member.status=='restricted':
