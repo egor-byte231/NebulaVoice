@@ -441,7 +441,7 @@ def install(dp):
         if photo:
             msg=await bot.send_photo(chat_id,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
         else:
-            msg=await bot.send_message(chat_id,row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+            msg=await bot.send_message(chat_id,row[2]+' '+phrase,parse_mode='HTML',disable_web_page_preview=True,reply_markup=keys)
         try:
             from nebulla_social import record_daily_rp
             await record_daily_rp(actor[0],row[0])
@@ -470,7 +470,7 @@ def install(dp):
             a,b,created=row
             partner=b if u.id==a else a
             rid=c.execute('INSERT INTO adoption_requests(child,name,a,b,created,partner,expires) VALUES (?,?,?,?,?,?,?)',(child.id,child.full_name,a,b,created,partner,int(time.time())+600)).lastrowid
-        await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
+        await m.reply(f'👶 {link(u.id,u.full_name)} пропонує усиновити {link(child.id,child.full_name)}. Потрібна згода дитини та другого партнера.',parse_mode='HTML',disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Прийняти',callback_data=f'adopt:y:{rid}'),InlineKeyboardButton(text='Відхилити',callback_data=f'adopt:n:{rid}')]]))
     @dp.callback_query(F.data.startswith('adopt:'))
     async def adoption_callback(q):
         if not q.message or q.message.chat.type not in ('group','supergroup'): return await q.answer()
@@ -504,7 +504,7 @@ def install(dp):
                 if count>=limit: return await q.answer('Досягнуто ліміту дітей.',show_alert=True)
                 if not c.execute('INSERT OR IGNORE INTO marriage_children VALUES (?,?,?,?,?)',(child,name,a,b,created)).rowcount: return await q.answer('Учасник уже має сім’ю.',show_alert=True)
                 c.execute('DELETE FROM adoption_requests WHERE id=?',(rid,))
-            await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML')
+            await q.message.edit_text('👶 '+link(child,name)+' тепер у RP-сім’ї!',parse_mode='HTML',disable_web_page_preview=True)
             await q.answer()
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('романтичне побачення','романтическое свидание')))
@@ -528,7 +528,7 @@ def install(dp):
         now=time.monotonic()
         if now-cooldown.get(u.id,-100)<3: return
         cooldown[u.id]=now
-        await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML')
+        await m.answer(f'🌹 {link(u.id,u.full_name)} запросив(-ла) {link(*partner)} на романтичне побачення під зорями. ❤️',parse_mode='HTML',disable_web_page_preview=True)
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().lower().removeprefix('!').split()) in ('запропонувати шлюб','запропнувати шлюб','одружити','одружитися','одружитись','взяти шлюб','укласти шлюб','розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','шлюби','мій шлюб','брак','предложить брак','предложить свадьбу','предложить руку и сердце','жениться','пожениться','поженить','женить','выйти замуж','заключить брак','вступить в брак','развестись','развестися','развод','расторгнуть брак','мой брак','браки','брак')))
     async def marriage_message(m):
@@ -546,7 +546,7 @@ def install(dp):
             username=(await m.bot.get_me()).username
             name=os.getenv('NEBULA_MINIAPP_SHORT_NAME','nebula')
             keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Відкрити мій шлюб',url=f'https://t.me/{username}/{name}?startapp=marriage_{m.chat.id}')]])
-            return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',reply_markup=keys)
+            return await m.answer(f'💍 <b>Твій шлюб</b>\n\n{link(a,an)} ❤️ {link(b,bn)}\n📅 Дата шлюбу: {date}\n⏳ Разом: {days} дн.',parse_mode='HTML',disable_web_page_preview=True,reply_markup=keys)
         if raw in ('шлюби','браки'):
             with db() as conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS marriage_chats (a INTEGER,b INTEGER,created INTEGER,chat_id INTEGER,PRIMARY KEY(a,b,created))')
@@ -554,7 +554,7 @@ def install(dp):
             if not rows: return await m.answer('💍 У групі поки немає шлюбів.')
             for offset in range(0,len(rows),15):
                 lines=[f'{offset+i+1}. {link(a,an)} ❤️ {link(b,bn)} — {time.strftime("%d.%m.%Y",time.gmtime(created))}' for i,(a,b,an,bn,created) in enumerate(rows[offset:offset+15])]
-                await m.answer('💍 <b>Шлюби групи</b>\n\n<blockquote>'+'\n'.join(lines)+'</blockquote>',parse_mode='HTML')
+                await m.answer('💍 <b>Шлюби групи</b>\n\n<blockquote>'+'\n'.join(lines)+'</blockquote>',parse_mode='HTML',disable_web_page_preview=True)
             return
         if raw in ('розвестись','розвестися','розлучитись','розлучитися','розірвати шлюб','развестись','развестися','развод','расторгнуть брак'):
             with db() as conn:
@@ -674,7 +674,7 @@ def install(dp):
         if c.message.photo:
             await c.message.edit_caption(caption=result,parse_mode='HTML',reply_markup=keys)
         else:
-            await c.message.edit_text(result,parse_mode='HTML',reply_markup=keys)
+            await c.message.edit_text(result,parse_mode='HTML',disable_web_page_preview=True,reply_markup=keys)
 
     @dp.message(F.chat.type.in_({'group','supergroup'}),F.text,matches)
     async def rp_message(m):
