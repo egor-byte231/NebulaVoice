@@ -2,6 +2,9 @@
 import asyncio
 import json
 import logging
+import sqlite3
+from contextlib import closing
+from aiogram.exceptions import TelegramRetryAfter
 import re
 import secrets
 import time
@@ -101,6 +104,47 @@ async def send_post(bot,chat,draft):
         sent+=1
     return sent
 
+def broadcast_targets():
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        chats={r[0] for r in db.execute('SELECT chat FROM broadcast_chats')}
+        chats.update(r[0] for r in db.execute("SELECT DISTINCT user_id FROM overview_users WHERE scope='private'"))
+        chats.update(r[0] for r in db.execute('SELECT chat FROM text_groups WHERE chat<0'))
+        chats.update(r[0] for r in db.execute('SELECT DISTINCT chat FROM group_overview_daily'))
+        membership=dict(db.execute('SELECT chat,present FROM publication_membership'))
+        chats.update(chat for chat,present in membership.items() if present)
+        chats.difference_update(chat for chat,present in membership.items() if not present)
+    return sorted(chats-{0,CHANNEL})
+
+async def distribute_post(bot,draft,owner,targets):
+    counts={'groups':[0,0],'private':[0,0]}
+    for chat in targets:
+        scope='groups' if chat<0 else 'private'
+        try:
+            if chat<0 and (await bot.get_chat(chat)).type not in ('group','supergroup'):
+                continue
+            try:
+                await send_post(bot,chat,draft)
+            except TelegramRetryAfter as exc:
+                # A multi-message post may have partially arrived; never replay it.
+                counts[scope][1]+=1
+                await asyncio.sleep(exc.retry_after+1)
+                continue
+            counts[scope][0]+=1
+        except Exception:
+            counts[scope][1]+=1
+        await asyncio.sleep(0.1)
+    report='📢 Розсилка публікації завершена.\nГрупи: '+str(counts['groups'][0])+' успішно, '+str(counts['groups'][1])+' помилок.\nЛС: '+str(counts['private'][0])+' успішно, '+str(counts['private'][1])+' помилок.'
+    try:
+        await bot.send_message(owner,report,parse_mode=None)
+    except Exception:
+        logging.exception('Channel broadcast report failed')
+
+BROADCAST_TASK=None
+
+def start_distribution(bot,draft,owner,targets):
+    global BROADCAST_TASK
+    BROADCAST_TASK=asyncio.create_task(distribute_post(bot,draft,owner,targets))
+
 async def reply_select(message):
     uid=message.from_user.id
     async with LOCK:
@@ -119,7 +163,8 @@ async def reply_select(message):
         nonce=secrets.token_hex(12)
         REPLY_DRAFTS[uid]=(time.monotonic()+900,nonce,preview.message_id,pending[1])
         markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text='✅ Опублікувати в каналі',callback_data='channelreply:send:'+nonce)],
+            [InlineKeyboardButton(text='✅ Лише в канал',callback_data='channelreply:send:'+nonce)],
+            [InlineKeyboardButton(text='📢 Канал + групи + ЛС',callback_data='channelreply:all:'+nonce)],
             [InlineKeyboardButton(text='❌ Скасувати',callback_data='channelreply:cancel:'+nonce)]])
         await message.answer('🌌 Попередній перегляд вище. Опублікувати це повідомлення в каналі Nebulla?',reply_markup=markup)
 
@@ -130,7 +175,9 @@ async def reply_confirm(callback):
         draft=REPLY_DRAFTS.get(uid)
         if not draft or draft[0]<=time.monotonic() or draft[1]!=nonce:
             return await callback.answer('Чернетка недоступна.',show_alert=True)
-        if action not in ('send','cancel'): return await callback.answer()
+        if action not in ('send','all','cancel'): return await callback.answer()
+        if action=='all' and BROADCAST_TASK and not BROADCAST_TASK.done():
+            return await callback.answer('Попередня розсилка ще триває.',show_alert=True)
         REPLY_DRAFTS.pop(uid,None)
         await callback.answer()
         try:
@@ -144,11 +191,13 @@ async def reply_confirm(callback):
             member=await bot.get_chat_member(CHANNEL,bot.id)
             if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
                 return await callback.message.answer('Бот не має права публікувати в каналі.')
+            targets=broadcast_targets() if action=='all' else []
             await bot.copy_message(chat_id=CHANNEL,from_chat_id=uid,message_id=draft[2],reply_markup=keyboard(draft[3]))
+            if action=='all': start_distribution(bot,('',[],{'chat':uid,'mid':draft[2]},draft[3]),uid,targets)
         except Exception:
             logging.exception('Channel reply publication failed')
             return await callback.message.answer('Помилка публікації. Перевір канал перед повтором.')
-        await callback.message.answer('✅ Повідомлення опубліковано в каналі Nebulla!')
+        await callback.message.answer('✅ Повідомлення опубліковано в каналі Nebulla!'+(' Розсилку розпочато; звіт надійде в ЛС.' if action=='all' else ''))
 
 async def handle(app,request):
     try:
@@ -236,7 +285,10 @@ async def handle(app,request):
             if isinstance(token,str) and token in DRAFTS and DRAFTS[token][1]==user['id']: DRAFTS.pop(token,None)
         return web.json_response({'ok':True})
     if action!='publish': return err('Невідома дія.')
+    audience=payload.get('audience','channel')
+    if audience not in ('channel','all'): return err('Некоректна аудиторія.')
     async with LOCK:
+        if audience=='all' and BROADCAST_TASK and not BROADCAST_TASK.done(): return err('Попередня розсилка ще триває.',409)
         token=payload.get('token')
         entry=DRAFTS.get(token) if isinstance(token,str) else None
         if not entry or entry[0]<=time.monotonic() or entry[1]!=user['id']: return err('Чернетка застаріла. Зроби попередній перегляд знову.',409)
@@ -247,8 +299,10 @@ async def handle(app,request):
             member=await app.bot.get_chat_member(CHANNEL,app.bot.id)
             if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
                 return err('Бот не має права публікувати в каналі.',403)
+            targets=broadcast_targets() if audience=='all' else []
             count=await send_post(app.bot,CHANNEL,entry[2])
+            if audience=='all': start_distribution(app.bot,entry[2],user['id'],targets)
         except Exception:
             logging.exception('Channel publication failed')
             return err('Помилка публікації. Частина поста могла надіслатися — перевір канал перед повтором.',502)
-        return web.json_response({'ok':True,'count':count})
+        return web.json_response({'ok':True,'count':count,'broadcast':audience=='all','recipients':len(targets)})
