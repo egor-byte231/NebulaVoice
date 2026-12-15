@@ -9,7 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 def player_link(name, uid=None):
-    return profile_link(uid, name)
+    return profile_link(uid, name, notify=True)
 
 
 def player_quote(lines, *, html=False):
