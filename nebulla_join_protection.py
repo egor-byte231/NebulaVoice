@@ -1,3 +1,4 @@
+from nebulla_profile_links import profile_link
 """Per-group join protection for Chat Manager."""
 import asyncio
 from collections import deque
@@ -215,7 +216,7 @@ async def send_challenge(event, seconds):
     async with member_locks.setdefault((chat, user.id), asyncio.Lock()):
         name = html.escape(user.full_name)
         prompt = await event.bot.send_message(
-            chat, f'🛡 <a href="tg://user?id={user.id}">{name}</a>, скільки буде {left} + {right}?\n\n'
+            chat, f'🛡 {profile_link(user.id,user.full_name,user.username or "")}, скільки буде {left} + {right}?\n\n'
             f'На відповідь є {seconds} с. До перевірки писати в чаті не можна. '
             'Якщо час спливе, бот заблокує тебе в групі.',
             parse_mode='HTML', reply_markup=keyboard)
@@ -262,7 +263,7 @@ async def expire_challenge(bot, chat, uid, token):
         name = html.escape(display_name or str(uid))
         try:
             await bot.send_message(
-                chat, f'🚫 <a href="tg://user?id={uid}">{name}</a> заблоковано. Причина: не пройшов CAPTCHA.',
+                chat, f'🚫 {profile_link(uid,display_name or str(uid))} заблоковано. Причина: не пройшов CAPTCHA.',
                 parse_mode='HTML')
         except TelegramAPIError:
             log.exception('Could not send CAPTCHA ban notice for member %s in %s', uid, chat)
@@ -383,7 +384,7 @@ def stats_view(chat, kind, page=0, confirm=False):
     body = f'<b>{title}</b>\nЗаблоковано: {total}'
     if kind == 'raid_ban':
         body += f'\nВиявлено рейдів: {raids}'
-    body += '\n<blockquote>' + ('\n'.join(f'{page*10+i+1}. <a href="tg://user?id={uid}">{html.escape(name or str(uid))}</a>' for i,(uid,name) in enumerate(rows)) or 'Список порожній.') + '</blockquote>'
+    body += '\n<blockquote>' + ('\n'.join(f'{page*10+i+1}. {profile_link(uid,name or str(uid))}' for i,(uid,name) in enumerate(rows)) or 'Список порожній.') + '</blockquote>'
     body += f'\nСторінка {page+1}/{pages}'
     def button(label, action):
         return InlineKeyboardButton(text=label, callback_data=f'guardstats:{kind}:{action}')
@@ -442,7 +443,7 @@ async def flush_raid_ban_notices(bot):
         # Keep each Telegram message below its length limit, even during large raids.
         while queue:
             batch = list(queue)[:20]
-            links = [f'<a href="tg://user?id={uid}">{html.escape(name or str(uid))}</a>'
+            links = [f'{profile_link(uid,name or str(uid))}'
                      for uid, name in batch]
             if len(links) == 1:
                 body = f'🚫 Користувача {links[0]} заблоковано назавжди.\nПричина: антирейд.'
