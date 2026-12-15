@@ -2,14 +2,14 @@
 
 import logging
 from html import escape
+from nebulla_profile_links import profile_link
 
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 def player_link(name, uid=None):
-    name = escape(str(name))
-    return f'<a href="tg://user?id={int(uid)}">{name}</a>' if uid and int(uid) > 0 else name
+    return profile_link(uid, name)
 
 
 def player_quote(lines, *, html=False):
