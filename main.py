@@ -1,3 +1,4 @@
+from nebulla_profile_links import profile_link, profile_url
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -356,7 +357,7 @@ async def chat_manager_moderation(handler,event,data):
             return await handler(event,data)
         await event.delete()
         import html as moderation_html
-        mention=f'<a href="tg://user?id={uid}">{moderation_html.escape(event.from_user.full_name)}</a>'
+        mention=profile_link(uid,event.from_user.full_name,event.from_user.username or "")
         if kind=='spam':
             n=limit=1
         else:
@@ -388,7 +389,7 @@ async def chat_manager_welcome(m):
     for user in m.new_chat_members:
         if not user.is_bot:
             name = html.escape(user.full_name, quote=False)
-            mention = f'<a href="tg://user?id={user.id}">{name}</a>'
+            mention = profile_link(user.id,user.full_name,user.username or "")
             text = re.sub(
                 r'\{name\}|(?<![\w@/])@(?![\w@])',
                 lambda match: mention if match[0] == '@' else name,
@@ -6826,7 +6827,7 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     lines=[]
     for pos,(uid,n,name) in enumerate(rows,page*20+1):
         medal={1:'🥇 ',2:'🥈 ',3:'🥉 '}.get(pos,'')
-        lines.append(f'{medal}{pos}. <a href="tg://user?id={uid}">{html.escape(name[:80])}</a> — {n}')
+        lines.append(f'{medal}{pos}. {profile_link(uid,name[:80])} — {n}')
     body='🏆 <b>Топ активних користувачів за сьогодні</b>\n\n<blockquote>'+('\n'.join(lines) if lines else 'Сьогодні ще немає активності.')+'</blockquote>\n\nℹ️ Топ рахується щодня з 00:00 до 00:00 за українським часом.\nКількість повідомлень у цій групі.'
     body+='\n\n'+(f'🕒 Це повідомлення автоматично видалиться через {ttl} сек.' if ttl else '🕒 Автоматичне видалення вимкнено.')
     buttons=[]
@@ -7412,7 +7413,7 @@ async def roster_membership(event):
                 name = html.escape(new.user.full_name)
                 await event.bot.send_message(
                     event.chat.id,
-                    f'👋 <a href="tg://user?id={new.user.id}">{name}</a> приєднався до групи!\n\n'
+                    f'👋 {profile_link(new.user.id,new.user.full_name,new.user.username or "")} приєднався до групи!\n\n'
                     'Щоб переглянути інформацію про те, хто додав користувача або за яким посиланням він приєднався, натисніть кнопку нижче.',
                     parse_mode='HTML',
                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
@@ -7669,7 +7670,7 @@ async def icebreaker_monitor():
                 # Re-read enabled state just before send; a manager may have disabled it.
                 state=db.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
                 if not state or not state[0]: continue
-                sent=await bot.send_message(chat,f'<a href="tg://user?id={uid}">{html.escape(name)}</a>, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
+                sent=await bot.send_message(chat,f'{profile_link(uid,name)}, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
                 with db:
                     db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(chat),question,chat))
                     db.execute('INSERT INTO icebreaker_history(chat,question) VALUES (?,?)',(chat,question))
@@ -8601,7 +8602,7 @@ async def send_miniapp_group_limit(chat, user):
         str(user[key]) for key in ('first_name', 'last_name') if user.get(key)
     ) or 'Користувач')
     username = user.get('username')
-    profile = f'https://t.me/{username}' if isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]+', username) else f'tg://user?id={user["id"]}'
+    profile = f'https://t.me/{username}' if isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]+', username) else profile_url(user["id"], "")
     label = '@' + username if profile.startswith('https://') else name
     mention = f'<a href="{profile}">{label}</a>'
     body = limit_text(chat)
