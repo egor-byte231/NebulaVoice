@@ -343,11 +343,14 @@ async def handle(message):
                     else:
                         ok=await bot.ban_chat_member(chat,uid,revoke_messages=False)
                         if ok: ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
-                elif key=='!розбан': ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
+                elif key=='!розбан':
+                    ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
+                    response='✅ '+mention(target.user)+' — бан знято.\nКористувач знову може приєднатися до чату.'
                 elif key=='!розмут':
                     group=await bot.get_chat(chat)
                     if group.permissions is None: return await message.reply('Не вдалося отримати стандартні дозволи групи.')
                     ok=await bot.restrict_chat_member(chat,uid,group.permissions)
+                    response='🔊 '+mention(target.user)+' — мут знято.\nКористувач знову може спілкуватися в чаті.'
                 elif key in ('варн','-варн','!очистити варни'):
                     row=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(chat,uid)).fetchone()
                     n=row[0] if row else 0
