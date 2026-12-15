@@ -216,7 +216,7 @@ async def send_challenge(event, seconds):
     async with member_locks.setdefault((chat, user.id), asyncio.Lock()):
         name = html.escape(user.full_name)
         prompt = await event.bot.send_message(
-            chat, f'🛡 {profile_link(user.id,user.full_name,user.username or "")}, скільки буде {left} + {right}?\n\n'
+            chat, f'🛡 {profile_link(user.id,user.full_name,user.username or "",notify=True)}, скільки буде {left} + {right}?\n\n'
             f'На відповідь є {seconds} с. До перевірки писати в чаті не можна. '
             'Якщо час спливе, бот заблокує тебе в групі.',
             parse_mode='HTML', reply_markup=keyboard)
@@ -263,7 +263,7 @@ async def expire_challenge(bot, chat, uid, token):
         name = html.escape(display_name or str(uid))
         try:
             await bot.send_message(
-                chat, f'🚫 {profile_link(uid,display_name or str(uid))} заблоковано. Причина: не пройшов CAPTCHA.',
+                chat, f'🚫 {profile_link(uid,display_name or str(uid),notify=True)} заблоковано. Причина: не пройшов CAPTCHA.',
                 parse_mode='HTML')
         except TelegramAPIError:
             log.exception('Could not send CAPTCHA ban notice for member %s in %s', uid, chat)
