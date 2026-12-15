@@ -779,7 +779,7 @@ async def quota_alert(k,rate_error=False):
         unit='запитів за 60 с'
     elif k.startswith('groq'):
         used=seconds
-        limit=28800
+        limit=7200
         unit='с аудіо за добу'
     else:
         used=seconds*46.63/60
@@ -799,7 +799,13 @@ async def quota_alert(k,rate_error=False):
     db.commit()
     title='🚨 API відхилив запит через ліміт (HTTP 429)' if rate_error else {50:'🟡 Залишилось 50% або менше',20:'🟠 Залишилось 20% або менше',5:'🔴 Залишилось 5% або менше',0:'🚨 Розрахунковий ліміт вичерпано'}[threshold]
     msg=f'{title}\n\n{NAMES[k]}\n\nЛіміт використано: ≈ {used:g} / {limit:g} {unit}\nЗалишилось: ≈ {left:g} {unit} ({percent:.1f}%)\n\nЛокальна оцінка, не офіційний баланс API.'
-    if rate_error: msg+='\nAPI обмежив запити; це не обов’язково означає вичерпання добової квоти.'
+    if rate_error:
+        msg+='\nAPI обмежив запити; це не обов’язково означає вичерпання добової квоти.'
+        if k.startswith('groq'):
+            msg+='\nЛіміти Free: 10 запитів/хв, 100/добу, 30 хв аудіо/год, 2 год/добу.'
+        detail=db.execute('SELECT * FROM quota_headers WHERE provider=?',(k,)).fetchone()
+        if detail: msg+='\nAPI: '+str(detail[1])[:900]
+        msg+='\nПауза: '+str(max(0,int(blocked('quota:'+k)-time.time())))+' с'
     try: await bot.send_message(OWNER,msg)
     except Exception as e:
         db.executemany('DELETE FROM quota_alerts WHERE period=? AND provider=? AND threshold=?',[(period,k,t) for t in thresholds])
@@ -828,10 +834,10 @@ def report():
             lines.extend(['',f'<b>{html.escape(NAMES[k])}</b> · {state}',panel(items)])
             continue
         if k.startswith('groq'):
-            limit=28800
+            limit=7200
             used=b
             left=max(0,limit-used)
-            items.extend([('Добовий ліміт','8г'),('Використано','≈ '+duration(used)),('Залишилось','≈ '+duration(left))])
+            items.extend([('Добовий ліміт','2г'),('Ліміт аудіо / год','30хв'),('Запити / хв','10'),('Запити / добу','100'),('Запити залишок ≈',max(0,100-a)),('Використано','≈ '+duration(used)),('Залишилось','≈ '+duration(left))])
         elif k.startswith('cf'):
             limit=10000
             used=b*46.63/60
@@ -1330,7 +1336,14 @@ async def request(s,url,headers,**kw):
         if r.status==429:
             try: delay=max(60,float(r.headers.get('Retry-After','60')))
             except ValueError: delay=60
-            raise RateLimited(delay, '; '.join(f'{k}: {v}' for k,v in r.headers.items() if k.lower().startswith(('x-ratelimit-','ratelimit-')) or k.lower()=='retry-after')[:300])
+            info='; '.join(f'{k}: {v}' for k,v in r.headers.items() if k.lower().startswith(('x-ratelimit-','ratelimit-')) or k.lower()=='retry-after')
+            if url.startswith('https://api.groq.com/'):
+                try:
+                    payload=await r.json(content_type=None)
+                    detail=str(payload.get('error',{}).get('message',''))
+                    info=(detail+'; '+info).strip('; ')
+                except Exception: pass
+            raise RateLimited(delay, info[:900])
         if r.status>=400:
             message=f'API HTTP {r.status}'+(' — ліміт або обмеження' if r.status==429 else '')
             if url.startswith('https://generativelanguage.googleapis.com/'):
@@ -5694,7 +5707,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                     db.execute('INSERT OR REPLACE INTO quota_headers VALUES (?,?)',(k,e.info or 'API не повідомив залишок'))
                     db.commit()
                     await quota_alert(k,rate_error=True)
-                    failures.append((NAMES[k],ValueError('HTTP 429: ліміт API')))
+                    failures.append((NAMES[k],ValueError('HTTP 429: ліміт API; '+(e.info or 'без деталей'))))
                     continue
                 except Exception as e:
                     logging.warning('Provider %s failed: %s',k,type(e).__name__)
@@ -5823,7 +5836,7 @@ async def quota_reset_monitor():
                     current=db.execute('SELECT seconds FROM usage_daily WHERE provider=? AND day=?',(k,day)).fetchone()
                     seconds=current[0] if current else 0
                     if k.startswith('groq'):
-                        details=f'Добова квота: ≈ 8 год аудіо\nЗалишилось: ≈ {max(0,28800-seconds)} с аудіо'
+                        details=f'Добова квота: ≈ 2 год аудіо\nЗалишилось: ≈ {max(0,7200-seconds)} с аудіо'
                     else:
                         details=f'Добова квота: ≈ 10000 neurons\nЗалишилось: ≈ {max(0,10000-seconds*46.63/60):.1f} neurons'
                 if db.execute('SELECT 1 FROM quota_alerts WHERE period=? AND provider=? AND threshold=101',(period,k)).fetchone(): continue
