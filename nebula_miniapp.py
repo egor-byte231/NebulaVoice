@@ -1,5 +1,6 @@
 """Telegram entry point and persistent storage for the Nebulla Mini App."""
 import asyncio
+from nebulla_profile_links import profile_link
 import hashlib
 import html
 import hmac
@@ -816,8 +817,8 @@ class MiniApp:
                 c.execute('DELETE FROM marriages WHERE a=? AND b=? AND created=?',key)
                 c.execute('CREATE TABLE IF NOT EXISTS marriage_meta (a INTEGER,b INTEGER,created INTEGER,xp INTEGER DEFAULT 0,va INTEGER DEFAULT 0,vb INTEGER DEFAULT 0,ba INTEGER DEFAULT -1,bb INTEGER DEFAULT -1,PRIMARY KEY(a,b,created))')
                 c.execute('DELETE FROM marriage_meta WHERE a=? AND b=? AND created=?',key)
-            actor=link(uid,an if uid==a else bn)
-            partner=link(b,bn) if uid==a else link(a,an)
+            actor=link(uid,an if uid==a else bn,notify=True)
+            partner=link(b,bn,notify=True) if uid==a else link(a,an,notify=True)
             message=f'💔 <b>Історія кохання добігла кінця...</b>\n\nНа жаль, {actor} вирішив(-ла) подати на розлучення з {partner}.\n\n💍 Їхній шлюб офіційно розірвано.\n🪐 Спільний баланс розподілено навпіл.\n\nНехай кожен знайде своє щастя.'
         if announce:
             try:
@@ -1171,7 +1172,7 @@ class MiniApp:
         saved = json.loads(rows[0]['claim_details']) if rows[0]['claim_details'] else {}
         label = html.escape(live.get('name') or saved.get('name') or f'Користувач {uid}')
         try:
-            await self.bot.send_message(owner, f'<a href="tg://user?id={uid}">{label}</a> · ID {uid}', parse_mode='HTML')
+            await self.bot.send_message(owner, f'{profile_link(uid,live.get("name") or saved.get("name") or f"Користувач {uid}")} · ID {uid}', parse_mode='HTML')
         except TelegramAPIError:
             raise web.HTTPBadGateway() from None
         return web.json_response({'url': f'https://t.me/{self.username}'}, headers={'Cache-Control': 'no-store'})
