@@ -10449,6 +10449,8 @@ async def main():
     tasks.append(asyncio.create_task(deletion_watch_monitor()))
     tasks.append(asyncio.create_task(icebreaker_monitor()))
     tasks.append(asyncio.create_task(join_protection.captcha_expiry_monitor(bot)))
+    from nebulla_test_moderation import short_punishment_monitor
+    tasks.append(asyncio.create_task(short_punishment_monitor(bot)))
     tasks.append(asyncio.create_task(morning_monitor(session)))
     from nebulla_social import social_task_monitor
     tasks.append(asyncio.create_task(social_task_monitor(miniapp.query)))
