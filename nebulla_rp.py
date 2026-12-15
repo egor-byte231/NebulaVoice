@@ -1,4 +1,5 @@
 import asyncio
+from nebulla_profile_links import profile_link
 import html
 import json
 import random
@@ -391,8 +392,8 @@ def remember(u):
     if u:
         with db() as c:
             c.execute('INSERT OR REPLACE INTO users VALUES (?,?,?)',(u.id,(u.username or '').lower(),u.full_name))
-def link(uid,name):
-    return '<a href="tg://user?id='+str(uid)+'">'+html.escape(name)+'</a>'
+def link(uid,name,*,notify=False):
+    return profile_link(uid,name,notify=notify)
 marriage_service=None
 
 def install(dp):
@@ -589,7 +590,7 @@ def install(dp):
             pid=conn.execute('INSERT INTO marriage_proposals(a,b,an,bn,created,chat_id) VALUES (?,?,?,?,?,?)',(u.id,v.id,u.full_name,v.full_name,now,m.chat.id)).lastrowid
             conn.execute('INSERT INTO marriage_cupid_proposals VALUES (?,?)',(pid,arrow))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='💍 Прийняти',callback_data=f'mar:yes:{pid}'),InlineKeyboardButton(text='❌ Відхилити',callback_data=f'mar:no:{pid}')]])
-        caption=(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name)} обрало {link(v.id,v.full_name)}!\n\n💍 {link(u.id,u.full_name)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.')
+        caption=(f'💘 <b>Стріла Купідона!</b>\n\nКупідон випустив стрілу, і серце {link(u.id,u.full_name,notify=True)} обрало {link(v.id,v.full_name,notify=True)}!\n\n💍 {link(u.id,u.full_name,notify=True)} пропонує тобі укласти шлюб.\n{arrow_name} · +{arrow_xp} XP\n\nСтріла втратить силу через 10 хвилин.')
         try:
             from pathlib import Path
             from zipfile import ZipFile
