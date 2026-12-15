@@ -415,7 +415,7 @@ async def guard_command(message):
         return await message.reply('🔒 Нові вступи блокуються.' if value else '✅ Вступ дозволено.')
     kind = 'raid_ban' if cmd in ('/raidstats', '!статистика антирейду') else 'lock'
     body, keyboard = stats_view(chat, kind)
-    await message.reply(body, parse_mode='HTML', reply_markup=keyboard)
+    await message.reply(body, parse_mode='HTML', disable_web_page_preview=True, reply_markup=keyboard)
 
 
 async def guard_stats_callback(query):
@@ -433,7 +433,7 @@ async def guard_stats_callback(query):
     body, keyboard = stats_view(chat, kind, int(action) if action.isdigit() else 0, action == 'confirm')
     await query.answer()
     with suppress(TelegramBadRequest):
-        await query.message.edit_text(body, parse_mode='HTML', reply_markup=keyboard)
+        await query.message.edit_text(body, parse_mode='HTML', disable_web_page_preview=True, reply_markup=keyboard)
 
 
 async def flush_raid_ban_notices(bot):
@@ -452,7 +452,7 @@ async def flush_raid_ban_notices(bot):
                         'Причина: антирейд.\n<blockquote expandable>'
                         + '\n'.join(links) + '</blockquote>')
             try:
-                await bot.send_message(chat, body, parse_mode='HTML')
+                await bot.send_message(chat, body, parse_mode='HTML', disable_web_page_preview=True)
             except TelegramAPIError as error:
                 delay = max(RAID_NOTICE_INTERVAL, error.retry_after) if isinstance(error, TelegramRetryAfter) else RAID_NOTICE_INTERVAL
                 raid_ban_notices[chat] = (queue, time.monotonic() + delay)
