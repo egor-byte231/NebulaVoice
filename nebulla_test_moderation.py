@@ -54,6 +54,7 @@ def set_punishment_defaults(chat,changes):
 
 def parse_punishment(raw,key,chat):
     raw=raw.strip()
+    if key=='!бан' and not raw: return 0,''
     default=punishment_defaults(chat)['mute_seconds' if key=='!мут' else 'ban_seconds']
     # A standalone duration unit means one unit, not a reason.
     head=re.match(r'^([^\W\d_]+)\.?(?=\s|$)',raw,re.UNICODE)
@@ -74,6 +75,7 @@ def parse_punishment(raw,key,chat):
     return seconds,raw[end:].strip()
 
 def seconds_label(seconds):
+    if not seconds: return 'назавжди'
     for factor,forms in ((31536000,('рік','роки','років')),(2592000,('місяць','місяці','місяців')),(604800,('тиждень','тижні','тижнів')),(86400,('день','дні','днів')),(3600,('годину','години','годин')),(60,('хвилину','хвилини','хвилин')),(1,('секунду','секунди','секунд'))):
         if seconds%factor==0: return duration(seconds//factor,forms)
 
@@ -318,8 +320,6 @@ async def handle(message):
                     return await message.reply('Скаргу записано в журнал адміністрації.')
                 if target.user.is_bot or not hierarchy_allows(db,actor,target,chat):
                     return await message.reply('Не можна виконати дію щодо себе, власника, бота або адміністратора рівного чи вищого рівня.')
-                if key=='!бан' and target.status=='kicked':
-                    return await message.reply('🚫 '+mention(target.user)+' вже заблокований у цій групі.',parse_mode='HTML')
                 if key in ('!кік','!мут','!розмут','варн') and (target.status in ('left','kicked') or (target.status=='restricted' and not target.is_member)):
                     return await message.reply('Користувач зараз не є учасником групи.')
                 now=int(time.time())
@@ -332,14 +332,15 @@ async def handle(message):
                         return await message.reply('Telegram не дозволяє обмежувати чинного адміністратора. Спочатку окремо зніми його права.')
                     if key in ('!мут','!бан'):
                         seconds,reason=parse_punishment(reason,key,chat)
-                        expires=now+seconds
+                        expires=now+seconds if seconds else 0
                         kind='mute' if key=='!мут' else 'ban'
                         response=('🔇 '+mention(target.user)+' тепер у муті на ' if kind=='mute' else '🚫 '+mention(target.user)+' заблоковано на ')+seconds_label(seconds)+'.'
+                        if kind=='ban' and not seconds: response='🚫 '+mention(target.user)+' заблоковано назавжди.'
                         if reason: response+='\nПричина: '+html.escape(reason[:300])
                         if kind=='mute':
                             ok=await bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires+60 if seconds<90 else expires)
                         else:
-                            ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires+60 if seconds<90 else expires)
+                            ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=(expires+60 if seconds<90 else expires) if seconds else 0)
                     else:
                         ok=await bot.ban_chat_member(chat,uid,revoke_messages=False)
                         if ok: ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
@@ -393,7 +394,7 @@ async def handle(message):
                     if kind:
                         db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(chat,uid,kind,expires))
                         db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
-                        if key in ('!мут','!бан') and seconds<90:
+                        if key in ('!мут','!бан') and 0<seconds<90:
                             db.execute('INSERT OR REPLACE INTO nebulla_short_punishments VALUES (?,?,?,?)',(chat,uid,kind,expires))
                     if key in ('!розбан','!розмут'):
                         db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
