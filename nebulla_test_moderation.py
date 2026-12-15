@@ -1,5 +1,6 @@
 """Test-only moderation commands. All member actions use live hierarchy checks."""
 import logging
+import re
 import html
 import time
 import sqlite3
@@ -20,6 +21,53 @@ def tables(db):
     if "duration_seconds" not in {row[1] for row in db.execute("PRAGMA table_info(nebulla_mod_log)")}:
         db.execute("ALTER TABLE nebulla_mod_log ADD COLUMN duration_seconds INTEGER")
     db.commit()
+
+PUNISHMENT_DEFAULTS={'mute_seconds':3600,'ban_seconds':2592000}
+TIME_UNITS=(
+    (1,'с сек секунда секунду секунди секунд секундти секунды s sec secs second seconds'),
+    (60,'х хв хвилина хвилину хвилини хвилин м мин минута минуту минуты минут m min mins minute minutes'),
+    (3600,'г год година годину години годин ч час часа часов h hr hrs hour hours'),
+    (86400,'д дн день дні днів дня дней d day days'),
+    (604800,'тиж тиждень тижні тижнів нед неделя неделю недели недель w week weeks'),
+    (2592000,'міс місяць місяці місяців мес месяц месяца месяцев mo month months'),
+    (31536000,'рік роки років годів года лет y year years'),
+)
+_UNIT_SECONDS={word:factor for factor,words in TIME_UNITS for word in words.split()}
+
+def punishment_defaults(chat):
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS nebulla_punishment_defaults(chat INTEGER PRIMARY KEY,mute_seconds INTEGER,ban_seconds INTEGER)')
+        row=db.execute('SELECT mute_seconds,ban_seconds FROM nebulla_punishment_defaults WHERE chat=?',(chat,)).fetchone()
+        return dict(zip(PUNISHMENT_DEFAULTS,row)) if row else PUNISHMENT_DEFAULTS.copy()
+
+def set_punishment_defaults(chat,changes):
+    if not isinstance(changes,dict) or not changes or any(k not in PUNISHMENT_DEFAULTS or type(v) is not int or not 30<=v<=31536000 for k,v in changes.items()):
+        raise ValueError('Тривалість: від 30 секунд до 365 днів.')
+    punishment_defaults(chat)
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        with db:
+            db.execute('INSERT OR IGNORE INTO nebulla_punishment_defaults VALUES (?,?,?)',(chat,3600,2592000))
+            for k,v in changes.items():
+                db.execute('UPDATE nebulla_punishment_defaults SET '+k+'=? WHERE chat=?',(v,chat))
+
+def parse_punishment(raw,key,chat):
+    raw=raw.strip()
+    default=punishment_defaults(chat)['mute_seconds' if key=='!мут' else 'ban_seconds']
+    match=re.match(r'^(\\d{1,9})(?:\\s*([^\\W\\d_]+)\\.?)?(?=\\s|$)',raw,re.UNICODE)
+    if not match:
+        if raw and (raw[0].isdigit() or re.match(r'^[-+]\\d',raw)):
+            raise ValueError('Некоректна тривалість.')
+        return default,raw
+    n=int(match[1]); unit=(match[2] or '').casefold()
+    factor=_UNIT_SECONDS.get(unit,60 if key=='!мут' else 86400)
+    seconds=n*factor
+    if not 30<=seconds<=31536000: raise ValueError('Тривалість: від 30 секунд до 365 днів.')
+    end=match.end() if unit in _UNIT_SECONDS else match.end(1)
+    return seconds,raw[end:].strip()
+
+def seconds_label(seconds):
+    for factor,forms in ((31536000,('рік','роки','років')),(2592000,('місяць','місяці','місяців')),(604800,('тиждень','тижні','тижнів')),(86400,('день','дні','днів')),(3600,('годину','години','годин')),(60,('хвилину','хвилини','хвилин')),(1,('секунду','секунди','секунд'))):
+        if seconds%factor==0: return duration(seconds//factor,forms)
 
 WARN_DEFAULTS={'threshold':3,'action':'ban','mute_minutes':10,'ban_days':30}
 def warn_settings(chat):
@@ -82,9 +130,9 @@ async def history_view(bot,db,uid,requester,page,chat):
             if seconds is None and key=='!мут':
                 seconds=(int(bits[0]) if bits and bits[0].isdigit() and len(bits[0])<=6 else 10)*60
             if seconds is not None:
-                label+=(' назавжди' if seconds==0 else ' на '+duration(seconds//(60 if is_mute else 86400),('хвилину','хвилини','хвилин') if is_mute else ('день','дні','днів')))
+                label+=(' назавжди' if seconds==0 else ' на '+seconds_label(seconds))
             elif key=='!бан': label+=' назавжди'
-            if key in ('!мут','!бан') and bits and bits[0].isdigit(): detail=bits[1] if len(bits)>1 else ''
+            if key in ('!мут','!бан') and bits and bits[0].isdigit() and seconds is None: detail=bits[1] if len(bits)>1 else ''
         stamp=datetime.fromtimestamp(at,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
         admin=await history_name(bot,actor,chat)
         blocks.append(f'<b>{i}. {label}</b>\n📅 {stamp}\n👤 Адміністратор: {admin}\nПричина: {html.escape(detail[:300] or "Не вказана")}')
@@ -238,24 +286,19 @@ async def handle(message):
                 elif key in ('!бан','!кік','!мут'):
                     if target.status in ('administrator','creator'):
                         return await message.reply('Telegram не дозволяє обмежувати чинного адміністратора. Спочатку окремо зніми його права.')
-                    if key=='!мут':
-                        bits=reason.split(maxsplit=1)
-                        minutes=int(bits[0]) if bits and bits[0].isdigit() else None
-                        if minutes is not None and not 1<=minutes<=43200: return await message.reply('Тривалість муту: 1–43200 хвилин.')
-                        expires=now+minutes*60 if minutes is not None else 0
-                        kind='mute'
-                        response='🔇 '+mention(target.user)+' тепер у муті '+('на '+duration(minutes,('хвилину','хвилини','хвилин')) if minutes is not None else 'назавжди')+'.'
-                        ok=await bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires or None)
+                    if key in ('!мут','!бан'):
+                        seconds,reason=parse_punishment(reason,key,chat)
+                        expires=now+seconds
+                        kind='mute' if key=='!мут' else 'ban'
+                        response=('🔇 '+mention(target.user)+' тепер у муті на ' if kind=='mute' else '🚫 '+mention(target.user)+' заблоковано на ')+seconds_label(seconds)+'.'
+                        if reason: response+='\nПричина: '+html.escape(reason[:300])
+                        if kind=='mute':
+                            ok=await bot.restrict_chat_member(chat,uid,ChatPermissions(can_send_messages=False,can_send_audios=False,can_send_documents=False,can_send_photos=False,can_send_videos=False,can_send_video_notes=False,can_send_voice_notes=False,can_send_polls=False,can_send_other_messages=False,can_add_web_page_previews=False),until_date=expires)
+                        else:
+                            ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires)
                     else:
-                        bits=reason.split(maxsplit=1)
-                        days=int(bits[0]) if key=='!бан' and bits and bits[0].isdigit() else None
-                        if days is not None and not 1<=days<=365: return await message.reply('Тривалість бану: 1–365 днів.')
-                        expires=now+days*86400 if days is not None else 0
-                        ok=await bot.ban_chat_member(chat,uid,revoke_messages=False,until_date=expires or None)
-                        if ok and key=='!кік': ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
-                        if key=='!бан':
-                            kind='ban'
-                            response='🚫 '+mention(target.user)+' заблоковано '+('на '+duration(days,('день','дні','днів')) if days is not None else 'назавжди')+'.'
+                        ok=await bot.ban_chat_member(chat,uid,revoke_messages=False)
+                        if ok: ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
                 elif key=='!розбан': ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
                 elif key=='!розмут':
                     group=await bot.get_chat(chat)
