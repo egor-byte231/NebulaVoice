@@ -389,7 +389,7 @@ async def chat_manager_welcome(m):
     for user in m.new_chat_members:
         if not user.is_bot:
             name = html.escape(user.full_name, quote=False)
-            mention = profile_link(user.id,user.full_name,user.username or "")
+            mention = profile_link(user.id,user.full_name,user.username or "",notify=True)
             text = re.sub(
                 r'\{name\}|(?<![\w@/])@(?![\w@])',
                 lambda match: mention if match[0] == '@' else name,
@@ -7413,7 +7413,7 @@ async def roster_membership(event):
                 name = html.escape(new.user.full_name)
                 await event.bot.send_message(
                     event.chat.id,
-                    f'👋 {profile_link(new.user.id,new.user.full_name,new.user.username or "")} приєднався до групи!\n\n'
+                    f'👋 {profile_link(new.user.id,new.user.full_name,new.user.username or "",notify=True)} приєднався до групи!\n\n'
                     'Щоб переглянути інформацію про те, хто додав користувача або за яким посиланням він приєднався, натисніть кнопку нижче.',
                     parse_mode='HTML',
                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
@@ -7670,7 +7670,7 @@ async def icebreaker_monitor():
                 # Re-read enabled state just before send; a manager may have disabled it.
                 state=db.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
                 if not state or not state[0]: continue
-                sent=await bot.send_message(chat,f'{profile_link(uid,name)}, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
+                sent=await bot.send_message(chat,f'{profile_link(uid,name,notify=True)}, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
                 with db:
                     db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(chat),question,chat))
                     db.execute('INSERT INTO icebreaker_history(chat,question) VALUES (?,?)',(chat,question))
