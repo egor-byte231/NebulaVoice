@@ -53,9 +53,9 @@ def set_punishment_defaults(chat,changes):
 def parse_punishment(raw,key,chat):
     raw=raw.strip()
     default=punishment_defaults(chat)['mute_seconds' if key=='!мут' else 'ban_seconds']
-    match=re.match(r'^(\\d{1,9})(?:\\s*([^\\W\\d_]+)\\.?)?(?=\\s|$)',raw,re.UNICODE)
+    match=re.match(r'^(\d{1,9})(?:\s*([^\W\d_]+)\\.?)?(?=\s|$)',raw,re.UNICODE)
     if not match:
-        if raw and (raw[0].isdigit() or re.match(r'^[-+]\\d',raw)):
+        if raw and (raw[0].isdigit() or re.match(r'^[-+]\d',raw)):
             raise ValueError('Некоректна тривалість.')
         return default,raw
     n=int(match[1]); unit=(match[2] or '').casefold()
@@ -125,6 +125,7 @@ async def history_view(bot,db,uid,requester,page,chat):
         label=HISTORY_LABELS[key]
         detail=reason or ''
         if key in ('!мут','!бан','auto:mute','auto:ban'):
+            legacy=seconds is None
             is_mute=key in ('!мут','auto:mute')
             bits=detail.split(maxsplit=1)
             if seconds is None and key=='!мут':
@@ -132,7 +133,7 @@ async def history_view(bot,db,uid,requester,page,chat):
             if seconds is not None:
                 label+=(' назавжди' if seconds==0 else ' на '+seconds_label(seconds))
             elif key=='!бан': label+=' назавжди'
-            if key in ('!мут','!бан') and bits and bits[0].isdigit() and seconds is None: detail=bits[1] if len(bits)>1 else ''
+            if key in ('!мут','!бан') and bits and bits[0].isdigit() and legacy: detail=bits[1] if len(bits)>1 else ''
         stamp=datetime.fromtimestamp(at,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
         admin=await history_name(bot,actor,chat)
         blocks.append(f'<b>{i}. {label}</b>\n📅 {stamp}\n👤 Адміністратор: {admin}\nПричина: {html.escape(detail[:300] or "Не вказана")}')
