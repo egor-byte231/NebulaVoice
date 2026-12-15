@@ -173,7 +173,7 @@ async def history_callback(query):
             tables(db)
             body,keyboard=await history_view(query.bot,db,uid,requester,page,chat)
         if query.message.html_text!=body or query.message.reply_markup!=keyboard:
-            try: await query.message.edit_text(body,parse_mode='HTML',reply_markup=keyboard)
+            try: await query.message.edit_text(body,parse_mode='HTML',disable_web_page_preview=True,reply_markup=keyboard)
             except Exception as exc:
                 if 'message is not modified' not in str(exc).lower(): raise
         await query.answer()
@@ -269,7 +269,7 @@ async def handle(message):
                         body+=('\n' if body else '')+line
                     if body: chunks.append(body)
                     for chunk in chunks:
-                        await message.reply('🛡 <b>Адміністрація чату</b>\n\n<blockquote>'+chunk+'</blockquote>',parse_mode='HTML')
+                        await message.reply('🛡 <b>Адміністрація чату</b>\n\n<blockquote>'+chunk+'</blockquote>',parse_mode='HTML',disable_web_page_preview=True)
                     return
                 if key=='!правила':
                     row=db.execute('SELECT body FROM nebulla_mod_rules WHERE chat=?',(chat,)).fetchone()
@@ -297,7 +297,7 @@ async def handle(message):
                                 member=await bot.get_chat_member(chat,uid)
                                 if (kind=='ban' and member.status=='kicked') or (kind=='mute' and member.status=='restricted' and not member.can_send_messages): lines.append(profile_link(member.user.id,member.user.full_name,member.user.username or ""))
                             except Exception: continue
-                    return await message.reply(('Записи (до 50):\n<blockquote>'+'\n'.join(lines[:20])+'</blockquote>') if lines else 'Немає записів.',parse_mode='HTML')
+                    return await message.reply(('Записи (до 50):\n<blockquote>'+'\n'.join(lines[:20])+'</blockquote>') if lines else 'Немає записів.',parse_mode='HTML',disable_web_page_preview=True)
                 parts=rest.split(maxsplit=1)
                 arg=parts[0] if parts and parts[0].startswith('@') else ''
                 reason=parts[1] if arg and len(parts)>1 else '' if arg else rest
@@ -312,8 +312,8 @@ async def handle(message):
                     n=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(chat,uid)).fetchone()
                     if key=='!історія покарань':
                         body,keyboard=await history_view(bot,db,uid,actor_id,0,chat)
-                        return await message.reply(body,parse_mode='HTML',reply_markup=keyboard)
-                    return await message.reply(f'{profile_link(target.user.id,target.user.full_name,target.user.username or "")}\nРівень: {effective_level(db,target,chat)}/5\nПопередження: {n[0] if n else 0}',parse_mode='HTML')
+                        return await message.reply(body,parse_mode='HTML',disable_web_page_preview=True,reply_markup=keyboard)
+                    return await message.reply(f'{profile_link(target.user.id,target.user.full_name,target.user.username or "")}\nРівень: {effective_level(db,target,chat)}/5\nПопередження: {n[0] if n else 0}',parse_mode='HTML',disable_web_page_preview=True)
                 if key=='!репорт':
                     if uid==actor_id or target.user.is_bot: return await message.reply('Некоректний учасник.')
                     with db: db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',(chat,actor_id,uid,key,reason[:300],int(time.time())))
