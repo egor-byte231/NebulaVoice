@@ -55,6 +55,12 @@ def set_punishment_defaults(chat,changes):
 def parse_punishment(raw,key,chat):
     raw=raw.strip()
     default=punishment_defaults(chat)['mute_seconds' if key=='!мут' else 'ban_seconds']
+    # A standalone duration unit means one unit, not a reason.
+    head=re.match(r'^([^\W\d_]+)\.?(?=\s|$)',raw,re.UNICODE)
+    if head and head[1].casefold() in _UNIT_SECONDS:
+        seconds=_UNIT_SECONDS[head[1].casefold()]
+        if not 30<=seconds<=31536000: raise ValueError('Тривалість: від 30 секунд до 365 днів.')
+        return seconds,raw[head.end():].strip()
     match=re.match(r'^(\d{1,9})(?:\s*([^\W\d_]+)\.?)?(?=\s|$)',raw,re.UNICODE)
     if not match:
         if raw and (raw[0].isdigit() or re.match(r'^[-+]\d',raw)):
