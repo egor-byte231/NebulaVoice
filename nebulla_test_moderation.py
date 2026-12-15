@@ -9,6 +9,7 @@ from contextlib import closing
 from aiogram.types import ChatPermissions, InlineKeyboardMarkup, InlineKeyboardButton
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from nebulla_profile_links import profile_link
 from nebulla_admin_levels import enabled, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level, moderation_match, mention
 
 def tables(db):
@@ -116,10 +117,9 @@ HISTORY_LABELS={'!мут':'Мут','!бан':'Бан','!кік':'Кік','вар
 async def history_name(bot,uid,chat):
     try:
         user=(await bot.get_chat_member(chat,uid)).user
-        name=user.full_name
+        return profile_link(uid,user.full_name,user.username or '')
     except Exception:
-        name=str(uid)
-    return f'<a href="tg://user?id={uid}">{html.escape(name)}</a>'
+        return profile_link(uid,str(uid))
 
 async def history_view(bot,db,uid,requester,page,chat):
     keys=tuple(HISTORY_LABELS)
@@ -252,7 +252,7 @@ async def handle(message):
                         level=effective_level(db,member,chat)
                         user=member.user
                         name=user.full_name
-                        label=f'<a href="tg://user?id={user.id}">{html.escape(name)}</a>'
+                        label=profile_link(user.id,name,user.username or "")
                         if member.status=='creator': label+=' (власник)'
                         if level in groups: groups[level].append((member.status!='creator',name.casefold(),label))
                         else: unassigned.append(label)
@@ -287,7 +287,7 @@ async def handle(message):
                         lines=[f'{await history_name(bot,a,chat)}: {n} дій' for a,n in rows]
                     elif key=='!неактив':
                         rows=db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 AND last_seen>0 AND last_seen<? ORDER BY last_seen LIMIT 40',(chat,int(time.time())-86400)).fetchall()
-                        lines=[f'<a href="tg://user?id={u}">{html.escape(n or str(u))}</a>: {(int(time.time())-t)//86400} дн.' for u,n,t in rows]
+                        lines=[f'{profile_link(u,n or str(u))}: {(int(time.time())-t)//86400} дн.' for u,n,t in rows]
                     else:
                         kind='ban' if key=='!банлист' else 'mute'
                         rows=db.execute('SELECT uid FROM nebulla_mod_state WHERE chat=? AND kind=? AND (expires=0 OR expires>?) LIMIT 50',(chat,kind,int(time.time()))).fetchall()
@@ -295,7 +295,7 @@ async def handle(message):
                         for (uid,) in rows:
                             try:
                                 member=await bot.get_chat_member(chat,uid)
-                                if (kind=='ban' and member.status=='kicked') or (kind=='mute' and member.status=='restricted' and not member.can_send_messages): lines.append(mention(member.user))
+                                if (kind=='ban' and member.status=='kicked') or (kind=='mute' and member.status=='restricted' and not member.can_send_messages): lines.append(profile_link(member.user.id,member.user.full_name,member.user.username or ""))
                             except Exception: continue
                     return await message.reply(('Записи (до 50):\n<blockquote>'+'\n'.join(lines[:20])+'</blockquote>') if lines else 'Немає записів.',parse_mode='HTML')
                 parts=rest.split(maxsplit=1)
@@ -313,7 +313,7 @@ async def handle(message):
                     if key=='!історія покарань':
                         body,keyboard=await history_view(bot,db,uid,actor_id,0,chat)
                         return await message.reply(body,parse_mode='HTML',reply_markup=keyboard)
-                    return await message.reply(f'{mention(target.user)}\nРівень: {effective_level(db,target,chat)}/5\nПопередження: {n[0] if n else 0}',parse_mode='HTML')
+                    return await message.reply(f'{profile_link(target.user.id,target.user.full_name,target.user.username or "")}\nРівень: {effective_level(db,target,chat)}/5\nПопередження: {n[0] if n else 0}',parse_mode='HTML')
                 if key=='!репорт':
                     if uid==actor_id or target.user.is_bot: return await message.reply('Некоректний учасник.')
                     with db: db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at) VALUES (?,?,?,?,?,?)',(chat,actor_id,uid,key,reason[:300],int(time.time())))
