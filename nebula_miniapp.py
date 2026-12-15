@@ -542,6 +542,13 @@ class MiniApp:
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
         from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants
+        if action in ('punishment_defaults','punishment_defaults_save'):
+            if readonly or not enabled(chat): raise web.HTTPForbidden()
+            from nebulla_test_moderation import punishment_defaults, set_punishment_defaults
+            if action=='punishment_defaults_save':
+                try: set_punishment_defaults(chat,payload.get('settings'))
+                except ValueError as exc: return web.json_response({'error':str(exc)},status=400)
+            return web.json_response({'settings':punishment_defaults(chat)})
         if action in ('warn_settings','warn_settings_save'):
             if readonly or not enabled(chat): raise web.HTTPForbidden()
             from nebulla_test_moderation import warn_settings, set_warn_settings
