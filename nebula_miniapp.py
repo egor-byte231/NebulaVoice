@@ -917,7 +917,7 @@ class MiniApp:
                         await self.bot.send_media_group(batch['chat_id'],[InputMediaPhoto(media=p,caption=cap if j==0 else None,parse_mode='HTML') for j,p in enumerate(group)])
             if not photos or caption is None:
                 for chunk in chunks:
-                    await self.bot.send_message(batch['chat_id'],chunk,parse_mode='HTML')
+                    await self.bot.send_message(batch['chat_id'],chunk,parse_mode='HTML',disable_web_page_preview=True)
         except Exception:
             logging.exception('Marriage batch announcement failed')
 
@@ -967,7 +967,7 @@ class MiniApp:
                             rows=await self.query("INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta) VALUES (?,?,'marriage-rent',?) RETURNING id",(wallet,'rent:'+now.date().isoformat(),total))
                             if rows:
                                 try:
-                                    await self.bot.send_message(self.marriage_chat(a,b,created),f'🏠 {link(a,an)} та {link(b,bn)} отримали <b>{total} N-Coins</b> від оренди майна на баланс шлюбу.',parse_mode='HTML')
+                                    await self.bot.send_message(self.marriage_chat(a,b,created),f'🏠 {link(a,an)} та {link(b,bn)} отримали <b>{total} N-Coins</b> від оренди майна на баланс шлюбу.',parse_mode='HTML',disable_web_page_preview=True)
                                 except Exception:
                                     logging.exception('Rent notification failed')
             except Exception:
@@ -1172,7 +1172,7 @@ class MiniApp:
         saved = json.loads(rows[0]['claim_details']) if rows[0]['claim_details'] else {}
         label = html.escape(live.get('name') or saved.get('name') or f'Користувач {uid}')
         try:
-            await self.bot.send_message(owner, f'{profile_link(uid,live.get("name") or saved.get("name") or f"Користувач {uid}")} · ID {uid}', parse_mode='HTML')
+            await self.bot.send_message(owner, f'{profile_link(uid,live.get("name") or saved.get("name") or f"Користувач {uid}")} · ID {uid}', parse_mode='HTML',disable_web_page_preview=True)
         except TelegramAPIError:
             raise web.HTTPBadGateway() from None
         return web.json_response({'url': f'https://t.me/{self.username}'}, headers={'Cache-Control': 'no-store'})
