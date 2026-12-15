@@ -36,17 +36,42 @@ def valid_url(value):
         return False
 
 def parse_body(raw):
-    parts=[]; entities=[]; pos=0; offset=0
-    for m in re.finditer(r'\[link=([^\]\r\n]+?),\s*tekst=([^\]\r\n]+)\]',raw):
-        url,label=(v.strip() for v in m.groups())
-        if not valid_url(url) or not label: raise ValueError('Некоректне посилання.')
+    # Quote markers are editor syntax; Telegram receives real UTF-16 entities.
+    pattern=re.compile(r'\[(/?quote|/?collapse)\]|\[link=([^\]\r\n]+?),\s*tekst=([^\]\r\n]+)\]')
+    parts=[]; entities=[]; pos=0; offset=0; quote=None
+    for m in pattern.finditer(raw):
         prefix=raw[pos:m.start()]
-        parts.extend((prefix,label)); offset+=units(prefix)
-        entities.append(MessageEntity(type='text_link',offset=offset,length=units(label),url=url))
-        offset+=units(label); pos=m.end()
+        parts.append(prefix); offset+=units(prefix)
+        tag=m[1]
+        if tag:
+            if tag.startswith('/'):
+                if not quote or quote[0]!=tag[1:] or offset==quote[1]:
+                    raise ValueError('Некоректна або порожня цитата.')
+                entities.append(MessageEntity(type='expandable_blockquote' if quote[0]=='collapse' else 'blockquote',offset=quote[1],length=offset-quote[1]))
+                quote=None
+            else:
+                if quote: raise ValueError('Цитати не можуть вкладатися одна в одну.')
+                quote=(tag,offset)
+        else:
+            url,label=(v.strip() for v in m.groups()[1:])
+            if not valid_url(url) or not label: raise ValueError('Некоректне посилання.')
+            parts.append(label)
+            entities.append(MessageEntity(type='text_link',offset=offset,length=units(label),url=url))
+            offset+=units(label)
+        pos=m.end()
     parts.append(raw[pos:])
     body=''.join(parts)
-    if '[link=' in body: raise ValueError('Перевір формат [link=https://example.com, tekst=Назва].')
+    if quote: raise ValueError('Цитату не закрито.')
+    if '[link=' in body: raise ValueError('Перевір формат посилання.')
+    # Quotes must occupy full lines. Reject malformed manually entered markup.
+    encoded=body.encode('utf-16-le')
+    for e in entities:
+        if e.type in ('blockquote','expandable_blockquote'):
+            before=encoded[:e.offset*2].decode('utf-16-le')
+            after=encoded[(e.offset+e.length)*2:].decode('utf-16-le')
+            if (before and not before.endswith('\n')) or (after and not after.startswith('\n')):
+                raise ValueError('Цитата має починатися та закінчуватися на окремому рядку.')
+    entities.sort(key=lambda e:(e.offset,-e.length))
     return body,entities
 
 def source_message(value, owner):
@@ -277,7 +302,7 @@ async def handle(app,request):
             token=secrets.token_urlsafe(24)
             draft=(body,entities,files,button)
             DRAFTS[token]=(now+900,user['id'],draft)
-        return web.json_response({'token':token,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities],
+        return web.json_response({'token':token,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities if e.type=='text_link'],'quotes':[{'offset':e.offset,'length':e.length,'collapsed':e.type=='expandable_blockquote'} for e in entities if e.type in ('blockquote','expandable_blockquote')],
             'files':[] if isinstance(files,dict) else [{'name':n,'kind':k} for k,n,_ in files],'source':source,'button_text':label,'button_url':url})
     if action=='discard':
         async with LOCK:
@@ -286,23 +311,27 @@ async def handle(app,request):
         return web.json_response({'ok':True})
     if action!='publish': return err('Невідома дія.')
     audience=payload.get('audience','channel')
-    if audience not in ('channel','all'): return err('Некоректна аудиторія.')
+    if audience not in ('channel','groups','private','all'): return err('Некоректна аудиторія.')
     async with LOCK:
-        if audience=='all' and BROADCAST_TASK and not BROADCAST_TASK.done(): return err('Попередня розсилка ще триває.',409)
+        if audience!='channel' and BROADCAST_TASK and not BROADCAST_TASK.done(): return err('Попередня розсилка ще триває.',409)
         token=payload.get('token')
         entry=DRAFTS.get(token) if isinstance(token,str) else None
         if not entry or entry[0]<=time.monotonic() or entry[1]!=user['id']: return err('Чернетка застаріла. Зроби попередній перегляд знову.',409)
         # Consume before sending; do not retry an uncertain partial publication.
         DRAFTS.pop(token,None)
         try:
-            channel=await app.bot.get_chat(CHANNEL)
-            member=await app.bot.get_chat_member(CHANNEL,app.bot.id)
-            if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
-                return err('Бот не має права публікувати в каналі.',403)
-            targets=broadcast_targets() if audience=='all' else []
-            count=await send_post(app.bot,CHANNEL,entry[2])
-            if audience=='all': start_distribution(app.bot,entry[2],user['id'],targets)
+            targets=broadcast_targets() if audience!='channel' else []
+            if audience=='groups': targets=[c for c in targets if c<0]
+            if audience=='private': targets=[c for c in targets if c>0]
+            count=0
+            if audience in ('channel','all'):
+                channel=await app.bot.get_chat(CHANNEL)
+                member=await app.bot.get_chat_member(CHANNEL,app.bot.id)
+                if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
+                    return err('Бот не має права публікувати в каналі.',403)
+                count=await send_post(app.bot,CHANNEL,entry[2])
+            if audience!='channel': start_distribution(app.bot,entry[2],user['id'],targets)
         except Exception:
             logging.exception('Channel publication failed')
             return err('Помилка публікації. Частина поста могла надіслатися — перевір канал перед повтором.',502)
-        return web.json_response({'ok':True,'count':count,'broadcast':audience=='all','recipients':len(targets)})
+        return web.json_response({'ok':True,'count':count,'broadcast':audience!='channel','channel':audience in ('channel','all'),'recipients':len(targets)})
