@@ -876,18 +876,39 @@ GROUP_RIGHTS_NOTICE = ('⚙️ Для повноцінної роботи Nebull
     '• Закріплювати повідомлення — лише для функцій, де це потрібно.</blockquote>\n\n'
     'ШІ, його ліміти, транскрипція голосових і кружечків, пошук музики та топ учасників працюють і без цих прав.')
 _group_rights_cache={}
-async def nebulla_group_rights(chat, force=False):
+_GROUP_REQUIRED_RIGHTS=(('can_delete_messages','Видаляти повідомлення'),('can_restrict_members','Блокувати та обмежувати користувачів'))
+
+def group_rights_details(member):
+    if member is None:
+        return False,'⚠️ Не вдалося перевірити мої права в групі. Спробуйте ще раз.'
+    if member.status=='creator':
+        return True,''
+    if member.status!='administrator':
+        return False,GROUP_RIGHTS_NOTICE
+    missing=[label for right,label in _GROUP_REQUIRED_RIGHTS if not getattr(member,right,False)]
+    if not missing:
+        return True,''
+    notice=('⚙️ Я вже є адміністратором групи, але мені не вистачає дозволів.\n\n'
+            '<blockquote><b>Надайте такі права:</b>\n'+
+            '\n'.join('• '+label+'.' for label in missing)+'</blockquote>\n\n'
+            'ШІ, транскрипція, пошук музики та топ учасників працюють і без цих дозволів.')
+    return False,notice
+
+async def nebulla_group_rights_details(chat, force=False):
     now=time.monotonic()
     cached=_group_rights_cache.get(chat)
     if not force and cached and cached[0]>now: return cached[1]
     try:
         member=await bot.get_chat_member(chat,bot.id)
-        ok=member.status=='creator' or (member.status=='administrator' and
-            bool(getattr(member,'can_delete_messages',False)) and bool(getattr(member,'can_restrict_members',False)))
-        _group_rights_cache[chat]=(now+20,ok)
-        return ok
     except Exception:
-        return False
+        return group_rights_details(None)
+    result=group_rights_details(member)
+    _group_rights_cache[chat]=(now+20,result)
+    return result
+
+async def nebulla_group_rights(chat, force=False):
+    ok,_=await nebulla_group_rights_details(chat,force)
+    return ok
 
 async def group_feature_gate(handler,event,data):
     msg=getattr(event,'message',None) if isinstance(event,CallbackQuery) else event
@@ -915,11 +936,17 @@ async def group_feature_gate(handler,event,data):
                     return await handler(event,data)
         if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait','socialtop:','quota_premium')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
             return await handler(event,data)
-    if await nebulla_group_rights(msg.chat.id):
+    ok,notice=await nebulla_group_rights_details(msg.chat.id,force=True)
+    if ok:
         return await handler(event,data)
     if isinstance(event,CallbackQuery):
-        return await event.answer('Потрібні права адміністратора: видалення повідомлень і блокування користувачів.',show_alert=True)
-    await msg.reply(GROUP_RIGHTS_NOTICE,parse_mode='HTML')
+        if notice==GROUP_RIGHTS_NOTICE:
+            return await event.answer('Призначте Nebulla адміністратором групи.',show_alert=True)
+        if '<blockquote>' in notice:
+            missing=notice.split('</b>\n',1)[1].split('</blockquote>',1)[0]
+            return await event.answer('Nebulla бракує прав:\n'+missing,show_alert=True)
+        return await event.answer(notice,show_alert=True)
+    await msg.reply(notice,parse_mode='HTML')
 
 WELCOME = """🇺🇦 Привіт! Я Nebulla — український бот для автоматичної транскрипції!
 
@@ -1327,7 +1354,8 @@ async def joined(event:ChatMemberUpdated):
             )
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
         if silent_add_enabled(event.from_user.id): return
-        await bot.send_message(event.chat.id,WELCOME+'\n\n'+GROUP_RIGHTS_NOTICE,parse_mode='HTML')
+        _,notice=group_rights_details(event.new_chat_member)
+        await bot.send_message(event.chat.id,WELCOME+('\n\n'+notice if notice else ''),parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
     if not v: raise ValueError('Не налаштовано '+k)
