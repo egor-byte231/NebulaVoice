@@ -9020,6 +9020,8 @@ _AI_TOGGLES={
     'ai_reply':'Відповіді ШІ на reply','ai_voice':'Відповіді ШІ на голосові',
 }
 _AI_OPTIONS={
+    'mute_seconds':('Стандартна тривалість ручного муту, секунд',3600,30,31536000),
+    'ban_seconds':('Стандартна тривалість ручного бану, секунд',2592000,30,31536000),
     'welcome_enabled':('Привітання нових учасників',1,0,1),
     'join_notice_enabled':('Сповіщення про вступ',1,0,1),
     'audio_min':('Мінімальна тривалість аудіо, секунд',0,0,60),
@@ -9098,6 +9100,9 @@ def ai_settings_current(chat,key):
     from nebulla_call import settings
     from nebulla_chat_flags import allowed,option
     if key.startswith('call_'): return settings(db,chat)[key[5:]]
+    if key in ('mute_seconds','ban_seconds'):
+        from nebulla_test_moderation import punishment_defaults
+        return punishment_defaults(chat)[key]
     if key in _AI_OPTIONS: return option(chat,key,_AI_OPTIONS[key][1])
     if key.startswith('mafia_'): return ai_settings_mafia(chat)[key[6:]]
     if key=='questions':
@@ -9130,6 +9135,10 @@ def ai_settings_write(chat,key,value):
         cfg=settings(db,chat)
         cfg[key[5:]]=value
         db.execute('INSERT OR REPLACE INTO nebulla_call_settings VALUES (?,?)',(chat,json.dumps(cfg)))
+    elif key in ('mute_seconds','ban_seconds'):
+        db.execute('CREATE TABLE IF NOT EXISTS nebulla_punishment_defaults(chat INTEGER PRIMARY KEY,mute_seconds INTEGER,ban_seconds INTEGER)')
+        db.execute('INSERT OR IGNORE INTO nebulla_punishment_defaults VALUES (?,?,?)',(chat,3600,2592000))
+        db.execute('UPDATE nebulla_punishment_defaults SET '+key+'=? WHERE chat=?',(value,chat))
     elif key in _AI_OPTIONS:
         db.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')
         db.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
@@ -9175,6 +9184,9 @@ def ai_settings_write(chat,key,value):
 def ai_settings_display(key,value):
     from nebulla_call import display
     if key.startswith('call_'): return display(key[5:],value)
+    if key in ('mute_seconds','ban_seconds'):
+        from nebulla_test_moderation import seconds_label
+        return seconds_label(value)
     if key=='morning_time': return f'{value//60:02d}:{value%60:02d} (Київ)'
     if type(value) is bool or key in _AI_OPTIONS and _AI_OPTIONS[key][2:]==(0,1):
         return 'Увімкнено' if value else 'Вимкнено'
@@ -9336,6 +9348,7 @@ def ai_followup_get(chat,mid):
     return None
 
 _AI_FAMILIES={
+    'punishment_defaults':('mute_seconds','ban_seconds'),
     'antiraid':('antiraid','raid_count','raid_seconds','raid_ban'),
     'captcha':('captcha','captcha_seconds'),
     'antispam':('antispam','spam_rate','spam_seconds','spam_mute_minutes'),
@@ -9387,6 +9400,9 @@ def ai_settings_report(chat,key):
 
 _AI_NO_BOT_ADMIN={'top','top_ttl','voice','circle','audio_min','ai_reply','ai_voice'}
 async def ai_settings_rights(bot,chat,key,value):
+    if key in ('mute_seconds','ban_seconds'):
+        from nebulla_admin_levels import enabled
+        return enabled(chat)
     if key in _AI_NO_BOT_ADMIN:
         return True
     if not await nebulla_group_rights(chat,force=True):
@@ -9429,7 +9445,7 @@ async def ai_settings_batch(m,question,follow):
     prompt=('Extract explicit requested configuration changes from a reply to a settings report. '
             'Return JSON object {"changes": {"key": value}}. Multiple changes are allowed. '
             'Only these keys and their types/ranges are allowed: '+json.dumps({k:_AI_OPTIONS.get(k,_AI_SETTINGS_LABELS[k]) for k in keys},ensure_ascii=False)+
-            '. Integer toggles use 1 or 0. Never infer unspecified settings. No moderation actions, code, or changes outside this family. '
+            '. For mute_seconds and ban_seconds convert duration to seconds (month=30 days, year=365 days). Integer toggles use 1 or 0. Never infer unspecified settings. No moderation actions, code, or changes outside this family. '
             'For unclear or unrelated requests return {"changes":{}}.')
     try:
         result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],'classify',0,10,json_mode=True)
@@ -9649,7 +9665,7 @@ async def ai_settings_request(m,question):
     if m.chat.type not in ('group','supergroup','private'):
         return False
     # Recognize explicit control requests even if the feature is not in the supported registry.
-    subject=bool(re.search(r'заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|антирейд|captcha|капч|заявк|схваленн|одобрен|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
+    subject=bool(re.search(r'мут|бан|mute|ban|заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|антирейд|captcha|капч|заявк|схваленн|одобрен|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
     change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли|скинь|скинути|сброс|обери|вибери|выбери',question,re.I))
     moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
     follow=None
@@ -9685,7 +9701,7 @@ async def ai_settings_request(m,question):
             'The call feature cannot be turned off or on. For such a request return {"key":"unsupported_call_toggle","value":null}. '
             'call_limit integer 0..1000000 (0 means all members, positive means most recently active); questions on/off (activity questions only). '
             'Other allowed keys: '+json.dumps(_AI_SETTINGS_LABELS,ensure_ascii=False)+'; toggles '+str(list(_AI_TOGGLES))+' and dare_voting use on/off; options '+json.dumps(_AI_OPTIONS,ensure_ascii=False)+' use the indicated integer or text type and bounds; mafia phase choices '+json.dumps(_AI_MAFIA,ensure_ascii=False)+' use native JSON boolean or integer; top_ttl 0 or 5..3600 seconds; words_seconds 30/45/60/90/120; dare_replacements -1/0/1/2/3. Convert Kyiv HH:MM to minutes for morning_time. '
-            'Protection options in the registry are allowed configuration changes, not direct moderation. Toggle values for integer options are 1 for on and 0 for off. For a clear request to change a setting that is not in the allowed registry, including global settings or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
+            'For mute_seconds and ban_seconds convert explicit durations to seconds (month=30 days, year=365 days); these keys refer only to default manual punishments, not antispam, warning sanctions or direct moderation. Reset mute to 3600 or ban to 2592000 only when explicitly requested. Protection options in the registry are allowed configuration changes, not direct moderation. Toggle values for integer options are 1 for on and 0 for off. For a clear request to change a setting that is not in the allowed registry, including global settings or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
             'Do not interpret stopping a currently running call as disabling the feature.')
     if follow:
         prompt+=' The user is replying to a verified settings report for '+follow+'. Interpret a parameter-only reply in this family; do not infer unspecified values.'
