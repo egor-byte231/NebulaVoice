@@ -9301,8 +9301,7 @@ def ai_settings_current(chat,key):
 def ai_settings_write(chat,key,value):
     if not ai_settings_valid(key,value): raise ValueError('Invalid setting')
     if key in ('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_report'):
-        from smart_moderation import TEST_CHAT
-        if chat!=TEST_CHAT: raise ValueError('SmartMod is test-group only')
+        if chat>=0: raise ValueError('SmartMod is group-only')
     if key=='smartmod_enabled':
         from smart_moderation import set_smart_enabled
         set_smart_enabled(db,chat,value)
@@ -9581,8 +9580,7 @@ def ai_settings_report(chat,key):
 _AI_NO_BOT_ADMIN={'top','top_ttl','voice','circle','audio_min','ai_reply','ai_voice'}
 async def ai_settings_rights(bot,chat,key,value):
     if key in ('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_report'):
-        from smart_moderation import TEST_CHAT
-        return chat==TEST_CHAT
+        return chat<0
     if key in ('mute_seconds','ban_seconds'):
         from nebulla_admin_levels import enabled
         return enabled(chat)
