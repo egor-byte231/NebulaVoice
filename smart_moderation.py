@@ -274,7 +274,7 @@ class SmartModeration:
                             target = profile_link(m.from_user.id, m.from_user.full_name, m.from_user.username or "")
                             await m.reply("🛡 <b>AI-модерація Nebulla</b>\nУчасник: " + target +
                                 "\nДія: " + html.escape(action) + "\nПричина: " + html.escape(reason),
-                                parse_mode="HTML")
+                                parse_mode="HTML", disable_web_page_preview=True)
                         except Exception:
                             logging.exception("SmartMod group notice failed")
                             action += " (повідомлення в групу не доставлено)"
