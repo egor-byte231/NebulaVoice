@@ -100,6 +100,17 @@ async def classify_inferway(mod, model, payload, audit, kind="live", expected=No
         except Exception:
             logging.exception("Inferway stats write failed")
 
+DAILY_FREE_QUOTAS = {"qwen4": 2000000, "qwen38": 600000}
+
+def quota_snapshot(db, model):
+    # Local API-token estimate only. Inferway meters token-equivalents and
+    # shares account quotas across keys; request-rate headers are not token balances.
+    schema(db)
+    limit = DAILY_FREE_QUOTAS[model]
+    used = int(db.execute("SELECT COALESCE(SUM(tokens),0) FROM smartmod_inferway_stats WHERE day=? AND model=?",(day(),model)).fetchone()[0])
+    return {"limit":limit,"used":used,"remaining":max(0,limit-used),
+            "percent":round(100*used/limit,2),"reset":"00:00 UTC","estimated":True}
+
 def report(db):
     current=selected_model(db)
     lines=["🛡 SmartMod — Inferway", "Активна модель: "+MODELS[current][0],
@@ -107,12 +118,18 @@ def report(db):
            "Статистика за "+day()+" (UTC)"]
     for model in ("qwen4","qwen38"):
         lines.append("\n"+MODELS[model][0])
+        quota=quota_snapshot(db,model)
+        lines.extend([f"Добова безкоштовна квота: {quota['limit']:,} токен-екв.",
+                      f"Витрачено (локальні токени API): {quota['used']:,}",
+                      f"Залишок (оцінка): {quota['remaining']:,}",
+                      f"Використано (оцінка): {quota['percent']:.2f}%",
+                      "Поновлення: 00:00 UTC"])
         for kind,name in (("live","Модерація"),("test","Тести")):
             row=db.execute("SELECT ok,errors,tokens,ms,correct FROM smartmod_inferway_stats WHERE day=? AND model=? AND kind=?",(day(),model,kind)).fetchone()
             ok,err,tokens,ms,correct=row or (0,0,0,0,0)
             lines.append(f"{name}: {ok+err} запитів · {ok} успішних · {err} помилок · {tokens} токенів · "+(f"{ms/ok:.0f} мс" if ok else "—"))
             if kind=="test": lines.append(f"Збіг з очікуваною класифікацією: {correct}/{ok+err}")
-    lines.append("\nТокени API не дорівнюють гарантовано токен-еквівалентам квоти Inferway.")
+    lines.append("\nЗалишок приблизний: токени API не дорівнюють гарантовано токен-еквівалентам Inferway; витрати інших ключів акаунта не враховані.")
     return "\n".join(lines)
 
 def keyboard(db):
