@@ -135,7 +135,7 @@ async def send_post(bot,chat,draft):
     body,entities,files,button=draft[:4]
     minutes=draft[4] if len(draft)>4 else 0
     kb=keyboard(button)
-    expires=time.time()+minutes*60 if minutes and await can_pin(bot,chat) else None
+    expires=time.time()+minutes*60 if minutes and chat!=CHANNEL and await can_pin(bot,chat) else None
     sent=0
     target=None
     media_caption=False
@@ -403,4 +403,4 @@ async def handle(app,request):
         except Exception:
             logging.exception('Channel publication failed')
             return err('Помилка публікації. Частина поста могла надіслатися — перевір канал перед повтором.',502)
-        return web.json_response({'ok':True,'count':count,'broadcast':audience!='channel','channel':audience in ('channel','all'),'recipients':len(targets),'pin_requested':bool(entry[2][4]),'channel_pinned':channel_pinned})
+        return web.json_response({'ok':True,'count':count,'broadcast':audience!='channel','channel':audience in ('channel','all'),'recipients':len(targets),'pin_requested':bool(entry[2][4]) and audience!='channel','channel_pinned':channel_pinned})
