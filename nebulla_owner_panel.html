@@ -17,7 +17,7 @@
 .stat-block{margin:0 0 12px}.stat-block:last-child{margin-bottom:0}
 .subsection h3{margin-top:0}
 @media(max-width:400px){.stats-table th,.stats-table td{padding:9px 8px;font-size:12px}.stats-table thead th{font-size:10px}.stats-table tbody th{min-width:80px}}
-</style></head><body><div class="shell"><header class="header"><div class="mark">N</div><div class="brand"><strong>NEBULLA</strong><small>Панель власника</small></div><button id="refresh" aria-label="Оновити">↻</button></header><main class="main"><div class="status" id="status" role="status" aria-live="polite"></div><div id="screen"></div></main></div><nav id="nav" class="nav" aria-label="Навігація"></nav>
+.toggle-state{width:42px;height:24px;border-radius:20px;flex:none;display:flex;align-items:center;padding:3px;background:#464456;border:1px solid #625e75;transition:background .18s ease}.toggle-state span{width:16px;height:16px;border-radius:50%;background:#c9c5d5;transform:translateX(0);transition:transform .18s ease}.toggle-state.on{background:#236e53;border-color:#469c79}.toggle-state.on span{transform:translateX(17px);background:#d7ffec}</style></head><body><div class="shell"><header class="header"><div class="mark">N</div><div class="brand"><strong>NEBULLA</strong><small>Панель власника</small></div><button id="refresh" aria-label="Оновити">↻</button></header><main class="main"><div class="status" id="status" role="status" aria-live="polite"></div><div id="screen"></div></main></div><nav id="nav" class="nav" aria-label="Навігація"></nav>
 <script>
 'use strict';
 const tg=window.Telegram?.WebApp;
@@ -45,13 +45,22 @@ function syncBack(){if(section)tg?.BackButton?.show();else tg?.BackButton?.hide(
 tg?.BackButton?.onClick(()=>goHome(tab));
 function drawNav(){const n=$('nav');n.replaceChildren();categories.forEach((v,i)=>{const b=button('',()=>goHome(i),i===tab?'active':'');add(b,el('span','',v.icon),el('small','',v.name));b.setAttribute('aria-current',i===tab?'page':'false');n.append(b)})}
 function heading(parent,title,sub,back=true){const x=el('div','title');if(back)x.append(button('‹',()=>goHome(tab),'back ghost'));const y=el('div');y.append(el('h1','',title));if(sub)y.append(el('p','',sub));x.append(y);parent.append(x)}
-function tile(item){const [ico,title,desc]=names[item.action]||['•',item.label,''];const b=button('',()=>open(item.action),'tile');const copy=add(el('div','copy'),el('strong','',title),el('small','',desc||item.label));return add(b,el('span','icon',ico),copy,el('span','arrow','›'))}
+const toggleFields={'owner:toggle':'transcription','owner:testing':'testing','owner:development':'development'};
+function tile(item){
+ const [ico,title,desc]=names[item.action]||['•',item.label,''];
+ const b=button('',()=>open(item.action),'tile');
+ const field=toggleFields[item.action],value=field?home?.overview?.[field]:undefined;
+ const copy=add(el('div','copy'),el('strong','',item.action==='owner:toggle'?'Транскрипція':title),el('small','',typeof value==='boolean'?(value?'Увімкнено · натисни, щоб вимкнути':'Вимкнено · натисни, щоб увімкнути'):desc||item.label));
+ add(b,el('span','icon',ico),copy);
+ if(typeof value==='boolean'){const state=el('span','toggle-state '+(value?'on':'off'));state.setAttribute('aria-label',value?'Увімкнено':'Вимкнено');state.append(el('span'));b.append(state)}else{b.append(el('span','arrow','›'))}
+ return b
+}
 function mount(p){if(transitionNext){p.classList.add('enter');p.style.setProperty('--slide',slide+'px');transitionNext=false}root.replaceChildren(p)}
 function renderHome(){section=null;current='home';lastData=home;syncBack();drawNav();const p=el('div','page');heading(p,tab===0?'Огляд Nebulla':categories[tab].name,'Приватний доступ власника',false);if(tab===0&&home?.overview){const o=home.overview;metricGrid(p,[['Транскрипція',o.transcription?'ON':'OFF',o.transcription?'good':'muted'],['Тестування',o.testing?'ON':'OFF',o.testing?'good':'muted'],['Розробка',o.development?'ON':'OFF'],['Дата UTC',o.date]])}const list=el('div','stack');const ids=categories[tab].ids;const buttons=home?.buttons||[];for(const id of ids){const item=buttons.find(b=>b.action===id);if(item)list.append(tile(item))}if(tab===3){for(const b of buttons.filter(b=>!categories.some(c=>c.ids.includes(b.action))))list.append(tile(b));if(!buttons.some(b=>b.action==='owner:load'))list.append(el('p','note','Увімкни режим тестування, щоб відкрити тести навантаження.'))}p.append(list);mount(p)}
 async function call(action,extra={},signal){const {file,...fields}=extra;const payload={initData:tg?.initData||'',action,...fields};let opts={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal};if(file){if(file.size>10485760)throw Error('Максимум 10 МБ');const form=new FormData();form.append('payload',JSON.stringify(payload));form.append('media',file);opts={method:'POST',body:form,signal}}const r=await fetch('/owner-panel/api',opts);if(!r.ok)throw Error(r.status===401||r.status===403?'Немає доступу або сесія Telegram закінчилася.':'HTTP '+r.status);return r.json()}
 function goHome(i=tab){if(home&&i===tab&&!section)return;const wasSection=!!section;slide=wasSection?-14:i>tab?14:-14;transitionNext=true;stop();tab=i;section=null;current='home';syncBack();if(home){renderHome();window.scrollTo(0,0)}else run('home',{},true)}
 function open(action){if(action==='owner:channel_posts'){location.assign('/channel-posts');return}if(['owner:reset_limit','owner:toggle','owner:development','owner:testing'].includes(action)){confirmAction(action);return}stop();section=action;current=action;syncBack();slide=14;transitionNext=true;const saved=cache.get(action);if(saved){lastData=saved;renderPage(saved,action);window.scrollTo(0,0);run(action,{},true)}else run(action)}
-function confirmAction(action){const ask=action==='owner:reset_limit'?'Скинути особистий ліміт власника?':'Змінити стан функції?';if(confirm(ask))run(action)}
+function confirmAction(action){const field=toggleFields[action],value=field?home?.overview?.[field]:undefined;const title=action==='owner:toggle'?'транскрипцію':action==='owner:testing'?'режим тестування':'режим розробки';const ask=action==='owner:reset_limit'?'Скинути особистий ліміт власника?':typeof value==='boolean'?(value?'Вимкнути ':'Увімкнути ')+title+'?':'Змінити стан функції?';if(confirm(ask))run(action)}
 function statsTable(parent,headers,rows,styles=[]){
  if(!rows.length)return;
  const wrap=el('div','table-wrap'),table=el('table','stats-table');
