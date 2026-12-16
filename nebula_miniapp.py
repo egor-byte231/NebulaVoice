@@ -570,9 +570,11 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        from smart_moderation import TEST_CHAT as SMART_CHAT, SMART_DEFAULTS
-        if action=='set' and key in SMART_DEFAULTS:
+        from smart_moderation import TEST_CHAT as SMART_CHAT, SMART_DEFAULTS, smart_enabled, set_smart_enabled
+        if action=='set' and (key in SMART_DEFAULTS or key=='smartmod_enabled'):
             if readonly or chat!=SMART_CHAT: raise web.HTTPForbidden()
+            if (await self.bot.get_chat_member(chat,uid)).status!='creator': raise web.HTTPForbidden()
+            if key=='smartmod_enabled' and (type(value) is not int or value not in (0,1)): raise web.HTTPBadRequest()
             if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440) or (key=='smartmod_threshold' and not 10<=value<=100): raise web.HTTPBadRequest()
         if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
@@ -653,7 +655,9 @@ class MiniApp:
             defaults.update(protection.DEFAULTS)
             if chat==SMART_CHAT: defaults.update(SMART_DEFAULTS)
             if action=='set':
-                if key in SMART_DEFAULTS and chat==SMART_CHAT:
+                if key=='smartmod_enabled' and chat==SMART_CHAT:
+                    set_smart_enabled(c,chat,value)
+                elif key in SMART_DEFAULTS and chat==SMART_CHAT:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
                 elif key in protection.DEFAULTS:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
@@ -713,6 +717,7 @@ class MiniApp:
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
+            if chat==SMART_CHAT: settings['smartmod_enabled']=int(smart_enabled(c,chat))
             protection.normalize_modes(settings)
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
