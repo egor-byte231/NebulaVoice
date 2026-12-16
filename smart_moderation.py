@@ -30,6 +30,19 @@ def smart_settings(db, chat):
                 pass
     return result
 
+def smart_enabled(db, chat):
+    if chat != TEST_CHAT:
+        return False
+    db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
+    row = db.execute("SELECT enabled FROM smart_mod_pilot WHERE chat=?", (chat,)).fetchone()
+    return bool(row and row[0])
+
+def set_smart_enabled(db, chat, value):
+    if chat != TEST_CHAT or type(value) is not int or value not in (0,1):
+        raise ValueError("Invalid SmartMod setting")
+    db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
+    db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,?)", (chat,value))
+
 TRIGGER = re.compile(r"(?<!\w)(?:нах[уy][йиі]|на\s+х[уy][йиі]|наф[іи]г|нахер|п[іи]шов\s+нах|д[еє]б[іи]л\w*|[іи]д[іи]от\w*|д[уy]рак\w*|дур[еа]н\w*|кончен\w*|к[оo]нчен\w*|мраз[ьіи]\w*|мудак\w*|довбо[йєе]?[о]?б\w*|долбо[её]б\w*|чмо|п[іи]д[ао]р\w*|сука|с[уy]чк\w*|у[еёє]б\w*|заткнись|завали\s+ебало|fuck\s+you|idiot|spierdalaj|debil\w*|idiot\w*)(?!\w)", re.I)
 # Omni is a classifier, not an instruction-following chat model.
 OMNI_MODEL = "omni-moderation-latest"
@@ -44,8 +57,10 @@ class SmartModeration:
         self.db.commit()
 
     def enabled(self):
-        row = self.db.execute("SELECT enabled FROM smart_mod_pilot WHERE chat=?", (TEST_CHAT,)).fetchone()
-        return bool(row and row[0])
+        active = smart_enabled(self.db, TEST_CHAT)
+        if not active:
+            self.cache.clear()
+        return active
 
     @staticmethod
     def record(m):
@@ -160,9 +175,9 @@ class SmartModeration:
                 return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
             if command == "/smartmod_on":
                 await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply перевіряє вибрана власником модель OpenAI або Inferway. Дані передаються відповідному AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
-                self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,1)", (TEST_CHAT,))
+                set_smart_enabled(self.db, TEST_CHAT, 1)
             else:
-                self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,0)", (TEST_CHAT,))
+                set_smart_enabled(self.db, TEST_CHAT, 0)
                 self.cache.clear()
                 await m.reply("AI-модерацію вимкнено, кеш reply очищено.")
             self.db.commit()
