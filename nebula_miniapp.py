@@ -570,9 +570,9 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        from smart_moderation import TEST_CHAT as SMART_CHAT, SMART_DEFAULTS, smart_enabled, set_smart_enabled
+        from smart_moderation import SMART_DEFAULTS, smart_enabled, set_smart_enabled
         if action=='set' and (key in SMART_DEFAULTS or key=='smartmod_enabled'):
-            if readonly or chat!=SMART_CHAT: raise web.HTTPForbidden()
+            if readonly or chat>=0: raise web.HTTPForbidden()
             if (await self.bot.get_chat_member(chat,uid)).status!='creator': raise web.HTTPForbidden()
             if key in ('smartmod_enabled','smartmod_report') and (type(value) is not int or value not in (0,1)): raise web.HTTPBadRequest()
             if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440): raise web.HTTPBadRequest()
@@ -653,11 +653,11 @@ class MiniApp:
                 c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
             defaults={'welcome_enabled':1,'join_notice_enabled':1,'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
             defaults.update(protection.DEFAULTS)
-            if chat==SMART_CHAT: defaults.update(SMART_DEFAULTS)
+            if chat<0: defaults.update(SMART_DEFAULTS)
             if action=='set':
-                if key=='smartmod_enabled' and chat==SMART_CHAT:
+                if key=='smartmod_enabled' and chat<0:
                     set_smart_enabled(c,chat,value)
-                elif key in SMART_DEFAULTS and chat==SMART_CHAT:
+                elif key in SMART_DEFAULTS and chat<0:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
                 elif key in protection.DEFAULTS:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
@@ -717,7 +717,7 @@ class MiniApp:
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()
                 settings[k]=(int(row[0]) if type(v) is int else row[0]) if row else v
-            if chat==SMART_CHAT: settings['smartmod_enabled']=int(smart_enabled(c,chat))
+            if chat<0: settings['smartmod_enabled']=int(smart_enabled(c,chat))
             protection.normalize_modes(settings)
             for k in ('reply','voice'):
                 settings['ai_'+k]=bool(c.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,k)).fetchone())
