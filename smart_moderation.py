@@ -45,6 +45,8 @@ def set_smart_enabled(db, chat, value):
     db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
     db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,?)", (chat,value))
 
+from smartmod_dictionary import TRIGGER as EXPANDED_TRIGGER
+
 TRIGGER = re.compile(r"(?<!\w)(?:нах[уy][йиі]|на\s+х[уy][йиі]|наф[іи]г|нахер|п[іи]шов\s+нах|д[еє]б[іи]л\w*|[іи]д[іи]от\w*|д[уy]рак\w*|дур[еа]н\w*|кончен\w*|к[оo]нчен\w*|мраз[ьіи]\w*|мудак\w*|довбо[йєе]?[о]?б\w*|долбо[её]б\w*|чмо|п[іи]д[ао]р\w*|сука|с[уy]чк\w*|у[еёє]б\w*|заткнись|завали\s+ебало|fuck\s+you|idiot|spierdalaj|debil\w*|idiot\w*)(?!\w)", re.I)
 # Omni is a classifier, not an instruction-following chat model.
 OMNI_MODEL = "omni-moderation-latest"
@@ -246,7 +248,8 @@ class SmartModeration:
             raw = m.text or m.caption or ""
         normalized = unicodedata.normalize("NFKC", raw).casefold()
         normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
-        triggers = list(dict.fromkeys(match.group(0) for match in TRIGGER.finditer(normalized)))
+        normalized = normalized.replace('’', "'").replace('ʼ', "'").replace('`', "'")
+        triggers = list(dict.fromkeys(match.group(0) for pattern in (EXPANDED_TRIGGER, TRIGGER) for match in pattern.finditer(normalized)))
         if not raw or (not reported and (raw.startswith("/") or not triggers)):
             return False
         mid = m.message_id
