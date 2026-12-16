@@ -286,7 +286,7 @@ class SmartModeration:
             return True
         if m.chat.type not in ("group","supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
-        reported = cmd in ("/report", "репорт")
+        reported = cmd in ("/report", "репорт", "!репорт")
         automatic = self.enabled(chat)
         report_enabled = bool(smart_settings(self.db, chat)["smartmod_report"])
         if reported and not report_enabled:
