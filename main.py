@@ -6623,12 +6623,13 @@ async def owner_panel_action(action, payload=None):
         from smartmod_inferway import action as smartmod_action
         body,keyboard=await smartmod_action(smart_moderation,action)
         data=view(body,keyboard)
-        from smartmod_inferway import MODELS, selected_model, day as smart_day
+        from smartmod_inferway import MODELS, selected_model, quota_snapshot, day as smart_day
         current=selected_model(db)
         models=[]
         for key,(label,_) in MODELS.items():
             item={'id':key,'label':label,'selected':key==current,'stats':{}}
             if key!='omni':
+                item['quota']=quota_snapshot(db,key)
                 for kind in ('live','test'):
                     row=db.execute('SELECT ok,errors,tokens,ms,correct FROM smartmod_inferway_stats WHERE day=? AND model=? AND kind=?',(smart_day(),key,kind)).fetchone()
                     ok,err,tokens,ms,correct=row or (0,0,0,0,0)
