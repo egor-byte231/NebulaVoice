@@ -6601,11 +6601,15 @@ async def owner_panel_action(action, payload=None):
         plain=html_lib.unescape(re.sub(r'</?(?:b|i|u|s|code|pre|blockquote|a)(?:\s[^>]*)?>','',str(body)))
         buttons=[{'label':b.text,'action':b.callback_data} for row in keyboard.inline_keyboard for b in row if b.callback_data] if keyboard else []
         if action!='home': buttons.append({'label':'⬅️ Головна','action':'home'})
-        return {'text':plain,'buttons':buttons}
+        data={'text':plain,'buttons':buttons}
+        if action.startswith('owner:load'):
+            data['load_config']={'kind':load_config['kind'],'count':load_config['count'],'mode':load_config['mode'],'routes':list(load_config['routes']),'available':load_names(),'running':bool(load_task and not load_task.done())}
+        return data
     if action=='home':
         data=view('Панель власника',owner_menu())
         data['buttons'].append({'label':'🎭 Запрошення в ігри','action':'invites'})
         data['buttons'].insert(1,{'label':'📝 Оголошення в каналі','action':'owner:channel_posts'})
+        data['overview']={'testing':testing_enabled(),'development':development_enabled(),'transcription':enabled(),'date':text_day()}
         return data
     if action in ('invites','invites:on','invites:off'):
         with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
@@ -6618,7 +6622,20 @@ async def owner_panel_action(action, payload=None):
         if smart_moderation is None: return view('SmartMod недоступний.')
         from smartmod_inferway import action as smartmod_action
         body,keyboard=await smartmod_action(smart_moderation,action)
-        return view(body,keyboard)
+        data=view(body,keyboard)
+        from smartmod_inferway import MODELS, selected_model, day as smart_day
+        current=selected_model(db)
+        models=[]
+        for key,(label,_) in MODELS.items():
+            item={'id':key,'label':label,'selected':key==current,'stats':{}}
+            if key!='omni':
+                for kind in ('live','test'):
+                    row=db.execute('SELECT ok,errors,tokens,ms,correct FROM smartmod_inferway_stats WHERE day=? AND model=? AND kind=?',(smart_day(),key,kind)).fetchone()
+                    ok,err,tokens,ms,correct=row or (0,0,0,0,0)
+                    item['stats'][kind]={'ok':ok,'errors':err,'tokens':tokens,'latency_ms':round(ms/ok) if ok else None,'correct':correct}
+            models.append(item)
+        data['smartmod']={'models':models,'enabled':smart_moderation.enabled(),'key_ready':bool(os.getenv('INFERWAY_API_KEY','').strip()),'date':smart_day()}
+        return data
     if action=='owner:broadcast':
         return {**view(owner_web_broadcast_status or 'Створи текстове оповіщення.'),'broadcast_form':True}
     if action=='broadcast:preview':
