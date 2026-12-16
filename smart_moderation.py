@@ -79,9 +79,45 @@ class SmartModeration:
             return {"author": author, "text": body}
         return json.dumps({"target": render(target), "reply_history": [render(x) for x in reversed(chain)]}, ensure_ascii=False), len(chain)
 
+    async def omni_check(self, payload, audit):
+        key = (os.getenv("OPENAI_MODERATION_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
+        attempt = {"route": "OpenAI Moderation", "model": "omni-moderation-latest",
+                   "input": payload, "response": "No response"}
+        audit.append(attempt)
+        if not key:
+            attempt["response"] = "Missing OPENAI_MODERATION_API_KEY"
+            return None
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.post("https://api.openai.com/v1/moderations",
+                    headers={"Authorization": "Bearer " + key},
+                    json={"model": "omni-moderation-latest", "input": payload},
+                    allow_redirects=False) as response:
+                    if response.status != 200:
+                        attempt["response"] = f"HTTP {response.status}"
+                        return None
+                    data = await response.json()
+            result = data["results"][0]
+            attempt["response"] = result
+            categories = result["categories"]
+            scores = result["category_scores"]
+            # Pilot threshold, not a calibrated probability. Escalate uncertain cases.
+            return bool(categories.get("harassment") or categories.get("harassment/threatening")
+                or scores.get("harassment", 0) >= 0.10
+                or scores.get("harassment/threatening", 0) >= 0.10
+                or result.get("flagged"))
+        except Exception as e:
+            attempt["response"] = type(e).__name__
+            return None
+
     async def classify(self, payload, audit):
         errors = []
         async with self.slots:
+            preliminary = await self.omni_check(payload, audit)
+            if preliminary is None:
+                return "ERROR", "OpenAI Moderation unavailable", None
+            if not preliminary:
+                return "UNCERTAIN", "OpenAI Moderation (no escalation)", 0
             for name, env, url, model in ROUTES:
                 key = os.getenv(env, "").strip()
                 if not key or self.cooldown.get(name, 0) > time.monotonic():
@@ -129,7 +165,7 @@ class SmartModeration:
             if command == "/smartmod_status":
                 return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
             if command == "/smartmod_on":
-                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply передаються зовнішнім AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, промптом, контекстом reply та відповідями моделей. Явна образа — мут 1 хв; сумнів — без покарання. /smartmod_off — вимкнути.")
+                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply спочатку перевіряє OpenAI Moderation, а підозрілі випадки — контекстна модель. Дані передаються зовнішнім AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, промптом, контекстом reply та відповідями моделей. Явна образа — мут 1 хв; сумнів — без покарання. /smartmod_off — вимкнути.")
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,1)", (TEST_CHAT,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,0)", (TEST_CHAT,))
@@ -164,7 +200,7 @@ class SmartModeration:
             if cmd == "/smartmod_diag":
                 if m.from_user.id == self.owner:
                     await m.reply(f"SmartMod завантажено. ID: {m.chat.id}; стан: {self.enabled()}; "
-                                  + "API: " + ", ".join(name for name, env, _, _ in ROUTES if os.getenv(env)) )
+                                  + "API: " + ", ".join(name for name, env, _, _ in ROUTES if os.getenv(env)) + "; OpenAI Moderation: " + ("key configured" if (os.getenv("OPENAI_MODERATION_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip() else "missing key"))
                     return True
                 cmd = "/smartmod_status"
             await self.control(m, cmd)
