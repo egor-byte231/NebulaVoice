@@ -119,7 +119,11 @@ class SmartModeration:
             premium=bool(self.is_premium(TEST_CHAT))
             total=0
             preferred=selected_model(self.db)
-            routes=["qwen38","qwen4","omni"] if preferred=="qwen38" else ["qwen4","qwen38","omni"]
+            routes={
+                "qwen4": ["qwen4","qwen38","omni"],
+                "qwen38": ["qwen38","qwen4","omni"],
+                "omni": ["omni","qwen4","qwen38"],
+            }[preferred]
             for route in routes:
                 remaining=snapshot(self.db,TEST_CHAT,premium,date)[kind]["remaining"]
                 # Conservative UTF-8 byte upper-bound estimate for input, plus output allowance.
