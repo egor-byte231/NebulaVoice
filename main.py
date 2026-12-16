@@ -429,7 +429,7 @@ async def chat_manager_welcome(m):
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
-ORDER=['groq1','assemblyai','groq2','groq1t','groq2t','cf1','cf2','ovh']
+ORDER=['groq1','groq2','groq1t','groq2t','assemblyai','cf1','cf2','ovh']
 db=sqlite3.connect('state.db')
 db.execute("""CREATE TABLE IF NOT EXISTS member_join_info (
     chat INTEGER NOT NULL, user_id INTEGER NOT NULL, joined REAL NOT NULL,
@@ -648,6 +648,7 @@ db.execute('CREATE TABLE IF NOT EXISTS development_mode (id INTEGER PRIMARY KEY,
 db.execute('INSERT OR IGNORE INTO development_mode VALUES (1,1)')
 db.execute('CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, provider TEXT, attempts INTEGER, seconds INTEGER, successes INTEGER, limited INTEGER, PRIMARY KEY(day,provider))')
 db.execute('CREATE TABLE IF NOT EXISTS quota_headers (provider TEXT PRIMARY KEY, info TEXT)')
+db.execute('CREATE TABLE IF NOT EXISTS groq_request_quota (provider TEXT PRIMARY KEY, capacity INTEGER, remaining INTEGER, reset_at REAL, observed REAL)')
 db.execute('CREATE TABLE IF NOT EXISTS ovh_requests (at REAL)')
 db.execute('CREATE TABLE IF NOT EXISTS quota_alerts (period TEXT, provider TEXT, threshold INTEGER, PRIMARY KEY(period,provider,threshold))')
 db.commit()
@@ -851,7 +852,15 @@ def report():
             limit=7200
             used=b
             left=max(0,limit-used)
-            items.extend([('Добовий ліміт','2г'),('Ліміт аудіо / год','30хв'),('Запити / хв','10'),('Запити / добу','100'),('Запити залишок ≈',max(0,100-a)),('Використано','≈ '+duration(used)),('Залишилось','≈ '+duration(left))])
+            items.extend([('Добовий ліміт','2г'),('Ліміт аудіо / год','30хв'),('Запити / хв','10'),('Запити / добу','100'),('Використано','≈ '+duration(used)),('Залишилось','≈ '+duration(left))])
+            quota=groq_quota_display(k)
+            if quota:
+                cap,free,reset=quota
+                items.extend([('Запити використано (API)',f'{cap-free}/{cap}' if free is not None else 'Очікуємо нові дані API'),('Вільні запити (API)',free if free is not None else 'Невідомо до наступного запиту')])
+                if free==0 and reset>time.time():
+                    items.append(('Наступний запит через',duration(max(1,int(reset-time.time())))))
+                    items.append(('Відновлення UTC',datetime.datetime.fromtimestamp(reset,datetime.timezone.utc).strftime('%H:%M:%S')))
+            else: items.append(('Вільні запити (оцінка)',max(0,100-a)))
         elif k.startswith('cf'):
             limit=10000
             used=b*46.63/60
@@ -876,7 +885,7 @@ def blocked(k):
     row=db.execute('SELECT until FROM cooldowns WHERE provider=?',(k,)).fetchone()
     return row[0] if row else 0
 def block(k,seconds):
-    db.execute('INSERT OR REPLACE INTO cooldowns VALUES (?,?)',(k,time.time()+seconds))
+    db.execute('INSERT INTO cooldowns VALUES (?,?) ON CONFLICT(provider) DO UPDATE SET until=MAX(cooldowns.until,excluded.until)',(k,time.time()+seconds))
     db.commit()
 class RateLimited(Exception):
     def __init__(self,seconds,info=''):
@@ -1373,7 +1382,26 @@ def need(k):
     v=os.getenv(k)
     if not v: raise ValueError('Не налаштовано '+k)
     return v
-async def request(s,url,headers,**kw):
+def groq_quota_record(k,headers,delay=None):
+    try:
+        cap=int(headers.get('x-ratelimit-limit-requests','100'))
+        left=int(headers.get('x-ratelimit-remaining-requests','-1'))
+    except (ValueError,TypeError): return
+    if cap<=0 or not 0<=left<=cap: return
+    now=time.time()
+    reset=now+delay if left==0 and delay else 0
+    db.execute('INSERT OR REPLACE INTO groq_request_quota VALUES (?,?,?,?,?)',(k,cap,left,reset,now))
+    db.commit()
+
+def groq_quota_display(k):
+    row=db.execute('SELECT capacity,remaining,reset_at,observed FROM groq_request_quota WHERE provider=?',(k,)).fetchone()
+    if not row: return None
+    cap,left,reset,observed=row
+    if reset and reset<=time.time(): return cap,None,0
+    if time.time()-observed>86400: return cap,None,0
+    return cap,left,reset
+
+async def request(s,url,headers,quota_provider=None,**kw):
     async with s.post(url,headers=headers,**kw) as r:
         if r.status==429:
             try: delay=max(60,float(r.headers.get('Retry-After','60')))
@@ -1385,6 +1413,14 @@ async def request(s,url,headers,**kw):
                     detail=str(payload.get('error',{}).get('message',''))
                     info=(detail+'; '+info).strip('; ')
                 except Exception: pass
+            if quota_provider:
+                # Retry-After gives next usable request, not the full rolling-window duration.
+                match=re.search(r'try again in\s*((?:\d+(?:\.\d+)?[hms]\s*)+)',info,re.I)
+                if match and not r.headers.get('Retry-After'):
+                    delay=max(1,sum(float(n)*{'h':3600,'m':60,'s':1}[u.lower()] for n,u in re.findall(r'(\d+(?:\.\d+)?)([hms])',match.group(1),re.I)))
+                groq_quota_record(quota_provider,r.headers,delay)
+                block(quota_provider,delay)
+                block('quota:'+quota_provider,delay)
             raise RateLimited(delay, info[:900])
         if r.status>=400:
             message=f'API HTTP {r.status}'+(' — ліміт або обмеження' if r.status==429 else '')
@@ -1405,6 +1441,7 @@ async def request(s,url,headers,**kw):
                 except Exception:
                     message+='\nGoogle не повернув доступний JSON-опис помилки'
             raise ValueError(message)
+        if quota_provider: groq_quota_record(quota_provider,r.headers)
         return await r.json(content_type=None)
 ASR_VOCABULARY = "нині, сє, пішки, шо, нє, тіпа, шоб"
 ASR_PROMPT = "Українська, русский, суржик. Дослівно, без перекладу, виправлень і вигадок. Можливі слова: " + ASR_VOCABULARY + "."
@@ -4365,7 +4402,7 @@ async def transcribe_local(k,path):
             j={'text':job.get('text'),'language':job.get('language_code'),'assemblyai_confidence':job.get('confidence')}
         elif provider=='groq':
             f=aiohttp.FormData(); f.add_field('file',data,filename=path.name,content_type='audio/ogg' if path.suffix=='.ogg' else 'audio/wav'); f.add_field('model',model); f.add_field('temperature','0'); f.add_field('prompt',GROQ_ASR_PROMPT); f.add_field('response_format','verbose_json')
-            j=await request(s,'https://api.groq.com/openai/v1/audio/transcriptions',{'Authorization':'Bearer '+need(f'GROQ_API_KEY_{n}')},data=f)
+            j=await request(s,'https://api.groq.com/openai/v1/audio/transcriptions',{'Authorization':'Bearer '+need(f'GROQ_API_KEY_{n}')},quota_provider=k,data=f)
         elif provider=='cf':
             j=await request(s,'https://api.cloudflare.com/client/v4/accounts/'+need(f'CF_ACCOUNT_ID_{n}')+'/ai/run/'+model,{'Authorization':'Bearer '+need(f'CF_API_TOKEN_{n}')},json={'audio':base64.b64encode(data).decode(),'task':'transcribe','initial_prompt':ASR_PROMPT,'condition_on_previous_text':False,'vad_filter':True,'log_prob_threshold':-0.65,'compression_ratio_threshold':2.0,'no_speech_threshold':0.45}); j=j.get('result') or {}
         elif provider=='gemini':
@@ -5551,7 +5588,7 @@ async def process_voice(m,status):
             link=(f'https://t.me/{chat.username}/{m.message_id}' if chat.username else f'https://t.me/c/{str(chat.id)[4:]}/{m.message_id}' if str(chat.id).startswith('-100') else None)
             source=error_message_source(m)
             for where,error in failures:
-                if isinstance(error,RejectedTranscript): continue
+                if isinstance(error,(RejectedTranscript,RateLimited)): continue
                 await notify_error(where,error,source=source,replacement=selected[-1] if selected else 'Не визначено / транскрипцію не завершено')
 
 async def audio_has_speech(path):
@@ -5785,7 +5822,7 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                     db.execute('INSERT OR REPLACE INTO quota_headers VALUES (?,?)',(k,e.info or 'API не повідомив залишок'))
                     db.commit()
                     await quota_alert(k,rate_error=True)
-                    failures.append((NAMES[k],ValueError('HTTP 429: ліміт API; '+(e.info or 'без деталей'))))
+                    failures.append((NAMES[k],e))
                     continue
                 except Exception as e:
                     logging.warning('Provider %s failed: %s',k,type(e).__name__)
