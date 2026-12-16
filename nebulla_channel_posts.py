@@ -94,40 +94,101 @@ def source_message(value, owner):
 def keyboard(button):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button[0],url=button[1])]]) if button else None
 
+def pin_minutes(payload):
+    if payload.get('pin_enabled') is not True: return 0
+    value=payload.get('pin_minutes')
+    if type(value) is not int or not 1<=value<=43200:
+        raise ValueError('Тривалість закріплення: від 1 хвилини до 30 днів.')
+    return value
+
+def pin_footer(body,entities,expires):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    date=datetime.fromtimestamp(expires,ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y о %H:%M')
+    footer=f'📌 Бот автоматично відкріпить це повідомлення {date} (за Києвом).'
+    prefix=body+'\n\n' if body else ''
+    return prefix+footer,list(entities)+[MessageEntity(type='blockquote',offset=units(prefix),length=units(footer))]
+
+async def can_pin(bot,chat):
+    if chat>0: return True
+    try:
+        info=await bot.get_chat(chat)
+        member=await bot.get_chat_member(chat,bot.id)
+        return member.status=='creator' or (member.status=='administrator' and bool(getattr(member,'can_edit_messages' if info.type=='channel' else 'can_pin_messages',False)))
+    except Exception:
+        return False
+
+async def schedule_pin(bot,chat,mid,expires):
+    # Reuse the persistent scheduler used by ordinary broadcasts.
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        with db:
+            db.execute('CREATE TABLE IF NOT EXISTS broadcast_pins (chat INTEGER,message_id INTEGER,expires REAL,PRIMARY KEY(chat,message_id))')
+            db.execute('INSERT OR REPLACE INTO broadcast_pins VALUES (?,?,?)',(chat,mid,expires))
+    try:
+        await bot.pin_chat_message(chat,mid,disable_notification=True)
+    except Exception:
+        with closing(sqlite3.connect('state.db',timeout=5)) as db:
+            with db: db.execute('DELETE FROM broadcast_pins WHERE chat=? AND message_id=?',(chat,mid))
+        raise
+
 async def send_post(bot,chat,draft):
-    body,entities,files,button=draft
+    body,entities,files,button=draft[:4]
+    minutes=draft[4] if len(draft)>4 else 0
     kb=keyboard(button)
-    if isinstance(files,dict):
-        await bot.copy_message(chat_id=chat,from_chat_id=files['chat'],message_id=files['mid'],reply_markup=kb)
-        return 1
-    if not files:
-        await bot.send_message(chat,body,entities=entities,parse_mode=None,reply_markup=kb)
-        return 1
-    if len(files)==1:
-        kind,name,data=files[0]
-        if units(body)<=1024:
-            await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name),caption=body or None,
-                caption_entities=entities or None,parse_mode=None,reply_markup=kb)
-            return 1
+    expires=time.time()+minutes*60 if minutes and await can_pin(bot,chat) else None
     sent=0
-    # Telegram allows photo/video albums and document-only albums, not mixed document/photo albums.
-    index=0
-    while index<len(files):
-        group=[]
-        is_doc=files[index][0]=='document'
-        while index<len(files) and (files[index][0]=='document')==is_doc and len(group)<10:
-            group.append(files[index]);index+=1
-        if len(group)==1:
-            kind,name,data=group[0]
-            await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name))
-        else:
-            classes={'photo':InputMediaPhoto,'video':InputMediaVideo,'document':InputMediaDocument}
-            await bot.send_media_group(chat,[classes[k](media=BufferedInputFile(data,filename=n)) for k,n,data in group])
-        sent+=len(group)
-    if body or button:
-        await bot.send_message(chat,body or 'Детальніше:',entities=entities,parse_mode=None,reply_markup=kb)
-        sent+=1
-    return sent
+    target=None
+    media_caption=False
+    copied=False
+    if isinstance(files,dict):
+        target=await bot.copy_message(chat_id=chat,from_chat_id=files['chat'],message_id=files['mid'],reply_markup=kb)
+        copied=True
+        sent=1
+    elif not files:
+        target=await bot.send_message(chat,body,entities=entities,parse_mode=None,reply_markup=kb)
+        sent=1
+    elif len(files)==1 and units(pin_footer(body,entities,expires)[0] if expires else body)<=1024:
+        kind,name,data=files[0]
+        target=await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name),caption=body or None,
+            caption_entities=entities or None,parse_mode=None,reply_markup=kb)
+        media_caption=True
+        sent=1
+    else:
+        index=0
+        while index<len(files):
+            group=[]
+            is_doc=files[index][0]=='document'
+            while index<len(files) and (files[index][0]=='document')==is_doc and len(group)<10:
+                group.append(files[index]);index+=1
+            if len(group)==1:
+                kind,name,data=group[0]
+                target=await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name))
+            else:
+                classes={'photo':InputMediaPhoto,'video':InputMediaVideo,'document':InputMediaDocument}
+                messages=await bot.send_media_group(chat,[classes[k](media=BufferedInputFile(data,filename=n)) for k,n,data in group])
+                target=messages[0]
+            sent+=len(group)
+        if body or button or expires:
+            body=body or '📎 Матеріали публікації'
+            target=await bot.send_message(chat,body,entities=entities,parse_mode=None,reply_markup=kb)
+            sent+=1
+    pinned=False
+    if expires and target:
+        expires=time.time()+minutes*60
+        try:
+            await schedule_pin(bot,chat,target.message_id,expires)
+            pinned=True
+            full,formatted=pin_footer(body,entities,expires)
+            if copied:
+                # A copied message may be an uneditable service/media type; preserve it.
+                await bot.send_message(chat,full,entities=formatted,parse_mode=None,reply_parameters={'message_id':target.message_id})
+            elif media_caption:
+                await bot.edit_message_caption(chat_id=chat,message_id=target.message_id,caption=full,caption_entities=formatted,parse_mode=None,reply_markup=kb)
+            else:
+                await bot.edit_message_text(full,chat_id=chat,message_id=target.message_id,entities=formatted,parse_mode=None,reply_markup=kb)
+        except Exception:
+            logging.warning('Channel post pin/footer failed chat=%s',chat,exc_info=True)
+    return sent,pinned
 
 def broadcast_targets():
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
@@ -142,13 +203,17 @@ def broadcast_targets():
 
 async def distribute_post(bot,draft,owner,targets):
     counts={'groups':[0,0],'private':[0,0]}
+    pinned=pin_failed=0
     for chat in targets:
         scope='groups' if chat<0 else 'private'
         try:
             if chat<0 and (await bot.get_chat(chat)).type not in ('group','supergroup'):
                 continue
             try:
-                await send_post(bot,chat,draft)
+                _,did_pin=await send_post(bot,chat,draft)
+                if len(draft)>4 and draft[4]:
+                    if did_pin: pinned+=1
+                    else: pin_failed+=1
             except TelegramRetryAfter as exc:
                 # A multi-message post may have partially arrived; never replay it.
                 counts[scope][1]+=1
@@ -159,6 +224,7 @@ async def distribute_post(bot,draft,owner,targets):
             counts[scope][1]+=1
         await asyncio.sleep(0.1)
     report='📢 Розсилка публікації завершена.\nГрупи: '+str(counts['groups'][0])+' успішно, '+str(counts['groups'][1])+' помилок.\nЛС: '+str(counts['private'][0])+' успішно, '+str(counts['private'][1])+' помилок.'
+    if len(draft)>4 and draft[4]: report+=f'\n📌 Закріплено: {pinned}; без закріплення: {pin_failed}.'
     try:
         await bot.send_message(owner,report,parse_mode=None)
     except Exception:
@@ -259,6 +325,7 @@ async def handle(app,request):
     if action=='preview':
         if request.content_type!='multipart/form-data': return err('Некоректний формат.')
         try:
+            minutes=pin_minutes(payload)
             raw=payload.get('body','')
             if not isinstance(raw,str) or units(raw)>3700: raise ValueError('Текст: до 3700 символів.')
             body,entities=parse_body(raw)
@@ -300,9 +367,10 @@ async def handle(app,request):
             for key,entry in list(DRAFTS.items()):
                 if entry[0]<=now or entry[1]==user['id']: DRAFTS.pop(key,None)
             token=secrets.token_urlsafe(24)
-            draft=(body,entities,files,button)
+            draft=(body,entities,files,button,minutes)
             DRAFTS[token]=(now+900,user['id'],draft)
-        return web.json_response({'token':token,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities if e.type=='text_link'],'quotes':[{'offset':e.offset,'length':e.length,'collapsed':e.type=='expandable_blockquote'} for e in entities if e.type in ('blockquote','expandable_blockquote')],
+        if minutes: body,entities=pin_footer(body,entities,time.time()+minutes*60)
+        return web.json_response({'token':token,'pin_minutes':minutes,'body':body,'links':[{'offset':e.offset,'length':e.length,'url':e.url} for e in entities if e.type=='text_link'],'quotes':[{'offset':e.offset,'length':e.length,'collapsed':e.type=='expandable_blockquote'} for e in entities if e.type in ('blockquote','expandable_blockquote')],
             'files':[] if isinstance(files,dict) else [{'name':n,'kind':k} for k,n,_ in files],'source':source,'button_text':label,'button_url':url})
     if action=='discard':
         async with LOCK:
@@ -324,14 +392,15 @@ async def handle(app,request):
             if audience=='groups': targets=[c for c in targets if c<0]
             if audience=='private': targets=[c for c in targets if c>0]
             count=0
+            channel_pinned=False
             if audience in ('channel','all'):
                 channel=await app.bot.get_chat(CHANNEL)
                 member=await app.bot.get_chat_member(CHANNEL,app.bot.id)
                 if channel.type!='channel' or not (member.status=='creator' or member.status=='administrator' and getattr(member,'can_post_messages',False)):
                     return err('Бот не має права публікувати в каналі.',403)
-                count=await send_post(app.bot,CHANNEL,entry[2])
+                count,channel_pinned=await send_post(app.bot,CHANNEL,entry[2])
             if audience!='channel': start_distribution(app.bot,entry[2],user['id'],targets)
         except Exception:
             logging.exception('Channel publication failed')
             return err('Помилка публікації. Частина поста могла надіслатися — перевір канал перед повтором.',502)
-        return web.json_response({'ok':True,'count':count,'broadcast':audience!='channel','channel':audience in ('channel','all'),'recipients':len(targets)})
+        return web.json_response({'ok':True,'count':count,'broadcast':audience!='channel','channel':audience in ('channel','all'),'recipients':len(targets),'pin_requested':bool(entry[2][4]),'channel_pinned':channel_pinned})
