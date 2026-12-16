@@ -9166,6 +9166,7 @@ _AI_PROTECTION_OPTIONS={
     'spam_seconds':('Період антиспаму (сек.)',10,1,60),'spam_mute_minutes':('Мут за спам (хв.)',1,1,1440),
     'antiads':('Антиреклама',0,0,1),'ads_warn_limit':('Попередження за рекламу',3,1,20),
     'ads_mute_minutes':('Мут за рекламу (хв.)',10,1,1440),
+    'smartmod_enabled':('Увімкнення AI-модерації агресії',0,0,1),
     'smartmod_action':('Покарання AI-модерації: 1 мут, 2 тимчасовий бан, 3 попередження',1,1,3),
     'smartmod_minutes':('Тривалість покарання AI-модерації, хвилини',15,1,1440),
     'smartmod_threshold':('Поріг образливості AI-модерації, відсотки',30,10,100),
@@ -9221,6 +9222,9 @@ def ai_settings_current(chat,key):
     if key in ('mute_seconds','ban_seconds'):
         from nebulla_test_moderation import punishment_defaults
         return punishment_defaults(chat)[key]
+    if key=='smartmod_enabled':
+        from smart_moderation import smart_enabled
+        return int(smart_enabled(db,chat))
     if key in ('smartmod_action','smartmod_minutes','smartmod_threshold'):
         from smart_moderation import smart_settings
         return smart_settings(db,chat)[key]
@@ -9251,9 +9255,13 @@ def ai_settings_current(chat,key):
 
 def ai_settings_write(chat,key,value):
     if not ai_settings_valid(key,value): raise ValueError('Invalid setting')
-    if key in ('smartmod_action','smartmod_minutes','smartmod_threshold'):
+    if key in ('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_threshold'):
         from smart_moderation import TEST_CHAT
         if chat!=TEST_CHAT: raise ValueError('SmartMod is test-group only')
+    if key=='smartmod_enabled':
+        from smart_moderation import set_smart_enabled
+        set_smart_enabled(db,chat,value)
+        return
     if key.startswith('call_'):
         from nebulla_call import settings
         cfg=settings(db,chat)
@@ -9480,7 +9488,7 @@ _AI_FAMILIES={
     'captcha':('captcha','captcha_seconds'),
     'antispam':('antispam','spam_rate','spam_seconds','spam_mute_minutes'),
     'antiads':('antiads','ads_warn_limit','ads_mute_minutes'),
-    'smartmod':('smartmod_action','smartmod_minutes','smartmod_threshold'),
+    'smartmod':('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_threshold'),
     'lock_join':('lock_join',),'restrict_approvals':('restrict_approvals',),
 }
 def ai_settings_family(key):
@@ -9528,7 +9536,7 @@ def ai_settings_report(chat,key):
 
 _AI_NO_BOT_ADMIN={'top','top_ttl','voice','circle','audio_min','ai_reply','ai_voice'}
 async def ai_settings_rights(bot,chat,key,value):
-    if key in ('smartmod_action','smartmod_minutes','smartmod_threshold'):
+    if key in ('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_threshold'):
         from smart_moderation import TEST_CHAT
         return chat==TEST_CHAT
     if key in ('mute_seconds','ban_seconds'):
@@ -9832,7 +9840,7 @@ async def ai_settings_request(m,question):
             'The call feature cannot be turned off or on. For such a request return {"key":"unsupported_call_toggle","value":null}. '
             'call_limit integer 0..1000000 (0 means all members, positive means most recently active); questions on/off (activity questions only). '
             'Other allowed keys: '+json.dumps(_AI_SETTINGS_LABELS,ensure_ascii=False)+'; toggles '+str(list(_AI_TOGGLES))+' and dare_voting use on/off; options '+json.dumps(_AI_OPTIONS,ensure_ascii=False)+' use the indicated integer or text type and bounds; mafia phase choices '+json.dumps(_AI_MAFIA,ensure_ascii=False)+' use native JSON boolean or integer; top_ttl 0 or 5..3600 seconds; words_seconds 30/45/60/90/120; dare_replacements -1/0/1/2/3. Convert Kyiv HH:MM to minutes for morning_time. '
-            'For mute_seconds and ban_seconds convert explicit durations to seconds (month=30 days, year=365 days); these keys refer only to default manual punishments, not antispam, warning sanctions or direct moderation. Reset mute to 3600 or ban to 2592000 only when explicitly requested. SmartMod configuration only: smartmod_action 1=mute, 2=temporary ban, 3=warning without restriction; smartmod_minutes is future sanction duration in minutes, default 15; smartmod_threshold is the local harassment score threshold in integer percent (10..100, default 30); lower means more sensitive. Never confuse SmartMod duration with manual mute_seconds or ban_seconds. If the user asks to change several SmartMod settings, choose the requested primary setting and request separate confirmation for the other; do not silently apply it. Protection options in the registry are allowed configuration changes, not direct moderation. Toggle values for integer options are 1 for on and 0 for off. For a clear request to change a setting that is not in the allowed registry, including global settings or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
+            'For mute_seconds and ban_seconds convert explicit durations to seconds (month=30 days, year=365 days); these keys refer only to default manual punishments, not antispam, warning sanctions or direct moderation. Reset mute to 3600 or ban to 2592000 only when explicitly requested. SmartMod configuration only: smartmod_enabled 1=enable aggression detection, 0=disable; smartmod_action 1=mute, 2=temporary ban, 3=warning without restriction; smartmod_minutes is future sanction duration in minutes, default 15; smartmod_threshold is the local harassment score threshold in integer percent (10..100, default 30); lower means more sensitive. Never confuse SmartMod duration with manual mute_seconds or ban_seconds. If the user asks to change several SmartMod settings, choose the requested primary setting and request separate confirmation for the other; do not silently apply it. Protection options in the registry are allowed configuration changes, not direct moderation. Toggle values for integer options are 1 for on and 0 for off. For a clear request to change a setting that is not in the allowed registry, including global settings or unsupported features, return {"key":"unsupported","value":null}. If the request matches a verified manual guide, instead return {"key":"manual","value":"GUIDE_KEY"}, where GUIDE_KEY is one of spam, ads, raid, captcha, approvals, welcome, whoami, dare, mafia_reset, ai. Use a manual guide only for a matching unsupported setting; never use it for an unrelated feature. Do not substitute a different supported setting. For an ambiguous setting request return {"key":"clarify","value":null}. For ordinary conversation, creative writing, questions, jokes or requests unrelated to bot configuration return {"key":"none","value":null}. For a supported setting with an invalid value return its key and the requested value without rounding or substituting. '
             'Do not interpret stopping a currently running call as disabling the feature.')
     if follow:
         prompt+=' The user is replying to a verified settings report for '+follow+'. Interpret a parameter-only reply in this family; do not infer unspecified values.'
