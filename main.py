@@ -9580,7 +9580,10 @@ def ai_settings_report(chat,key):
 _AI_NO_BOT_ADMIN={'top','top_ttl','voice','circle','audio_min','ai_reply','ai_voice'}
 async def ai_settings_rights(bot,chat,key,value):
     if key in ('smartmod_enabled','smartmod_action','smartmod_minutes','smartmod_report'):
-        return chat<0
+        if chat>=0: return False
+        if key in ('smartmod_enabled','smartmod_report') and value==0: return True
+        from smart_moderation import smartmod_rights_error
+        return not await smartmod_rights_error(bot,chat)
     if key in ('mute_seconds','ban_seconds'):
         from nebulla_admin_levels import enabled
         return enabled(chat)
@@ -9638,7 +9641,8 @@ async def ai_settings_batch(m,question,follow):
         return True
     for k,v in changes.items():
         if not await ai_settings_rights(m.bot,chat,k,v):
-            await m.reply('Недостатньо прав бота або цей параметр не підтримується в групі.')
+            from smart_moderation import smartmod_rights_error
+            await m.reply((await smartmod_rights_error(m.bot,chat) if k.startswith('smartmod_') else None) or 'Недостатньо прав бота або цей параметр не підтримується в групі.')
             return True
     old={k:ai_settings_current(chat,k) for k in changes}
     if old==changes:
@@ -9924,7 +9928,8 @@ async def ai_settings_request(m,question):
         await say(ai_settings_denied(chat))
         return True
     if not await ai_settings_rights(m.bot,chat,key,value):
-        await say('Для зміни потрібні права бота. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
+        from smart_moderation import smartmod_rights_error
+        await say((await smartmod_rights_error(m.bot,chat) if key.startswith('smartmod_') else None) or 'Для зміни потрібні права бота. Для CAPTCHA потрібна супергрупа, а для заявок — право запрошувати користувачів.')
         return True
     old=ai_settings_current(chat,key)
     if old==value:
@@ -9991,7 +9996,8 @@ async def ai_settings_confirm(q:CallbackQuery):
             return await q.answer('Налаштування змінилися. Повтори запит.',show_alert=True)
         for k,v in value.items():
             if not await ai_settings_rights(q.bot,chat,k,v):
-                return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
+                from smart_moderation import smartmod_rights_error
+                return await q.answer((await smartmod_rights_error(q.bot,chat) if k.startswith('smartmod_') else None) or 'Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
         if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
             return await q.answer(ai_settings_denied(chat),show_alert=True)
         try:
@@ -10009,7 +10015,8 @@ async def ai_settings_confirm(q:CallbackQuery):
         ai_followup_save(chat,q.message.message_id,uid,question)
         return
     if not await ai_settings_rights(q.bot,chat,key,value):
-        return await q.answer('Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
+        from smart_moderation import smartmod_rights_error
+        return await q.answer((await smartmod_rights_error(q.bot,chat) if key.startswith('smartmod_') else None) or 'Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
     if not ai_settings_valid(key,value) or ai_settings_current(chat,key)!=old:
         return await q.answer('Налаштування змінилося. Повтори запит.',show_alert=True)
     if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
