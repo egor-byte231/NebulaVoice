@@ -1,4 +1,4 @@
-"""Opt-in contextual moderation pilot. No application daily quota."""
+"""Per-group contextual moderation with independent daily budgets."""
 import asyncio
 import datetime
 import html
@@ -33,14 +33,14 @@ def smart_settings(db, chat):
     return result
 
 def smart_enabled(db, chat):
-    if chat != TEST_CHAT:
+    if chat >= 0:
         return False
     db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
     row = db.execute("SELECT enabled FROM smart_mod_pilot WHERE chat=?", (chat,)).fetchone()
     return bool(row and row[0])
 
 def set_smart_enabled(db, chat, value):
-    if chat != TEST_CHAT or type(value) is not int or value not in (0,1):
+    if chat >= 0 or type(value) is not int or value not in (0,1):
         raise ValueError("Invalid SmartMod setting")
     db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
     db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,?)", (chat,value))
@@ -66,10 +66,13 @@ class SmartModeration:
         self.db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
         self.db.commit()
 
-    def enabled(self):
-        active = smart_enabled(self.db, TEST_CHAT)
-        if not active and not smart_settings(self.db, TEST_CHAT)["smartmod_report"]:
-            self.cache.clear()
+    def enabled(self, chat=None):
+        if chat is None:
+            return bool(self.db.execute("SELECT 1 FROM smart_mod_pilot WHERE enabled=1 LIMIT 1").fetchone())
+        active = smart_enabled(self.db, chat)
+        if not active and not smart_settings(self.db, chat)["smartmod_report"]:
+            for key in list(self.cache):
+                if key[0]==chat: self.cache.pop(key,None)
         return active
 
     @staticmethod
@@ -80,12 +83,14 @@ class SmartModeration:
                 m.reply_to_message.message_id if m.reply_to_message else None)
 
     def remember(self, m):
-        if m.reply_to_message and m.reply_to_message.chat.id == TEST_CHAT:
+        chat=m.chat.id
+        if m.reply_to_message and m.reply_to_message.chat.id == chat:
             r = m.reply_to_message
-            if r.message_id not in self.cache:
-                self.cache[r.message_id] = self.record(r)
-        self.cache[m.message_id] = self.record(m)
-        while len(self.cache) > 500:
+            if (chat,r.message_id) not in self.cache:
+                self.cache[(chat,r.message_id)] = self.record(r)
+        self.cache[(chat,m.message_id)] = self.record(m)
+        self.cache.move_to_end((chat,m.message_id))
+        while len(self.cache) > 20000:
             self.cache.popitem(last=False)
 
     def payload(self, m):
@@ -95,7 +100,7 @@ class SmartModeration:
         rid = target[2]
         while rid is not None and rid not in seen and len(chain) < MAX_REPLY_HISTORY:
             seen.add(rid)
-            entry = self.cache.get(rid)
+            entry = self.cache.get((m.chat.id,rid))
             if entry is None:
                 break
             chain.append(entry)
@@ -110,13 +115,13 @@ class SmartModeration:
             return {"author": author, "text": body}
         return json.dumps({"target": render(target), "reply_history": [render(x) for x in reversed(chain)]}, ensure_ascii=False), len(chain)
 
-    async def classify(self, payload, audit, kind="auto"):
+    async def classify(self, payload, audit, kind="auto", chat=TEST_CHAT):
         from smartmod_inferway import selected_model, classify_inferway, quota_snapshot, day
         from smartmod_budget import snapshot, charge
         # Serialize live budget accounting so parallel messages cannot reserve the same balance.
         async with self.budget_lock:
             date=day()
-            premium=bool(self.is_premium(TEST_CHAT))
+            premium=bool(self.is_premium(chat))
             total=0
             preferred=selected_model(self.db)
             routes={
@@ -125,7 +130,7 @@ class SmartModeration:
                 "omni": ["omni","qwen4","qwen38"],
             }[preferred]
             for route in routes:
-                remaining=snapshot(self.db,TEST_CHAT,premium,date)[kind]["remaining"]
+                remaining=snapshot(self.db,chat,premium,date)[kind]["remaining"]
                 # Conservative UTF-8 byte upper-bound estimate for input, plus output allowance.
                 from smartmod_inferway import PROMPT
                 estimate=len(payload.encode("utf-8"))+len(PROMPT.encode("utf-8"))+768
@@ -151,7 +156,7 @@ class SmartModeration:
                     if actual and self.charge and self.day:
                         self.charge(date,"OpenAI Moderation",actual,1)
                 if actual:
-                    charge(self.db,TEST_CHAT,kind,actual,date)
+                    charge(self.db,chat,kind,actual,date)
                     total+=actual
                 if result[0]!="ERROR":
                     return result[0],result[1],total,result[3]
@@ -218,18 +223,19 @@ class SmartModeration:
 
     async def control(self, m, command):
         try:
-            member = await self.bot.get_chat_member(TEST_CHAT, m.from_user.id)
+            member = await self.bot.get_chat_member(m.chat.id, m.from_user.id)
             if member.status != "creator":
                 return await m.reply("🔒 Лише власник групи може керувати AI-модерацією.")
             if command == "/smartmod_status":
-                return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
+                return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled(m.chat.id) else "вимкнена"))
             if command == "/smartmod_on":
-                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 6 реплік reply перевіряє вибрана власником модель OpenAI або Inferway. Дані передаються відповідному AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
-                set_smart_enabled(self.db, TEST_CHAT, 1)
+                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 6 реплік reply перевіряє вибрана власником модель OpenAI або Inferway. Дані передаються відповідному AI API без імен/ID авторів. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
+                set_smart_enabled(self.db, m.chat.id, 1)
             else:
-                set_smart_enabled(self.db, TEST_CHAT, 0)
-                if not smart_settings(self.db, TEST_CHAT)["smartmod_report"]:
-                    self.cache.clear()
+                set_smart_enabled(self.db, m.chat.id, 0)
+                if not smart_settings(self.db, m.chat.id)["smartmod_report"]:
+                    for key in list(self.cache):
+                        if key[0]==m.chat.id: self.cache.pop(key,None)
                 await m.reply("Автоматичну AI-модерацію вимкнено. Репорти мають окремий перемикач.")
             self.db.commit()
         except Exception as e:
@@ -240,18 +246,13 @@ class SmartModeration:
                 logging.warning("SmartMod command reply failed")
 
     async def inspect(self, m):
+        chat=m.chat.id
         raw = m.text or ""
         cmd = raw.strip().split(maxsplit=1)[0].split("@")[0].lower() if raw.strip() else ""
         if cmd in {"/smartmod_on", "/smartmod_off", "/smartmod_status", "/smartmod_diag"}:
             if m.chat.type not in ("group", "supergroup"):
-                if m.from_user and m.from_user.id == self.owner:
-                    await m.reply("SmartMod завантажено. Тестова група: " + str(TEST_CHAT) +
-                                  "\nСтан: " + ("ON" if self.enabled() else "OFF"))
-                    return True
-                return False
-            if m.chat.id != TEST_CHAT:
-                if m.from_user and m.from_user.id == self.owner:
-                    await m.reply(f"SmartMod: інший чат. Фактичний ID: {m.chat.id}; очікуваний: {TEST_CHAT}.")
+                if m.from_user and m.from_user.id == self.owner and cmd=="/smartmod_diag":
+                    await m.reply("SmartMod завантажено для всіх груп.")
                     return True
                 return False
             if not m.from_user or m.sender_chat or m.from_user.is_bot:
@@ -259,17 +260,17 @@ class SmartModeration:
                 return True
             if cmd == "/smartmod_diag":
                 if m.from_user.id == self.owner:
-                    await m.reply(f"SmartMod завантажено. ID: {m.chat.id}; стан: {self.enabled()}; "
+                    await m.reply(f"SmartMod завантажено. ID: {m.chat.id}; стан: {self.enabled(chat)}; "
                                   + "API: OpenAI Moderation: " + ("key configured" if (os.getenv("OPENAI_MODERATION_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip() else "missing key"))
                     return True
                 cmd = "/smartmod_status"
             await self.control(m, cmd)
             return True
-        if m.chat.id != TEST_CHAT or not m.from_user or m.from_user.is_bot or m.sender_chat:
+        if m.chat.type not in ("group","supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
         reported = cmd in ("/report", "репорт")
-        automatic = self.enabled()
-        report_enabled = bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"])
+        automatic = self.enabled(chat)
+        report_enabled = bool(smart_settings(self.db, chat)["smartmod_report"])
         if reported and not report_enabled:
             await m.reply("Репорти вимкнено в налаштуваннях чату.")
             return True
@@ -281,14 +282,14 @@ class SmartModeration:
         reporter = m if reported else None
         if reported:
             target = m.reply_to_message
-            if not target or target.chat.id != TEST_CHAT or not target.from_user or target.from_user.is_bot or target.sender_chat or not (target.text or target.caption):
+            if not target or target.chat.id != chat or not target.from_user or target.from_user.is_bot or target.sender_chat or not (target.text or target.caption):
                 await m.reply("Відповідай командою /report або репорт на текстове повідомлення учасника.")
                 return True
             now = time.monotonic()
-            if now - self.report_recent.get(m.from_user.id, -1000) < 15:
+            if now - self.report_recent.get((chat,m.from_user.id), -1000) < 15:
                 await m.reply("Зачекай 15 секунд перед наступним репортом.")
                 return True
-            self.report_recent[m.from_user.id] = now
+            self.report_recent[(chat,m.from_user.id)] = now
             while len(self.report_recent) > 500:
                 self.report_recent.popitem(last=False)
             m = target
@@ -302,7 +303,7 @@ class SmartModeration:
             triggers = list(dict.fromkeys(match.group(0) for pattern in (EXPANDED_TRIGGER, TRIGGER) for match in pattern.finditer(normalized)))
             if not raw or raw.startswith("/") or not triggers:
                 return False
-        mid = m.message_id
+        mid = (chat,m.message_id)
         if mid in self.inflight or (mid in self.checked and (not reported or self.checked[mid][0] == "INSULT" or time.monotonic()-self.checked[mid][1] < 60)):
             if reporter:
                 await reporter.reply("Це повідомлення вже перевіряється або нещодавно перевірено.")
@@ -314,21 +315,21 @@ class SmartModeration:
         telegram_status, nebulla_level = "не перевірявся", "невідомо"
         try:
             payload, count = self.payload(m)
-            verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto')
-            if verdict == "INSULT" and (bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"]) if reported else self.enabled()):
+            verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto',chat)
+            if verdict == "INSULT" and (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
                 from nebulla_admin_levels import LOCK, stored
                 async with LOCK:
-                    if not (bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"]) if reported else self.enabled()):
+                    if not (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
                         action = "Без покарання: відповідний режим модерації вимкнено"
                         return bool(reporter)
-                    member = await self.bot.get_chat_member(TEST_CHAT, m.from_user.id)
+                    member = await self.bot.get_chat_member(chat, m.from_user.id)
                     status = str(getattr(member.status, "value", member.status))
                     telegram_status = status
                     try:
-                        nebulla_level = stored(self.db, m.from_user.id, TEST_CHAT)
+                        nebulla_level = stored(self.db, m.from_user.id, chat)
                     except Exception:
                         logging.exception("SmartMod internal rank lookup failed")
-                    cfg = smart_settings(self.db, TEST_CHAT)
+                    cfg = smart_settings(self.db, chat)
                     kind, minutes = cfg["smartmod_action"], cfg["smartmod_minutes"]
                     applied = False
                     if status in ("administrator", "creator"):
@@ -341,13 +342,13 @@ class SmartModeration:
                     elif status == "restricted" and not getattr(member, "can_send_messages", False):
                         action = "Без нового покарання: вже діє обмеження на повідомлення"
                     else:
-                        own = await self.bot.get_chat_member(TEST_CHAT, self.bot.id)
+                        own = await self.bot.get_chat_member(chat, self.bot.id)
                         if own.status != "creator" and (own.status != "administrator" or not getattr(own, "can_restrict_members", False)):
                             action = "Без покарання: бот не має права обмежувати учасників"
                         else:
                             custom = False
                             if status == "restricted":
-                                group = await self.bot.get_chat(TEST_CHAT)
+                                group = await self.bot.get_chat(chat)
                                 defaults = group.permissions
                                 custom = defaults is None or any(
                                     bool(getattr(member, field, False)) != bool(getattr(defaults, field, False))
@@ -357,14 +358,14 @@ class SmartModeration:
                             else:
                                 deadline = datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=minutes)
                                 if kind == 2:
-                                    ok = await self.bot.ban_chat_member(TEST_CHAT, m.from_user.id, until_date=deadline)
+                                    ok = await self.bot.ban_chat_member(chat, m.from_user.id, until_date=deadline)
                                     action = f"Бан {minutes} хв" if ok else "Telegram не підтвердив бан"
                                 else:
                                     permissions = ChatPermissions(can_send_messages=False, can_send_audios=False,
                                         can_send_documents=False, can_send_photos=False, can_send_videos=False,
                                         can_send_video_notes=False, can_send_voice_notes=False, can_send_polls=False,
                                         can_send_other_messages=False, can_add_web_page_previews=False)
-                                    ok = await self.bot.restrict_chat_member(TEST_CHAT, m.from_user.id,
+                                    ok = await self.bot.restrict_chat_member(chat, m.from_user.id,
                                         permissions=permissions, until_date=deadline)
                                     action = f"Мут {minutes} хв" if ok else "Telegram не підтвердив мут"
                                 applied = bool(ok)
@@ -393,36 +394,39 @@ class SmartModeration:
                 except Exception:
                     logging.exception("SmartMod report reply failed")
             try:
-                summary = (
-                    f"🧪 AI-модерація Nebulla\nГрупа: {TEST_CHAT}\nАвтор ID: {m.from_user.id}\n"
-                    f"Повідомлення: https://t.me/c/3926014033/{m.message_id}\n"
-                    f"Результат: {verdict}\nПояснення: {reason}\nДія: {action}\nСтатус Telegram: {telegram_status}\nРівень Nebulla: {nebulla_level}\nМодель/маршрут: {provider}\n"
-                    f"Джерело: {'репорт' if reported else 'автоматична перевірка'}\nReply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
-                details = (
-                    "Тригери (нормалізовані): " + ("не перевірялись — прямий репорт" if reported else ", ".join(triggers)) +
-                    "\n\nСистемний промпт: див. запис Inferway, якщо використовувався; Omni не підтримує промпти." +
-                    "\n\nКонтекст запиту (user):\n" + (payload or "Не сформовано") +
-                    "\n\nВідповіді API:\n" +
-                    (json.dumps(audit, ensure_ascii=False, separators=(",", ":")) if audit else "Запит не відправлено") +
-                    "\n\nПідсумковий результат: " + verdict + "\nПояснення: " + reason + "\nФактична дія: " + action)
-                # Split before HTML escaping, staying below Telegram's UTF-16 text limit.
-                # Each chunk gets its own expandable quote; no keys or headers are logged.
-                chunks = []
-                chunk, units = [], 0
-                for char in details:
-                    width = 2 if ord(char) > 0xFFFF else 1
-                    if units + width > 2600:
+                if chat != TEST_CHAT:
+                    logging.info("SmartMod chat=%s model=%s verdict=%s tokens=%s",chat,provider,verdict,tokens)
+                else:
+                    summary = (
+                        f"🧪 AI-модерація Nebulla\nГрупа: {chat}\nАвтор ID: {m.from_user.id}\n"
+                        f"Повідомлення: {m.message_id}\n"
+                        f"Результат: {verdict}\nПояснення: {reason}\nДія: {action}\nСтатус Telegram: {telegram_status}\nРівень Nebulla: {nebulla_level}\nМодель/маршрут: {provider}\n"
+                        f"Джерело: {'репорт' if reported else 'автоматична перевірка'}\nReply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
+                    details = (
+                        "Тригери (нормалізовані): " + ("не перевірялись — прямий репорт" if reported else ", ".join(triggers)) +
+                        "\n\nСистемний промпт: див. запис Inferway, якщо використовувався; Omni не підтримує промпти." +
+                        "\n\nКонтекст запиту (user):\n" + (payload or "Не сформовано") +
+                        "\n\nВідповіді API:\n" +
+                        (json.dumps(audit, ensure_ascii=False, separators=(",", ":")) if audit else "Запит не відправлено") +
+                        "\n\nПідсумковий результат: " + verdict + "\nПояснення: " + reason + "\nФактична дія: " + action)
+                    # Split before HTML escaping, staying below Telegram's UTF-16 text limit.
+                    # Each chunk gets its own expandable quote; no keys or headers are logged.
+                    chunks = []
+                    chunk, units = [], 0
+                    for char in details:
+                        width = 2 if ord(char) > 0xFFFF else 1
+                        if units + width > 2600:
+                            chunks.append("".join(chunk))
+                            chunk, units = [], 0
+                        chunk.append(char)
+                        units += width
+                    if chunk:
                         chunks.append("".join(chunk))
-                        chunk, units = [], 0
-                    chunk.append(char)
-                    units += width
-                if chunk:
-                    chunks.append("".join(chunk))
-                for i, part in enumerate(chunks):
-                    prefix = summary if i == 0 else f"🧪 Деталі AI-модерації {m.message_id} ({i+1}/{len(chunks)})"
-                    await self.bot.send_message(self.owner,
-                        html.escape(prefix) + "\n<blockquote expandable>" + html.escape(part) + "</blockquote>",
-                        parse_mode="HTML")
+                    for i, part in enumerate(chunks):
+                        prefix = summary if i == 0 else f"🧪 Деталі AI-модерації {m.message_id} ({i+1}/{len(chunks)})"
+                        await self.bot.send_message(self.owner,
+                            html.escape(prefix) + "\n<blockquote expandable>" + html.escape(part) + "</blockquote>",
+                            parse_mode="HTML")
             except Exception as e:
                 logging.warning("Smart moderation owner log: %s", type(e).__name__)
         return bool(reporter)
