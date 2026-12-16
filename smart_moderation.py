@@ -74,7 +74,6 @@ class SmartModeration:
         self.slots = asyncio.Semaphore(2)
         self.inflight = set()
         self.checked = OrderedDict()
-        self.report_recent = OrderedDict()
         self.rights_notices = OrderedDict()
         self.db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
         self.db.commit()
@@ -303,13 +302,6 @@ class SmartModeration:
             if not target or target.chat.id != chat or not target.from_user or target.from_user.is_bot or target.sender_chat or not (target.text or target.caption):
                 await m.reply("Відповідай командою /report або репорт на текстове повідомлення учасника.")
                 return True
-            now = time.monotonic()
-            if now - self.report_recent.get((chat,m.from_user.id), -1000) < 15:
-                await m.reply("Зачекай 15 секунд перед наступним репортом.")
-                return True
-            self.report_recent[(chat,m.from_user.id)] = now
-            while len(self.report_recent) > 500:
-                self.report_recent.popitem(last=False)
             m = target
             self.remember(m)
             raw = m.text or m.caption or ""
@@ -322,9 +314,14 @@ class SmartModeration:
             if not raw or raw.startswith("/") or not triggers:
                 return False
         mid = (chat,m.message_id)
-        if mid in self.inflight or (mid in self.checked and (not reported or self.checked[mid][0] == "INSULT" or time.monotonic()-self.checked[mid][1] < 60)):
+        if mid in self.inflight:
             if reporter:
-                await reporter.reply("Це повідомлення вже перевіряється або нещодавно перевірено.")
+                await reporter.reply("AI вже перевіряє саме це повідомлення. Результат ще не готовий.")
+            return bool(reporter)
+        previous = self.checked.get(mid)
+        if previous and (not reported or previous[4] == "report"):
+            if reporter:
+                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+"\nПричина: "+previous[3], parse_mode=None)
             return bool(reporter)
         error=await smartmod_rights_error(self.bot,chat)
         if error:
@@ -337,15 +334,28 @@ class SmartModeration:
                 await m.reply(error)
             return bool(reporter)
         self.rights_notices.pop(chat,None)
+        # Rights lookup yields control; reserve only after rechecking concurrent work.
+        if mid in self.inflight:
+            if reporter:
+                await reporter.reply("AI вже перевіряє саме це повідомлення. Результат ще не готовий.")
+            return bool(reporter)
+        previous = self.checked.get(mid)
+        if previous and (not reported or previous[4] == "report"):
+            if reporter:
+                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+"\nПричина: "+previous[3], parse_mode=None)
+            return bool(reporter)
         self.inflight.add(mid)
         verdict, provider, tokens, count, action = "ERROR", "—", None, 0, "Без покарання"
         payload, audit = "", []
         reason = "Аналіз не завершено."
         telegram_status, nebulla_level = "не перевірявся", "невідомо"
+        applied = False
         try:
             payload, count = self.payload(m)
             verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto',chat)
-            if verdict == "INSULT" and (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
+            if verdict == "INSULT" and reported and previous and previous[5]:
+                action = "Повторне покарання не застосовано. Попередня дія: " + previous[2]
+            elif verdict == "INSULT" and (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
                 from nebulla_admin_levels import LOCK, stored
                 async with LOCK:
                     if not (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
@@ -418,7 +428,7 @@ class SmartModeration:
         finally:
             self.inflight.discard(mid)
             if verdict != "ERROR":
-                self.checked[mid] = (verdict,time.monotonic())
+                self.checked[mid] = (verdict,time.monotonic(),action,reason,"report" if reported else "auto",applied or bool(previous and previous[5]))
                 while len(self.checked)>1000:
                     self.checked.popitem(last=False)
             if reporter:
