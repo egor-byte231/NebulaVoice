@@ -52,9 +52,12 @@ TRIGGER = re.compile(r"(?<!\w)(?:нах[уy][йиі]|на\s+х[уy][йиі]|на
 OMNI_MODEL = "omni-moderation-latest"
 
 class SmartModeration:
-    def __init__(self, bot, db, owner, charge=None, day=None):
+    def __init__(self, bot, db, owner, charge=None, day=None, is_premium=None):
         self.bot, self.db, self.owner = bot, db, owner
         self.charge, self.day = charge, day
+        self.is_premium = is_premium or (lambda chat: False)
+        self.budget_lock = asyncio.Lock()
+        self.provider_blocked = {}
         self.cache = OrderedDict()
         self.slots = asyncio.Semaphore(2)
         self.inflight = set()
@@ -107,12 +110,48 @@ class SmartModeration:
             return {"author": author, "text": body}
         return json.dumps({"target": render(target), "reply_history": [render(x) for x in reversed(chain)]}, ensure_ascii=False), len(chain)
 
-    async def classify(self, payload, audit):
-        from smartmod_inferway import selected_model, classify_inferway
-        mode = selected_model(self.db)
-        if mode != "omni":
-            return await classify_inferway(self, mode, payload, audit)
-        return await self.classify_omni(payload, audit)
+    async def classify(self, payload, audit, kind="auto"):
+        from smartmod_inferway import selected_model, classify_inferway, quota_snapshot, day
+        from smartmod_budget import snapshot, charge
+        # Serialize live budget accounting so parallel messages cannot reserve the same balance.
+        async with self.budget_lock:
+            date=day()
+            premium=bool(self.is_premium(TEST_CHAT))
+            total=0
+            preferred=selected_model(self.db)
+            routes=["qwen38","qwen4","omni"] if preferred=="qwen38" else ["qwen4","qwen38","omni"]
+            for route in routes:
+                remaining=snapshot(self.db,TEST_CHAT,premium,date)[kind]["remaining"]
+                # Conservative UTF-8 byte upper-bound estimate for input, plus output allowance.
+                from smartmod_inferway import PROMPT
+                estimate=len(payload.encode("utf-8"))+len(PROMPT.encode("utf-8"))+768
+                if route=="omni":
+                    estimate=2*len(payload.encode("utf-8"))+128
+                if remaining<estimate:
+                    audit.append({"route":route,"skip":"group budget insufficient for estimated request"})
+                    continue
+                if route!="omni":
+                    if quota_snapshot(self.db,route)["remaining"]<estimate or self.provider_blocked.get(route,0)>time.monotonic():
+                        audit.append({"route":route,"skip":"provider quota or cooldown"})
+                        continue
+                    result=await classify_inferway(self,route,payload,audit)
+                    actual=result[2]
+                    if actual is None or actual==0:
+                        actual=estimate if audit[-1].get("http_status")==200 else 0
+                    if audit[-1].get("http_status") in (402,429):
+                        self.provider_blocked[route]=time.monotonic()+300
+                else:
+                    result=await self.classify_omni(payload,audit)
+                    # Omni does not return token usage; account for successful input using an estimate.
+                    actual=estimate if result[0]!="ERROR" else 0
+                    if actual and self.charge and self.day:
+                        self.charge(date,"OpenAI Moderation",actual,1)
+                if actual:
+                    charge(self.db,TEST_CHAT,kind,actual,date)
+                    total+=actual
+                if result[0]!="ERROR":
+                    return result[0],result[1],total,result[3]
+            return "ERROR","—",total,"Ліміт групи або доступні AI-моделі вичерпано чи тимчасово недоступні."
 
     async def classify_omni(self, payload, audit):
         key = (os.getenv("OPENAI_MODERATION_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
@@ -271,7 +310,7 @@ class SmartModeration:
         telegram_status, nebulla_level = "не перевірявся", "невідомо"
         try:
             payload, count = self.payload(m)
-            verdict, provider, tokens, reason = await self.classify(payload, audit)
+            verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto')
             if verdict == "INSULT" and (bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"]) if reported else self.enabled()):
                 from nebulla_admin_levels import LOCK, stored
                 async with LOCK:
