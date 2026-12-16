@@ -92,6 +92,8 @@ class SmartModeration:
         data = m.model_dump(mode="json", include=fields, by_alias=True, exclude_none=True)
         if m.reply_to_message:
             data["reply_to_message"] = m.reply_to_message.model_dump(mode="json", include=fields | {"text", "caption"}, by_alias=True, exclude_none=True)
+        if m.reply_to_message and (m.reply_to_message.voice or m.reply_to_message.video_note):
+            data["reply_to_message"]["text"] = self.MISSING_AUDIO
         data["text"] = text
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO smartmod_transcript VALUES (?,?,?,?)", (chat,m.message_id,json.dumps(data,ensure_ascii=False),int(time.time())))
@@ -122,38 +124,94 @@ class SmartModeration:
                 if key[0]==chat: self.cache.pop(key,None)
         return active
 
+    MISSING_AUDIO = "[Попереднє голосове або відеокружечок: транскрипція недоступна]"
+    MISSING_MESSAGE = "[Попереднє повідомлення: контекст недоступний]"
+
     @staticmethod
     def record(m):
         u = m.from_user
-        return (u.id if u and not m.sender_chat else None,
-                (m.text or m.caption or "")[:350],
+        uid = u.id if u and not m.sender_chat and not u.is_bot else None
+        text = m.text or m.caption or ""
+        if m.voice or m.video_note:
+            text = SmartModeration.MISSING_AUDIO
+        elif u and u.is_bot:
+            text = SmartModeration.MISSING_MESSAGE
+        elif not text:
+            text = SmartModeration.MISSING_MESSAGE
+        return (uid, text[:350],
                 m.reply_to_message.message_id if m.reply_to_message else None)
 
     def remember(self, m):
-        chat=m.chat.id
+        chat = m.chat.id
+        # Telegram truncates nested replies. Never erase an already known parent link.
+        def put(message):
+            key = (chat,message.message_id)
+            fresh = self.record(message)
+            old = self.cache.get(key)
+            if old and fresh[2] is None and old[2] is not None:
+                fresh = (fresh[0],fresh[1],old[2])
+            if old and fresh[1] in (self.MISSING_AUDIO,self.MISSING_MESSAGE) and old[1] not in (self.MISSING_AUDIO,self.MISSING_MESSAGE):
+                fresh = (old[0],old[1],fresh[2])
+            self.cache[key] = fresh
+            self.cache.move_to_end(key)
         if m.reply_to_message and m.reply_to_message.chat.id == chat:
-            r = m.reply_to_message
-            if (chat,r.message_id) not in self.cache:
-                self.cache[(chat,r.message_id)] = self.record(r)
-        self.cache[(chat,m.message_id)] = self.record(m)
-        self.cache.move_to_end((chat,m.message_id))
+            put(m.reply_to_message)
+        put(m)
         while len(self.cache) > 20000:
             self.cache.popitem(last=False)
+
+    def context_entry(self, chat, rid):
+        # Resolve original audio IDs AND IDs of bot transcript posts to the same author.
+        # Database lookup takes precedence over shallow Telegram reply objects.
+        source = self.transcript_target(chat,rid)
+        if source is None:
+            source = self.transcript_target(chat,rid,bot_post=True)
+        if source is not None:
+            uid, _, parent = self.record(source)
+            cached = self.cache.get((chat,source.message_id))
+            if parent is None and cached:
+                parent = cached[2]
+            text = source.text or ""
+            if len(text) > 1200:
+                text = text[:600] + " [частину транскрипції скорочено] " + text[-600:]
+            return source.message_id, (uid,text,parent)
+        return rid, self.cache.get((chat,rid))
+
+    def reply_chain(self, m):
+        chain = []
+        seen = {m.message_id}
+        rid = self.record(m)[2]
+        if rid is None:
+            cached = self.cache.get((m.chat.id,m.message_id))
+            if cached:
+                rid = cached[2]
+        while rid is not None and rid not in seen and len(chain) < MAX_REPLY_HISTORY:
+            canonical, entry = self.context_entry(m.chat.id,rid)
+            if canonical in seen:
+                break
+            seen.update((rid,canonical))
+            if entry is None:
+                chain.append((None,self.MISSING_MESSAGE,None))
+                break
+            chain.append(entry)
+            rid = entry[2]
+        return chain
+
+    async def wait_for_reply_transcripts(self, m):
+        # A nearby voice message may still be transcribing. Wait briefly, never
+        # trigger an extra audio API request and never delay indefinitely.
+        deadline = time.monotonic() + 3
+        while any(entry[1] == self.MISSING_AUDIO for entry in self.reply_chain(m)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(0.5,remaining))
 
     def payload(self, m, target_text=None):
         target = self.record(m)
         if target_text is not None:
             target = (target[0], target_text, target[2])
-        chain = []
-        seen = {m.message_id}
-        rid = target[2]
-        while rid is not None and rid not in seen and len(chain) < MAX_REPLY_HISTORY:
-            seen.add(rid)
-            entry = self.cache.get((m.chat.id,rid))
-            if entry is None:
-                break
-            chain.append(entry)
-            rid = entry[2]
+        chain = self.reply_chain(m)
         authors = {}
         def render(entry):
             uid, body, _ = entry
@@ -405,6 +463,7 @@ class SmartModeration:
         telegram_status, nebulla_level = "не перевірявся", "невідомо"
         applied = False
         try:
+            await self.wait_for_reply_transcripts(m)
             if transcript:
                 # Cover the full transcript in overlapping windows; only punish on a confirmed violation.
                 tokens = 0
