@@ -2047,8 +2047,12 @@ async def cloud_text_probe():
         logging.warning('Cloud probe failed: %s',type(e).__name__)
         return False
 
+from smart_moderation import SmartModeration
+smart_moderation = SmartModeration(bot, db, OWNER, text_charge, text_day)
+
 @dp.message(F.text,F.chat.type.in_({'group','supergroup','private'}))
 async def text_message(m:Message):
+    if await smart_moderation.inspect(m): return
     global load_count_wait
     if testing_enabled() and m.from_user and m.from_user.id==OWNER and m.chat.type=='private' and load_count_wait:
         if not (m.text or '').isdigit() or not 1<=int(m.text)<=100: return await m.reply('Введи число від 1 до 100.')
