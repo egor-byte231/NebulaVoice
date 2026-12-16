@@ -573,7 +573,7 @@ class MiniApp:
         from smart_moderation import TEST_CHAT as SMART_CHAT, SMART_DEFAULTS
         if action=='set' and key in SMART_DEFAULTS:
             if readonly or chat!=SMART_CHAT: raise web.HTTPForbidden()
-            if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440): raise web.HTTPBadRequest()
+            if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440) or (key=='smartmod_threshold' and not 10<=value<=100): raise web.HTTPBadRequest()
         if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
             return await handle(self.bot, chat, payload, uid)
