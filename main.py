@@ -291,15 +291,17 @@ install_rp(dp)
 from collections import deque
 _chat_manager_flood={}
 _chat_manager_albums={}
-from smart_moderation import SmartModeration
-smart_moderation = SmartModeration(bot, db, OWNER,
-    lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
-    lambda: text_day())
+# Initialize the optional pilot only after the database and startup are ready.
+smart_moderation = None
 
 @dp.message.outer_middleware()
 async def smart_moderation_middleware(handler,event,data):
-    if isinstance(event, Message) and await smart_moderation.inspect(event):
-        return
+    if smart_moderation is not None and isinstance(event, Message):
+        try:
+            if await smart_moderation.inspect(event):
+                return
+        except Exception:
+            logging.exception('Smart moderation middleware failed')
     return await handler(event,data)
 
 @dp.message.outer_middleware()
@@ -10464,6 +10466,16 @@ async def main():
         raise
     cloud_ready=True
     history_session=session
+    global smart_moderation
+    try:
+        from smart_moderation import SmartModeration
+        smart_moderation = SmartModeration(bot, db, OWNER,
+            lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
+            text_day)
+        logging.info('Smart moderation pilot initialized')
+    except Exception:
+        smart_moderation = None
+        logging.exception('Smart moderation pilot unavailable; continuing normal bot startup')
     global history_privacy
     try:
         me=await bot.get_me()
