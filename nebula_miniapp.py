@@ -575,7 +575,7 @@ class MiniApp:
             if readonly or chat!=SMART_CHAT: raise web.HTTPForbidden()
             if (await self.bot.get_chat_member(chat,uid)).status!='creator': raise web.HTTPForbidden()
             if key=='smartmod_enabled' and (type(value) is not int or value not in (0,1)): raise web.HTTPBadRequest()
-            if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440) or (key=='smartmod_threshold' and not 10<=value<=100): raise web.HTTPBadRequest()
+            if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440): raise web.HTTPBadRequest()
         if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
             return await handle(self.bot, chat, payload, uid)
