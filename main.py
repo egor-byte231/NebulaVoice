@@ -291,6 +291,17 @@ install_rp(dp)
 from collections import deque
 _chat_manager_flood={}
 _chat_manager_albums={}
+from smart_moderation import SmartModeration
+smart_moderation = SmartModeration(bot, db, OWNER,
+    lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
+    lambda: text_day())
+
+@dp.message.outer_middleware()
+async def smart_moderation_middleware(handler,event,data):
+    if isinstance(event, Message) and await smart_moderation.inspect(event):
+        return
+    return await handler(event,data)
+
 @dp.message.outer_middleware()
 async def call_activity_middleware(handler,event,data):
     if isinstance(event, Message) and event.new_chat_members:
