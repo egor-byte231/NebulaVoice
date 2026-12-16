@@ -1,6 +1,7 @@
 """Opt-in contextual moderation pilot. No application daily quota."""
 import asyncio
 import datetime
+import html
 import json
 import logging
 import os
@@ -78,7 +79,7 @@ class SmartModeration:
             return {"author": author, "text": body}
         return json.dumps({"target": render(target), "reply_history": [render(x) for x in reversed(chain)]}, ensure_ascii=False), len(chain)
 
-    async def classify(self, payload):
+    async def classify(self, payload, audit):
         errors = []
         async with self.slots:
             for name, env, url, model in ROUTES:
@@ -92,8 +93,11 @@ class SmartModeration:
                         "max_tokens": 256, "temperature": 0}
                     if name.startswith("Groq"):
                         body["reasoning_effort"] = "low"
+                    attempt = {"route": name, "model": model, "response": "No response"}
+                    audit.append(attempt)
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18)) as s:
                         async with s.post(url, headers={"Authorization": "Bearer " + key}, json=body, allow_redirects=False) as r:
+                            attempt["response"] = f"HTTP {r.status}"
                             if r.status != 200:
                                 errors.append(f"{name}: HTTP {r.status}")
                                 try:
@@ -106,7 +110,9 @@ class SmartModeration:
                     tokens = (data.get("usage") or {}).get("total_tokens")
                     if self.charge and self.day:
                         self.charge(self.day(), "Moderation " + name, tokens if isinstance(tokens, int) and tokens >= 0 else 0, 1)
-                    verdict = (data["choices"][0]["message"]["content"] or "").strip().upper()
+                    raw_response = data["choices"][0]["message"]["content"]
+                    attempt["response"] = raw_response if isinstance(raw_response, str) else repr(raw_response)
+                    verdict = (raw_response or "").strip().upper()
                     if verdict in {"JOKE", "INSULT", "NEUTRAL", "UNCERTAIN"}:
                         return verdict, name, tokens
                     errors.append(name + ": invalid verdict")
@@ -123,7 +129,7 @@ class SmartModeration:
             if command == "/smartmod_status":
                 return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
             if command == "/smartmod_on":
-                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply передаються зовнішнім AI API без імен/ID авторів. Власник бота отримує журнал рішень. Явна образа — мут 1 хв; сумнів — без покарання. /smartmod_off — вимкнути.")
+                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply передаються зовнішнім AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, промптом, контекстом reply та відповідями моделей. Явна образа — мут 1 хв; сумнів — без покарання. /smartmod_off — вимкнути.")
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,1)", (TEST_CHAT,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,0)", (TEST_CHAT,))
@@ -146,12 +152,14 @@ class SmartModeration:
         self.remember(m)
         normalized = unicodedata.normalize("NFKC", raw).casefold()
         normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
-        if not raw or raw.startswith("/") or not TRIGGER.search(normalized):
+        triggers = list(dict.fromkeys(match.group(0) for match in TRIGGER.finditer(normalized)))
+        if not raw or raw.startswith("/") or not triggers:
             return False
         verdict, provider, tokens, count, action = "ERROR", "—", None, 0, "Без покарання"
+        payload, audit = "", []
         try:
             payload, count = self.payload(m)
-            verdict, provider, tokens = await self.classify(payload)
+            verdict, provider, tokens = await self.classify(payload, audit)
             if verdict == "INSULT" and self.enabled():
                 member = await self.bot.get_chat_member(TEST_CHAT, m.from_user.id)
                 if member.status == "member":
@@ -169,11 +177,36 @@ class SmartModeration:
             action = "Без нового покарання: " + type(e).__name__
         finally:
             try:
-                await self.bot.send_message(self.owner,
+                summary = (
                     f"🧪 AI-модерація Nebulla\nГрупа: {TEST_CHAT}\nАвтор ID: {m.from_user.id}\n"
                     f"Повідомлення: https://t.me/c/3926014033/{m.message_id}\n"
                     f"Результат: {verdict}\nДія: {action}\nМодель/маршрут: {provider}\n"
-                    f"Reply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}", parse_mode=None)
+                    f"Reply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
+                details = (
+                    "Тригери (нормалізовані): " + ", ".join(triggers) +
+                    "\n\nСистемний промпт:\n" + PROMPT +
+                    "\n\nКонтекст запиту (user):\n" + (payload or "Не сформовано") +
+                    "\n\nВідповіді API:\n" +
+                    (json.dumps(audit, ensure_ascii=False, indent=2) if audit else "Запит не відправлено") +
+                    "\n\nПідсумковий результат: " + verdict + "\nФактична дія: " + action)
+                # Split before HTML escaping, staying below Telegram's UTF-16 text limit.
+                # Each chunk gets its own expandable quote; no keys or headers are logged.
+                chunks = []
+                chunk, units = [], 0
+                for char in details:
+                    width = 2 if ord(char) > 0xFFFF else 1
+                    if units + width > 2600:
+                        chunks.append("".join(chunk))
+                        chunk, units = [], 0
+                    chunk.append(char)
+                    units += width
+                if chunk:
+                    chunks.append("".join(chunk))
+                for i, part in enumerate(chunks):
+                    prefix = summary if i == 0 else f"🧪 Деталі AI-модерації {m.message_id} ({i+1}/{len(chunks)})"
+                    await self.bot.send_message(self.owner,
+                        html.escape(prefix) + "\n<blockquote expandable>" + html.escape(part) + "</blockquote>",
+                        parse_mode="HTML")
             except Exception as e:
                 logging.warning("Smart moderation owner log: %s", type(e).__name__)
         return False
