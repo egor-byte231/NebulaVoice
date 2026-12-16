@@ -138,15 +138,39 @@ class SmartModeration:
             self.db.commit()
         except Exception as e:
             logging.warning("Smart moderation control: %s", type(e).__name__)
+            try:
+                await m.reply("SmartMod: помилка перевірки прав або налаштувань: " + type(e).__name__)
+            except Exception:
+                logging.warning("SmartMod command reply failed")
 
     async def inspect(self, m):
-        if m.chat.id != TEST_CHAT or not m.from_user or m.from_user.is_bot or m.sender_chat:
-            return False
         raw = m.text or ""
-        cmd = raw.split(maxsplit=1)[0].split("@")[0].lower() if raw.strip() else ""
-        if cmd in {"/smartmod_on", "/smartmod_off", "/smartmod_status"}:
+        cmd = raw.strip().split(maxsplit=1)[0].split("@")[0].lower() if raw.strip() else ""
+        if cmd in {"/smartmod_on", "/smartmod_off", "/smartmod_status", "/smartmod_diag"}:
+            if m.chat.type not in ("group", "supergroup"):
+                if m.from_user and m.from_user.id == self.owner:
+                    await m.reply("SmartMod завантажено. Тестова група: " + str(TEST_CHAT) +
+                                  "\nСтан: " + ("ON" if self.enabled() else "OFF"))
+                    return True
+                return False
+            if m.chat.id != TEST_CHAT:
+                if m.from_user and m.from_user.id == self.owner:
+                    await m.reply(f"SmartMod: інший чат. Фактичний ID: {m.chat.id}; очікуваний: {TEST_CHAT}.")
+                    return True
+                return False
+            if not m.from_user or m.sender_chat or m.from_user.is_bot:
+                await m.reply("SmartMod: надішліть команду від особистого акаунта, не анонімно.")
+                return True
+            if cmd == "/smartmod_diag":
+                if m.from_user.id == self.owner:
+                    await m.reply(f"SmartMod завантажено. ID: {m.chat.id}; стан: {self.enabled()}; "
+                                  + "API: " + ", ".join(name for name, env, _, _ in ROUTES if os.getenv(env)) )
+                    return True
+                cmd = "/smartmod_status"
             await self.control(m, cmd)
             return True
+        if m.chat.id != TEST_CHAT or not m.from_user or m.from_user.is_bot or m.sender_chat:
+            return False
         if not self.enabled():
             return False
         self.remember(m)
