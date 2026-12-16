@@ -4312,6 +4312,16 @@ async def deliver_transcript(m,status,result,voice_question=None):
                 else: raise
         else: sent=await bot.send_message(text=body,parse_mode='HTML',reply_markup=keyboard,**target)
         deletion_watch_track(m,sent,'Голосове повідомлення' if m.voice else 'Відеокружечок')
+        if smart_moderation is not None and result.strip() not in ('Мовлення не виявлено',UNRECOGNIZABLE_AUDIO):
+            try:
+                smart_moderation.remember_transcript(m,result,sent.message_id)
+            except Exception:
+                logging.exception('SmartMod transcript registration failed')
+    if chunks and smart_moderation is not None and result.strip() not in ('Мовлення не виявлено',UNRECOGNIZABLE_AUDIO):
+        try:
+            await smart_moderation.inspect_transcript(m)
+        except Exception:
+            logging.exception('SmartMod transcript moderation failed')
     if chunks: overview_add(m,voices=int(bool(m.voice)),circles=int(bool(m.video_note)))
     if chunks: await miniapp.record(m,'audio',result)
     if chunks: await record_server_result(m,'audio' if m.voice else 'video')
