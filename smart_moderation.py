@@ -236,30 +236,64 @@ class SmartModeration:
         verdict, provider, tokens, count, action = "ERROR", "—", None, 0, "Без покарання"
         payload, audit = "", []
         reason = "Аналіз не завершено."
+        telegram_status, nebulla_level = "не перевірявся", "невідомо"
         try:
             payload, count = self.payload(m)
             verdict, provider, tokens, reason = await self.classify(payload, audit)
             if verdict == "INSULT" and self.enabled():
                 member = await self.bot.get_chat_member(TEST_CHAT, m.from_user.id)
-                if member.status == "member":
-                    await self.bot.restrict_chat_member(
-                        TEST_CHAT, m.from_user.id,
-                        permissions=ChatPermissions(can_send_messages=False, can_send_audios=False,
+                status = str(getattr(member.status, "value", member.status))
+                telegram_status = status
+                try:
+                    from nebulla_admin_levels import stored
+                    nebulla_level = stored(self.db, m.from_user.id, TEST_CHAT)
+                except Exception:
+                    logging.exception("SmartMod internal rank lookup failed")
+                if status in ("administrator", "creator"):
+                    action = "Без покарання: адміністратор або власник Telegram"
+                elif status == "restricted" and not getattr(member, "is_member", False):
+                    action = "Без покарання: користувач не є учасником групи"
+                elif status == "restricted" and not getattr(member, "can_send_messages", False):
+                    action = "Без нового покарання: вже діє обмеження на повідомлення"
+                elif status in ("member", "restricted"):
+                    own = await self.bot.get_chat_member(TEST_CHAT, self.bot.id)
+                    if own.status != "creator" and (own.status != "administrator" or not getattr(own, "can_restrict_members", False)):
+                        action = "Без покарання: бот не має права обмежувати учасників"
+                    else:
+                        # Do not shorten existing sanctions. A normal one-minute mute
+                        # is applied only if there are no other custom restrictions to preserve.
+                        permissions = ChatPermissions(can_send_messages=False, can_send_audios=False,
                             can_send_documents=False, can_send_photos=False, can_send_videos=False,
                             can_send_video_notes=False, can_send_voice_notes=False, can_send_polls=False,
-                            can_send_other_messages=False, can_add_web_page_previews=False),
-                        until_date=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=60))
-                    action = "Мут 1 хв"
+                            can_send_other_messages=False, can_add_web_page_previews=False)
+                        deadline = datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=60)
+                        if status == "restricted":
+                            group = await self.bot.get_chat(TEST_CHAT)
+                            defaults = group.permissions
+                            custom = defaults is None or any(
+                                bool(getattr(member, field, False)) != bool(getattr(defaults, field, False))
+                                for field in ChatPermissions.model_fields)
+                            if custom:
+                                action = "Без нового покарання: наявні індивідуальні обмеження, які не можна безпечно замінити"
+                            else:
+                                ok = await self.bot.restrict_chat_member(TEST_CHAT, m.from_user.id,
+                                    permissions=permissions, until_date=deadline)
+                                action = "Мут 1 хв" if ok else "Telegram не підтвердив мут"
+                        else:
+                            ok = await self.bot.restrict_chat_member(TEST_CHAT, m.from_user.id,
+                                permissions=permissions, until_date=deadline)
+                            action = "Мут 1 хв" if ok else "Telegram не підтвердив мут"
                 else:
-                    action = "Без покарання: адміністратор або вже обмежений/відсутній"
+                    action = "Без покарання: статус Telegram " + status
         except Exception as e:
             action = "Без нового покарання: " + type(e).__name__
+            logging.exception("Smart moderation punishment failed")
         finally:
             try:
                 summary = (
                     f"🧪 AI-модерація Nebulla\nГрупа: {TEST_CHAT}\nАвтор ID: {m.from_user.id}\n"
                     f"Повідомлення: https://t.me/c/3926014033/{m.message_id}\n"
-                    f"Результат: {verdict}\nПояснення: {reason}\nДія: {action}\nМодель/маршрут: {provider}\n"
+                    f"Результат: {verdict}\nПояснення: {reason}\nДія: {action}\nСтатус Telegram: {telegram_status}\nРівень Nebulla: {nebulla_level}\nМодель/маршрут: {provider}\n"
                     f"Reply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
                 details = (
                     "Тригери (нормалізовані): " + ", ".join(triggers) +
