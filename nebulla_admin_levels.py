@@ -365,6 +365,8 @@ async def command_gate(handler,event,data):
     if not enabled(event.chat.id) or event.chat.type not in ('group','supergroup') or not event.text: return await handler(event,data)
     key=command_key(event.text)
     if key is None: return await handler(event,data)
+    # SmartMod owns report commands, including when its report switch is off.
+    if key=='!репорт': return await handler(event,data)
     if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
