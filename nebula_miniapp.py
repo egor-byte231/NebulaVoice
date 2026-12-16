@@ -570,6 +570,10 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
+        from smart_moderation import TEST_CHAT as SMART_CHAT, SMART_DEFAULTS
+        if action=='set' and key in SMART_DEFAULTS:
+            if readonly or chat!=SMART_CHAT: raise web.HTTPForbidden()
+            if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440): raise web.HTTPBadRequest()
         if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
             return await handle(self.bot, chat, payload, uid)
@@ -647,8 +651,11 @@ class MiniApp:
                 c.execute('ALTER TABLE chat_manager_log ADD COLUMN actor TEXT')
             defaults={'welcome_enabled':1,'join_notice_enabled':1,'audio_min':0,'welcome_text':'','welcome_topic':0,'welcome_photo':'','welcome_button_text':'','welcome_button_url':'','antispam':0,'antiads':0,'ad_platforms':'telegram,discord','spam_rate':5,'spam_seconds':10,'spam_mute_minutes':1,'ads_warn_limit':3,'ads_mute_minutes':10}
             defaults.update(protection.DEFAULTS)
+            if chat==SMART_CHAT: defaults.update(SMART_DEFAULTS)
             if action=='set':
-                if key in protection.DEFAULTS:
+                if key in SMART_DEFAULTS and chat==SMART_CHAT:
+                    c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
+                elif key in protection.DEFAULTS:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)', (chat, key, str(value)))
                 elif key in ('ai_reply','ai_voice') and type(value) is bool:
                     kind=key.removeprefix('ai_')
