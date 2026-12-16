@@ -11,7 +11,7 @@ import unicodedata
 from collections import OrderedDict
 
 import aiohttp
-from aiogram.types import ChatPermissions
+from aiogram.types import ChatPermissions, Message
 
 TEST_CHAT = -1003926014033
 SMART_DEFAULTS = {"smartmod_action": 1, "smartmod_minutes": 15, "smartmod_report": 1}
@@ -76,7 +76,42 @@ class SmartModeration:
         self.checked = OrderedDict()
         self.rights_notices = OrderedDict()
         self.db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS smartmod_transcript (chat INTEGER, source INTEGER, data TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(chat,source))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS smartmod_transcript_post (chat INTEGER, post INTEGER, source INTEGER NOT NULL, PRIMARY KEY(chat,post))")
         self.db.commit()
+
+    def remember_transcript(self, m, text, post_id):
+        if m.chat.type not in ("group", "supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
+            return False
+        chat = m.chat.id
+        if not (self.enabled(chat) or smart_settings(self.db, chat)["smartmod_report"]):
+            return False
+        if not text.strip():
+            return False
+        fields = {"message_id", "date", "chat", "from_user", "message_thread_id", "is_topic_message"}
+        data = m.model_dump(mode="json", include=fields, by_alias=True, exclude_none=True)
+        if m.reply_to_message:
+            data["reply_to_message"] = m.reply_to_message.model_dump(mode="json", include=fields | {"text", "caption"}, by_alias=True, exclude_none=True)
+        data["text"] = text
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO smartmod_transcript VALUES (?,?,?,?)", (chat,m.message_id,json.dumps(data,ensure_ascii=False),int(time.time())))
+            self.db.execute("INSERT OR REPLACE INTO smartmod_transcript_post VALUES (?,?,?)", (chat,post_id,m.message_id))
+            self.db.execute("DELETE FROM smartmod_transcript WHERE created<?", (int(time.time())-30*86400,))
+            self.db.execute("DELETE FROM smartmod_transcript WHERE rowid IN (SELECT rowid FROM smartmod_transcript ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 20000)")
+            self.db.execute("DELETE FROM smartmod_transcript_post WHERE NOT EXISTS (SELECT 1 FROM smartmod_transcript t WHERE t.chat=smartmod_transcript_post.chat AND t.source=smartmod_transcript_post.source)")
+        return True
+
+    def transcript_target(self, chat, message_id, bot_post=False):
+        if bot_post:
+            row = self.db.execute("SELECT t.data FROM smartmod_transcript_post p JOIN smartmod_transcript t ON t.chat=p.chat AND t.source=p.source WHERE p.chat=? AND p.post=? AND t.created>=?", (chat,message_id,int(time.time())-30*86400)).fetchone()
+        else:
+            row = self.db.execute("SELECT data FROM smartmod_transcript WHERE chat=? AND source=? AND created>=?", (chat,message_id,int(time.time())-30*86400)).fetchone()
+        return Message.model_validate(json.loads(row[0]),context={"bot":self.bot}) if row else None
+
+    async def inspect_transcript(self, m):
+        target = self.transcript_target(m.chat.id,m.message_id)
+        if target is not None:
+            await self.inspect(target, transcript=True)
 
     def enabled(self, chat=None):
         if chat is None:
@@ -105,8 +140,10 @@ class SmartModeration:
         while len(self.cache) > 20000:
             self.cache.popitem(last=False)
 
-    def payload(self, m):
+    def payload(self, m, target_text=None):
         target = self.record(m)
+        if target_text is not None:
+            target = (target[0], target_text, target[2])
         chain = []
         seen = {m.message_id}
         rid = target[2]
@@ -262,11 +299,11 @@ class SmartModeration:
             except Exception:
                 logging.warning("SmartMod command reply failed")
 
-    async def inspect(self, m):
+    async def inspect(self, m, transcript=False):
         chat=m.chat.id
         raw = m.text or ""
         cmd = raw.strip().split(maxsplit=1)[0].split("@")[0].lower() if raw.strip() else ""
-        if cmd in {"/smartmod_on", "/smartmod_off", "/smartmod_status", "/smartmod_diag"}:
+        if not transcript and cmd in {"/smartmod_on", "/smartmod_off", "/smartmod_status", "/smartmod_diag"}:
             if m.chat.type not in ("group", "supergroup"):
                 if m.from_user and m.from_user.id == self.owner and cmd=="/smartmod_diag":
                     await m.reply("SmartMod завантажено для всіх груп.")
@@ -285,7 +322,7 @@ class SmartModeration:
             return True
         if m.chat.type not in ("group","supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
-        reported = cmd in ("/report", "репорт", "!репорт")
+        reported = not transcript and cmd in ("/report", "репорт", "!репорт")
         automatic = self.enabled(chat)
         report_enabled = bool(smart_settings(self.db, chat)["smartmod_report"])
         if reported and not report_enabled:
@@ -299,8 +336,15 @@ class SmartModeration:
         reporter = m if reported else None
         if reported:
             target = m.reply_to_message
+            if target and target.chat.id == chat and target.from_user:
+                if target.from_user.id == self.bot.id:
+                    target = self.transcript_target(chat,target.message_id,bot_post=True)
+                    transcript = target is not None
+                elif target.voice or target.video_note:
+                    target = self.transcript_target(chat,target.message_id)
+                    transcript = target is not None
             if not target or target.chat.id != chat or not target.from_user or target.from_user.is_bot or target.sender_chat or not (target.text or target.caption):
-                await m.reply("Відповідай командою /report або репорт на текстове повідомлення учасника.")
+                await m.reply("Відповідай командою /report або репорт на текст учасника чи доступну транскрипцію голосового повідомлення.")
                 return True
             # Telegram owners/admins are immune; never publish AI reasons about them.
             try:
@@ -321,7 +365,7 @@ class SmartModeration:
             normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
             normalized = normalized.replace('’', "'").replace('ʼ', "'").replace('`', "'")
             triggers = list(dict.fromkeys(match.group(0) for pattern in (EXPANDED_TRIGGER, TRIGGER) for match in pattern.finditer(normalized)))
-            if not raw or raw.startswith("/") or not triggers:
+            if not raw or (not transcript and raw.startswith("/")) or not triggers:
                 return False
         mid = (chat,m.message_id)
         if mid in self.inflight:
@@ -361,8 +405,23 @@ class SmartModeration:
         telegram_status, nebulla_level = "не перевірявся", "невідомо"
         applied = False
         try:
-            payload, count = self.payload(m)
-            verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto',chat)
+            if transcript:
+                # Cover the full transcript in overlapping windows; only punish on a confirmed violation.
+                tokens = 0
+                outcomes = []
+                for start in range(0,len(raw),800):
+                    payload, count = self.payload(m,raw[max(0,start-200):start+800])
+                    v,p,t,r = await self.classify(payload,audit,'report' if reported else 'auto',chat)
+                    tokens += t or 0
+                    outcomes.append((v,p,r))
+                    if v == "INSULT":
+                        break
+                    if v == "ERROR":
+                        break
+                verdict,provider,reason = next((x for x in outcomes if x[0]=="INSULT"), next((x for x in outcomes if x[0]=="ERROR"), next((x for x in outcomes if x[0]=="UNCERTAIN"),outcomes[-1])))
+            else:
+                payload, count = self.payload(m)
+                verdict, provider, tokens, reason = await self.classify(payload, audit, 'report' if reported else 'auto',chat)
             if verdict == "INSULT" and reported and previous and previous[5]:
                 action = "Повторне покарання не застосовано. Попередня дія: " + previous[2]
             elif verdict == "INSULT" and (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
