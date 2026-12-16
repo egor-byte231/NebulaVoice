@@ -14,7 +14,7 @@ import aiohttp
 from aiogram.types import ChatPermissions
 
 TEST_CHAT = -1003926014033
-SMART_DEFAULTS = {"smartmod_action": 1, "smartmod_minutes": 15}
+SMART_DEFAULTS = {"smartmod_action": 1, "smartmod_minutes": 15, "smartmod_threshold": 30}
 # 1=mute, 2=temporary ban, 3=warning only (no restriction).
 def smart_settings(db, chat):
     db.execute("CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))")
@@ -24,7 +24,7 @@ def smart_settings(db, chat):
         if row:
             try:
                 value = int(row[0])
-                if (key == "smartmod_action" and value in (1,2,3)) or (key == "smartmod_minutes" and 1 <= value <= 1440):
+                if (key == "smartmod_action" and value in (1,2,3)) or (key == "smartmod_minutes" and 1 <= value <= 1440) or (key == "smartmod_threshold" and 10 <= value <= 100):
                     result[key] = value
             except (TypeError, ValueError):
                 pass
@@ -127,13 +127,19 @@ class SmartModeration:
             score = max(target["category_scores"].values())
             flagged = any(target["categories"].values())
             history_flagged = bool(baseline and any(baseline["categories"].values()))
-            # Conservative pilot: only actual harassment flags can trigger punishment.
-            # The score is not a calibrated probability of hostile intent.
-            if flagged and not history_flagged:
-                return "INSULT", "OpenAI Moderation", 0, f"OpenAI позначила контекст як переслідування/образу (оцінка {score:.1%})."
-            if flagged and history_flagged:
-                return "UNCERTAIN", "OpenAI Moderation", 0, "Образливість є і в попередніх репліках; автора порушення не встановлено."
-            return "UNCERTAIN", "OpenAI Moderation", 0, f"OpenAI не позначила образу (оцінка {score:.1%}); автоматичного покарання немає."
+            history_score = max(baseline["category_scores"].values()) if baseline else 0.0
+            threshold = smart_settings(self.db, TEST_CHAT)["smartmod_threshold"] / 100
+            # Experimental local policy, not a probability or an official OpenAI threshold.
+            # Avoid attributing toxicity already present in the reply history to the target.
+            attempt["policy"] = {"punishment_threshold": threshold, "low_threshold": threshold / 2,
+                                 "history_score": history_score, "minimum_increase": threshold / 2}
+            if score >= threshold or flagged:
+                if history_flagged or history_score >= threshold or score - history_score < threshold / 2:
+                    return "UNCERTAIN", "OpenAI Moderation", 0, "Контекст уже містить образливість або приріст оцінки недостатній; автора порушення не встановлено."
+                return "INSULT", "OpenAI Moderation", 0, f"Оцінка образливості OpenAI {score:.1%}; поріг Nebulla {threshold:.0%}, попередні репліки {history_score:.2%}."
+            if score < threshold / 2:
+                return "NEUTRAL", "OpenAI Moderation", 0, f"Оцінка OpenAI {score:.1%} нижча за зону сумніву."
+            return "UNCERTAIN", "OpenAI Moderation", 0, f"Оцінка OpenAI {score:.1%} у зоні сумніву; автоматичного покарання немає."
         except Exception as e:
             attempt["response"] = type(e).__name__
             return "ERROR", "OpenAI Moderation", None, "Не вдалося отримати коректну оцінку OpenAI."
@@ -146,7 +152,7 @@ class SmartModeration:
             if command == "/smartmod_status":
                 return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
             if command == "/smartmod_on":
-                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply перевіряє тільки OpenAI Moderation. Дані передаються OpenAI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Позначена OpenAI образа — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
+                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply перевіряє тільки OpenAI Moderation. Дані передаються OpenAI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,1)", (TEST_CHAT,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,0)", (TEST_CHAT,))
