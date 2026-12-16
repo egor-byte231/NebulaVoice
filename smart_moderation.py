@@ -14,7 +14,7 @@ import aiohttp
 from aiogram.types import ChatPermissions
 
 TEST_CHAT = -1003926014033
-SMART_DEFAULTS = {"smartmod_action": 1, "smartmod_minutes": 15}
+SMART_DEFAULTS = {"smartmod_action": 1, "smartmod_minutes": 15, "smartmod_report": 1}
 OMNI_THRESHOLD = 0.30
 MAX_REPLY_HISTORY = 6
 # 1=mute, 2=temporary ban, 3=warning only (no restriction).
@@ -26,7 +26,7 @@ def smart_settings(db, chat):
         if row:
             try:
                 value = int(row[0])
-                if (key == "smartmod_action" and value in (1,2,3)) or (key == "smartmod_minutes" and 1 <= value <= 1440):
+                if (key == "smartmod_action" and value in (1,2,3)) or (key == "smartmod_minutes" and 1 <= value <= 1440) or (key == "smartmod_report" and value in (0,1)):
                     result[key] = value
             except (TypeError, ValueError):
                 pass
@@ -65,7 +65,7 @@ class SmartModeration:
 
     def enabled(self):
         active = smart_enabled(self.db, TEST_CHAT)
-        if not active:
+        if not active and not smart_settings(self.db, TEST_CHAT)["smartmod_report"]:
             self.cache.clear()
         return active
 
@@ -185,8 +185,9 @@ class SmartModeration:
                 set_smart_enabled(self.db, TEST_CHAT, 1)
             else:
                 set_smart_enabled(self.db, TEST_CHAT, 0)
-                self.cache.clear()
-                await m.reply("AI-модерацію вимкнено, кеш reply очищено.")
+                if not smart_settings(self.db, TEST_CHAT)["smartmod_report"]:
+                    self.cache.clear()
+                await m.reply("Автоматичну AI-модерацію вимкнено. Репорти мають окремий перемикач.")
             self.db.commit()
         except Exception as e:
             logging.warning("Smart moderation control: %s", type(e).__name__)
@@ -224,12 +225,16 @@ class SmartModeration:
         if m.chat.id != TEST_CHAT or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
         reported = cmd in ("/report", "репорт")
-        if not self.enabled():
-            if reported:
-                await m.reply("AI-модерацію вимкнено в цьому чаті.")
-                return True
+        automatic = self.enabled()
+        report_enabled = bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"])
+        if reported and not report_enabled:
+            await m.reply("Репорти вимкнено в налаштуваннях чату.")
+            return True
+        if not automatic and not report_enabled:
             return False
         self.remember(m)
+        if not reported and not automatic:
+            return False
         reporter = m if reported else None
         if reported:
             target = m.reply_to_message
@@ -246,12 +251,14 @@ class SmartModeration:
             m = target
             self.remember(m)
             raw = m.text or m.caption or ""
-        normalized = unicodedata.normalize("NFKC", raw).casefold()
-        normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
-        normalized = normalized.replace('’', "'").replace('ʼ', "'").replace('`', "'")
-        triggers = list(dict.fromkeys(match.group(0) for pattern in (EXPANDED_TRIGGER, TRIGGER) for match in pattern.finditer(normalized)))
-        if not raw or (not reported and (raw.startswith("/") or not triggers)):
-            return False
+        triggers = []
+        if not reported:
+            normalized = unicodedata.normalize("NFKC", raw).casefold()
+            normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+            normalized = normalized.replace('’', "'").replace('ʼ', "'").replace('`', "'")
+            triggers = list(dict.fromkeys(match.group(0) for pattern in (EXPANDED_TRIGGER, TRIGGER) for match in pattern.finditer(normalized)))
+            if not raw or raw.startswith("/") or not triggers:
+                return False
         mid = m.message_id
         if mid in self.inflight or (mid in self.checked and (not reported or self.checked[mid][0] == "INSULT" or time.monotonic()-self.checked[mid][1] < 60)):
             if reporter:
@@ -265,11 +272,11 @@ class SmartModeration:
         try:
             payload, count = self.payload(m)
             verdict, provider, tokens, reason = await self.classify(payload, audit)
-            if verdict == "INSULT" and self.enabled():
+            if verdict == "INSULT" and (bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"]) if reported else self.enabled()):
                 from nebulla_admin_levels import LOCK, stored
                 async with LOCK:
-                    if not self.enabled():
-                        action = "Без покарання: AI-модерацію вимкнено"
+                    if not (bool(smart_settings(self.db, TEST_CHAT)["smartmod_report"]) if reported else self.enabled()):
+                        action = "Без покарання: відповідний режим модерації вимкнено"
                         return bool(reporter)
                     member = await self.bot.get_chat_member(TEST_CHAT, m.from_user.id)
                     status = str(getattr(member.status, "value", member.status))
@@ -349,7 +356,7 @@ class SmartModeration:
                     f"Результат: {verdict}\nПояснення: {reason}\nДія: {action}\nСтатус Telegram: {telegram_status}\nРівень Nebulla: {nebulla_level}\nМодель/маршрут: {provider}\n"
                     f"Джерело: {'репорт' if reported else 'автоматична перевірка'}\nReply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
                 details = (
-                    "Тригери (нормалізовані): " + ", ".join(triggers) +
+                    "Тригери (нормалізовані): " + ("не перевірялись — прямий репорт" if reported else ", ".join(triggers)) +
                     "\n\nСистемний промпт: див. запис Inferway, якщо використовувався; Omni не підтримує промпти." +
                     "\n\nКонтекст запиту (user):\n" + (payload or "Не сформовано") +
                     "\n\nВідповіді API:\n" +
