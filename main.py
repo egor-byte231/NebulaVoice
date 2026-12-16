@@ -8696,7 +8696,15 @@ def limit_text(chat):
     reset=(now+datetime.timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
     minutes=int((reset-now).total_seconds()/60)
     tariff='Premium' if premium_until(chat)>time.time() else 'Free'
-    return f'📊 Ліміт ШІ — {tariff}\n\nВикористано: {used:,} / {limit:,}\nЗарезервовано: {reserved:,}\nЗалишилося: {left:,} токенів\n'+ '█'*filled+'░'*(10-filled)+f' {pct:.1f}%\n\nСкидання через {minutes//60} г {minutes%60} хв (00:00 UTC)\nОблік сумарний для всіх API.'.replace(',', ' ')
+    body=f'📊 Ліміт ШІ — {tariff}\n\nВикористано: {used:,} / {limit:,}\nЗарезервовано: {reserved:,}\nЗалишилося: {left:,} токенів\n'+ '█'*filled+'░'*(10-filled)+f' {pct:.1f}%\n\nСкидання через {minutes//60} г {minutes%60} хв (00:00 UTC)\nОблік сумарний для всіх API.'.replace(',', ' ')
+    if chat<0:
+        from smartmod_budget import snapshot
+        quotas=snapshot(db,chat,tariff=='Premium',text_day())
+        for kind,label in (('auto','AI-модерація'),('report','Репорти')):
+            q=quotas[kind]
+            body+=f"\n\n{label}\nВикористано: {q['used']:,} / {q['limit']:,}\nЗалишилося: {q['remaining']:,} токенів".replace(',',' ')
+        body+=f"\n\nЗагальний денний ліміт: {limit+sum(q['limit'] for q in quotas.values()):,}".replace(',',' ')
+    return body
 
 async def send_miniapp_group_limit(chat, user):
     name = html.escape(user.get('full_name') or ' '.join(
@@ -10554,7 +10562,7 @@ async def main():
         from smart_moderation import SmartModeration
         smart_moderation = SmartModeration(bot, db, OWNER,
             lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
-            text_day)
+            text_day, is_premium=lambda chat: premium_until(chat)>time.time())
         logging.info('Smart moderation pilot initialized')
     except Exception:
         smart_moderation = None
