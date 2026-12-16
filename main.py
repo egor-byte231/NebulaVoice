@@ -4810,7 +4810,7 @@ def load_menu():
     if load_config['mode']=='selected':
         for i,name in enumerate(load_names()):
             rows.append([InlineKeyboardButton(text=('✓ ' if name in load_config['routes'] else '')+name,callback_data='owner:load:r:'+str(i))])
-    rows.extend([[InlineKeyboardButton(text='⚡ Запустити реальні запити',callback_data='owner:load:run')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]])
+    rows.extend([[InlineKeyboardButton(text='⚡ Запустити реальні запити',callback_data='owner:load:run')],[InlineKeyboardButton(text='🛡 Inferway — тест модерації',callback_data='owner:load:inferway')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 text_api_health={}
 text_api_next={}
@@ -5460,6 +5460,15 @@ async def owner_action(c:CallbackQuery):
         return
     if c.data=='owner:back':
         return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
+    if c.data=='owner:load:inferway' or c.data.startswith('owner:load:inferway:'):
+        if not testing_enabled(): return await c.message.answer('Увімкни режим тестування.')
+        if smart_moderation is None: return await c.message.answer('SmartMod недоступний.')
+        from smartmod_inferway import load_action as inferway_load_action
+        body,keyboard=await inferway_load_action(smart_moderation,c.data)
+        try: return await c.message.edit_text(body,parse_mode=None,reply_markup=keyboard)
+        except TelegramBadRequest as exc:
+            if 'message is not modified' not in str(exc).lower(): raise
+            return
     if c.data=='owner:load' or c.data.startswith('owner:load:'): return await load_action(c)
     if c.data.startswith('owner:testmenu:') or c.data.startswith('owner:testpick:'):
         if not testing_enabled(): return
@@ -6694,6 +6703,12 @@ async def owner_panel_action(action, payload=None):
                 return AudioProgress()
         load_task=asyncio.create_task(safe_audio_load(AudioMessage(),{**load_config,'routes':sorted(load_config['routes'])}))
         return await owner_panel_action('owner:load')
+    if action=='owner:load:inferway' or action.startswith('owner:load:inferway:'):
+        if not testing_enabled(): return view('Увімкни режим тестування.')
+        if smart_moderation is None: return view('SmartMod недоступний.')
+        from smartmod_inferway import load_action as inferway_load_action
+        body,keyboard=await inferway_load_action(smart_moderation,action)
+        return view(body,keyboard)
     if action.startswith('owner:load') and testing_enabled():
         if action=='owner:load:custom':
             return {**view('Введи кількість від 1 до 1000.'),'load_count':load_config['count']}
