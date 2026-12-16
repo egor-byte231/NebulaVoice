@@ -570,12 +570,15 @@ class MiniApp:
         key=payload.get('key')
         value=payload.get('value')
         import nebulla_join_protection as protection
-        from smart_moderation import SMART_DEFAULTS, smart_enabled, set_smart_enabled
+        from smart_moderation import SMART_DEFAULTS, smart_enabled, set_smart_enabled, smartmod_rights_error
         if action=='set' and (key in SMART_DEFAULTS or key=='smartmod_enabled'):
             if readonly or chat>=0: raise web.HTTPForbidden()
             if (await self.bot.get_chat_member(chat,uid)).status!='creator': raise web.HTTPForbidden()
             if key in ('smartmod_enabled','smartmod_report') and (type(value) is not int or value not in (0,1)): raise web.HTTPBadRequest()
             if type(value) is not int or (key=='smartmod_action' and value not in (1,2,3)) or (key=='smartmod_minutes' and not 1<=value<=1440): raise web.HTTPBadRequest()
+            if not (key in ('smartmod_enabled','smartmod_report') and value==0):
+                error=await smartmod_rights_error(self.bot,chat)
+                if error: return web.json_response({'error':error},status=409)
         if action in ('join_sync', 'join_history', 'join_photo', 'join_preview', 'join_ban'):
             from nebulla_join_history import handle
             return await handle(self.bot, chat, payload, uid)
@@ -742,6 +745,8 @@ class MiniApp:
         me=await self.bot.get_me()
         member=await self.bot.get_chat_member(chat,me.id)
         permissions={k:bool(getattr(member,k,False)) or member.status=='creator' for k in ('can_delete_messages','can_restrict_members','can_manage_topics','can_pin_messages','can_invite_users')}
+        if chat<0:
+            settings['smartmod_rights_error']=await smartmod_rights_error(self.bot,chat) or ''
         from zoneinfo import ZoneInfo
         import datetime
         midnight=int(datetime.datetime.now(ZoneInfo('Europe/Kyiv')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
