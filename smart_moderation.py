@@ -45,6 +45,18 @@ def set_smart_enabled(db, chat, value):
     db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
     db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,?)", (chat,value))
 
+async def smartmod_rights_error(bot, chat):
+    try:
+        member=await bot.get_chat_member(chat,bot.id)
+    except Exception:
+        return "⚠️ AI-модерація призупинена: не вдалося перевірити права бота. Спробуйте пізніше."
+    if member.status=="creator": return None
+    if member.status!="administrator":
+        return "⚠️ Для AI-модерації призначте бота адміністратором групи та надайте право обмежувати учасників (блокувати користувачів)."
+    if not getattr(member,"can_restrict_members",False):
+        return "⚠️ Я вже є адміністратором, але для AI-модерації мені бракує права обмежувати учасників (блокувати користувачів). Надайте це право."
+    return None
+
 from smartmod_dictionary import TRIGGER as EXPANDED_TRIGGER
 
 TRIGGER = re.compile(r"(?<!\w)(?:нах[уy][йиі]|на\s+х[уy][йиі]|наф[іи]г|нахер|п[іи]шов\s+нах|д[еє]б[іи]л\w*|[іи]д[іи]от\w*|д[уy]рак\w*|дур[еа]н\w*|кончен\w*|к[оo]нчен\w*|мраз[ьіи]\w*|мудак\w*|довбо[йєе]?[о]?б\w*|долбо[её]б\w*|чмо|п[іи]д[ао]р\w*|сука|с[уy]чк\w*|у[еёє]б\w*|заткнись|завали\s+ебало|fuck\s+you|idiot|spierdalaj|debil\w*|idiot\w*)(?!\w)", re.I)
@@ -63,6 +75,7 @@ class SmartModeration:
         self.inflight = set()
         self.checked = OrderedDict()
         self.report_recent = OrderedDict()
+        self.rights_notices = OrderedDict()
         self.db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
         self.db.commit()
 
@@ -120,6 +133,8 @@ class SmartModeration:
         from smartmod_budget import snapshot, charge
         # Serialize live budget accounting so parallel messages cannot reserve the same balance.
         async with self.budget_lock:
+            error=await smartmod_rights_error(self.bot,chat)
+            if error: return 'ERROR','—',0,error
             date=day()
             premium=bool(self.is_premium(chat))
             total=0
@@ -227,8 +242,11 @@ class SmartModeration:
             if member.status != "creator":
                 return await m.reply("🔒 Лише власник групи може керувати AI-модерацією.")
             if command == "/smartmod_status":
-                return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled(m.chat.id) else "вимкнена"))
+                error=await smartmod_rights_error(self.bot,m.chat.id)
+                return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled(m.chat.id) else "вимкнена") + ('\n'+error if error else ''))
             if command == "/smartmod_on":
+                error=await smartmod_rights_error(self.bot,m.chat.id)
+                if error: return await m.reply(error)
                 await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 6 реплік reply перевіряє вибрана власником модель OpenAI або Inferway. Дані передаються відповідному AI API без імен/ID авторів. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
                 set_smart_enabled(self.db, m.chat.id, 1)
             else:
@@ -308,6 +326,17 @@ class SmartModeration:
             if reporter:
                 await reporter.reply("Це повідомлення вже перевіряється або нещодавно перевірено.")
             return bool(reporter)
+        error=await smartmod_rights_error(self.bot,chat)
+        if error:
+            if reporter:
+                await reporter.reply(error)
+            elif time.monotonic()-self.rights_notices.get(chat,-1000000)>=3600:
+                self.rights_notices[chat]=time.monotonic()
+                self.rights_notices.move_to_end(chat)
+                while len(self.rights_notices)>5000: self.rights_notices.popitem(last=False)
+                await m.reply(error)
+            return bool(reporter)
+        self.rights_notices.pop(chat,None)
         self.inflight.add(mid)
         verdict, provider, tokens, count, action = "ERROR", "—", None, 0, "Без покарання"
         payload, audit = "", []
@@ -321,6 +350,10 @@ class SmartModeration:
                 async with LOCK:
                     if not (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
                         action = "Без покарання: відповідний режим модерації вимкнено"
+                        return bool(reporter)
+                    error=await smartmod_rights_error(self.bot,chat)
+                    if error:
+                        action=error
                         return bool(reporter)
                     member = await self.bot.get_chat_member(chat, m.from_user.id)
                     status = str(getattr(member.status, "value", member.status))
