@@ -86,6 +86,13 @@ class SmartModeration:
         return json.dumps({"target": render(target), "reply_history": [render(x) for x in reversed(chain)]}, ensure_ascii=False), len(chain)
 
     async def classify(self, payload, audit):
+        from smartmod_inferway import selected_model, classify_inferway
+        mode = selected_model(self.db)
+        if mode != "omni":
+            return await classify_inferway(self, mode, payload, audit)
+        return await self.classify_omni(payload, audit)
+
+    async def classify_omni(self, payload, audit):
         key = (os.getenv("OPENAI_MODERATION_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
         attempt = {"route": "OpenAI Moderation", "model": OMNI_MODEL, "response": "No response"}
         audit.append(attempt)
@@ -152,7 +159,7 @@ class SmartModeration:
             if command == "/smartmod_status":
                 return await m.reply("AI-модерація: " + ("увімкнена" if self.enabled() else "вимкнена"))
             if command == "/smartmod_on":
-                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply перевіряє тільки OpenAI Moderation. Дані передаються OpenAI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
+                await m.reply("🧪 AI-модерацію увімкнено. Повідомлення зі словами-тригерами та до 5 реплік reply перевіряє вибрана власником модель OpenAI або Inferway. Дані передаються відповідному AI API без імен/ID авторів. Власник бота отримує в ЛС журнал із текстом тригерів, контекстом reply та оцінками OpenAI. Образливість за оцінкою OpenAI та порогом Nebulla — покарання за налаштуваннями чату (типово мут 15 хв); сумнів — без покарання. /smartmod_off — вимкнути.")
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,1)", (TEST_CHAT,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO smart_mod_pilot VALUES (?,0)", (TEST_CHAT,))
@@ -283,7 +290,7 @@ class SmartModeration:
                     f"Reply: {count}\nТокени: {tokens if tokens is not None else 'невідомо'}")
                 details = (
                     "Тригери (нормалізовані): " + ", ".join(triggers) +
-                    "\n\nСистемний промпт: не підтримується Omni Moderation." +
+                    "\n\nСистемний промпт: див. запис Inferway, якщо використовувався; Omni не підтримує промпти." +
                     "\n\nКонтекст запиту (user):\n" + (payload or "Не сформовано") +
                     "\n\nВідповіді API:\n" +
                     (json.dumps(audit, ensure_ascii=False, separators=(",", ":")) if audit else "Запит не відправлено") +
