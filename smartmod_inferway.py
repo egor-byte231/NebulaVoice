@@ -118,9 +118,14 @@ def report(db):
 def keyboard(db):
     current=selected_model(db)
     rows=[[InlineKeyboardButton(text=("✓ " if k==current else "")+v[0],callback_data="owner:smartmod:set:"+k)] for k,v in MODELS.items()]
-    for k in ("qwen4","qwen38"):
-        rows.append([InlineKeyboardButton(text="🧪 "+MODELS[k][0]+" · "+str(n),callback_data=f"owner:smartmod:test:{k}:{n}") for n in (5,10,20)])
     rows.append([InlineKeyboardButton(text="🔄 Оновити",callback_data="owner:smartmod"),InlineKeyboardButton(text="Назад",callback_data="owner:back")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def load_keyboard():
+    rows=[]
+    for k in ("qwen4","qwen38"):
+        rows.append([InlineKeyboardButton(text=MODELS[k][0]+" · "+str(n),callback_data=f"owner:load:inferway:test:{k}:{n}") for n in (5,10,20)])
+    rows.append([InlineKeyboardButton(text="Назад до тестів навантаження",callback_data="owner:load")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 async def action(mod, action):
@@ -132,15 +137,21 @@ async def action(mod, action):
         schema(db)
         db.execute("INSERT OR REPLACE INTO smartmod_model VALUES (1,?)",(parts[3],))
         db.commit()
-    elif len(parts)==5 and parts[2]=="test" and parts[3] in ("qwen4","qwen38") and parts[4] in ("5","10","20"):
-        return "Тест використовує реальні API-запити й квоту. Покарання не видаються.",InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Підтвердити запуск",callback_data=f"owner:smartmod:run:{parts[3]}:{parts[4]}")],[InlineKeyboardButton(text="Назад",callback_data="owner:smartmod")]])
-    elif len(parts)==5 and parts[2]=="run" and parts[3] in ("qwen4","qwen38") and parts[4] in ("5","10","20"):
+    return report(db),keyboard(db)
+
+
+async def load_action(mod, action):
+    db=mod.db
+    parts=action.split(":")
+    if len(parts)==6 and parts[3]=="test" and parts[4] in ("qwen4","qwen38") and parts[5] in ("5","10","20"):
+        return "Тест використовує реальні API-запити й квоту. Покарання не видаються.",InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Підтвердити запуск",callback_data=f"owner:load:inferway:run:{parts[4]}:{parts[5]}")],[InlineKeyboardButton(text="Назад",callback_data="owner:load:inferway")]])
+    elif len(parts)==6 and parts[3]=="run" and parts[4] in ("qwen4","qwen38") and parts[5] in ("5","10","20"):
         if test_lock.locked():
-            return "Тест уже триває.",keyboard(db)
+            return "Тест уже триває.",load_keyboard()
         if not os.getenv("INFERWAY_API_KEY","").strip():
-            return "API-ключ Inferway відсутній.",keyboard(db)
+            return "API-ключ Inferway відсутній.",load_keyboard()
         async with test_lock:
-            model,count=parts[3],int(parts[4])
+            model,count=parts[4],int(parts[5])
             started=time.monotonic()
             results=[]
             # Two concurrent requests at most, sharing the live moderation semaphore.
@@ -157,5 +168,5 @@ async def action(mod, action):
             ok=sum(v!="ERROR" for v,e,t in results)
             correct=sum(v==e for v,e,t in results)
             summary=f"Тест: {MODELS[model][0]}\nВиконано: {len(results)}/{count}\nУспішно: {ok}\nПомилки: {len(results)-ok}\nПравильні рішення: {correct}/{len(results)}\nТокени: {sum(t for v,e,t in results)}\nЧас: {time.monotonic()-started:.1f} с\n\n"
-            return summary+report(db),keyboard(db)
-    return report(db),keyboard(db)
+            return summary+report(db),load_keyboard()
+    return "⚡ Тест навантаження — Inferway\nОбери модель та кількість запитів.",load_keyboard()
