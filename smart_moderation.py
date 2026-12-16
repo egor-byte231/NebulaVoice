@@ -302,6 +302,16 @@ class SmartModeration:
             if not target or target.chat.id != chat or not target.from_user or target.from_user.is_bot or target.sender_chat or not (target.text or target.caption):
                 await m.reply("Відповідай командою /report або репорт на текстове повідомлення учасника.")
                 return True
+            # Telegram owners/admins are immune; never publish AI reasons about them.
+            try:
+                target_member = await self.bot.get_chat_member(chat, target.from_user.id)
+                target_status = str(getattr(target_member.status, "value", target_member.status))
+            except Exception:
+                await reporter.reply("Не вдалося перевірити статус учасника. Спробуйте пізніше.")
+                return True
+            if target_status in ("administrator", "creator"):
+                await reporter.reply("🛡 Репорт відхилено.\nБез покарання: адміністратор або власник Telegram.")
+                return True
             m = target
             self.remember(m)
             raw = m.text or m.caption or ""
@@ -321,7 +331,7 @@ class SmartModeration:
         previous = self.checked.get(mid)
         if previous and (not reported or previous[4] == "report"):
             if reporter:
-                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+"\nПричина: "+previous[3], parse_mode=None)
+                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+("" if previous[2] == "Без покарання: адміністратор або власник Telegram" else "\nПричина: "+previous[3]), parse_mode=None)
             return bool(reporter)
         error=await smartmod_rights_error(self.bot,chat)
         if error:
@@ -342,7 +352,7 @@ class SmartModeration:
         previous = self.checked.get(mid)
         if previous and (not reported or previous[4] == "report"):
             if reporter:
-                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+"\nПричина: "+previous[3], parse_mode=None)
+                await reporter.reply("🛡 Це повідомлення вже перевірено за репортом.\n"+previous[2]+("" if previous[2] == "Без покарання: адміністратор або власник Telegram" else "\nПричина: "+previous[3]), parse_mode=None)
             return bool(reporter)
         self.inflight.add(mid)
         verdict, provider, tokens, count, action = "ERROR", "—", None, 0, "Без покарання"
@@ -433,7 +443,7 @@ class SmartModeration:
                     self.checked.popitem(last=False)
             if reporter:
                 try:
-                    await reporter.reply("🛡 Репорт перевірено.\n"+action+"\nПричина: "+reason, parse_mode=None, disable_web_page_preview=True)
+                    await reporter.reply("🛡 Репорт перевірено.\n"+action+("" if telegram_status in ("administrator", "creator") else "\nПричина: "+reason), parse_mode=None, disable_web_page_preview=True)
                 except Exception:
                     logging.exception("SmartMod report reply failed")
             try:
