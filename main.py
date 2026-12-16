@@ -5278,7 +5278,7 @@ def music_stats_view(period):
 
 
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🗣 Статистика озвучок',callback_data='owner:tts')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='🛡 SmartMod / Inferway',callback_data='owner:smartmod')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🗣 Статистика озвучок',callback_data='owner:tts')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -5372,6 +5372,14 @@ async def owner_action(c:CallbackQuery):
         if 'query is too old' not in detail and 'query id is invalid' not in detail:
             raise
         logging.warning('Owner callback acknowledgement expired; continuing action')
+    if c.data=='owner:smartmod' or c.data.startswith('owner:smartmod:'):
+        if smart_moderation is None: return await c.message.answer('SmartMod недоступний.')
+        from smartmod_inferway import action
+        body, keyboard = await action(smart_moderation,c.data)
+        try: return await c.message.edit_text(body,parse_mode=None,reply_markup=keyboard)
+        except TelegramBadRequest as exc:
+            if 'message is not modified' not in str(exc).lower(): raise
+            return
     if c.data=='owner:broadcast':
         global broadcast_draft
         if broadcast_running: return await c.message.answer('Розсилка вже триває.')
@@ -6410,6 +6418,7 @@ def text_stats_menu(page=0,total=5):
     page=max(0,min(total-1,page))
     rows=[[InlineKeyboardButton(text='◀️',callback_data='owner:ai:'+str(max(0,page-1))),InlineKeyboardButton(text=f'{page+1}/{total} · 🔄',callback_data='owner:ai:'+str(page)),InlineKeyboardButton(text='▶️',callback_data='owner:ai:'+str(min(total-1,page+1)))],
           [InlineKeyboardButton(text='📊 Vireonix',callback_data='owner:vireonix'),InlineKeyboardButton(text='🖥 Qwen',callback_data='localqwen:show')],
+          [InlineKeyboardButton(text='🛡 SmartMod / Inferway',callback_data='owner:smartmod')],
           [InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:back')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -6577,6 +6586,11 @@ async def owner_panel_action(action, payload=None):
             row=conn.execute('SELECT enabled FROM mafia_invite_config WHERE id=1').fetchone()
         on=bool(row[0]) if row else True
         return {'text':'Запрошення в ігри: '+('увімкнено' if on else 'вимкнено'),'buttons':[{'label':'Вимкнути' if on else 'Увімкнути','action':'invites:off' if on else 'invites:on'},{'label':'⬅️ Головна','action':'home'}]}
+    if action=='owner:smartmod' or action.startswith('owner:smartmod:'):
+        if smart_moderation is None: return view('SmartMod недоступний.')
+        from smartmod_inferway import action as smartmod_action
+        body,keyboard=await smartmod_action(smart_moderation,action)
+        return view(body,keyboard)
     if action=='owner:broadcast':
         return {**view(owner_web_broadcast_status or 'Створи текстове оповіщення.'),'broadcast_form':True}
     if action=='broadcast:preview':
