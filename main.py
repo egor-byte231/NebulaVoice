@@ -4801,7 +4801,8 @@ load_config={'count':20,'mode':'auto','routes':set(),'kind':'text'}
 load_task=None
 def load_names():
     if load_config['kind']=='audio': return list(ORDER)
-    return list(dict.fromkeys([r[0] for r in TEXT_ROUTES]+['Requesty 2','Airforce 2']))
+    from smartmod_inferway import MODELS
+    return list(dict.fromkeys([r[0] for r in TEXT_ROUTES]+['Requesty 2','Airforce 2']+[MODELS[k][0] for k in ('qwen4','qwen38')]))
 def load_menu():
     rows=[[InlineKeyboardButton(text=('✓ ' if load_config['count']==n else '')+str(n),callback_data='owner:load:n:'+str(n)) for n in (5,10,20,30,50,100)]]
     rows.append([InlineKeyboardButton(text='Тип: '+{'text':'💬 Текст','audio':'🎙 Транскрипція'}[load_config['kind']],callback_data='owner:load:kind'),InlineKeyboardButton(text='Своя кількість',callback_data='owner:load:custom')])
@@ -4810,7 +4811,7 @@ def load_menu():
     if load_config['mode']=='selected':
         for i,name in enumerate(load_names()):
             rows.append([InlineKeyboardButton(text=('✓ ' if name in load_config['routes'] else '')+name,callback_data='owner:load:r:'+str(i))])
-    rows.extend([[InlineKeyboardButton(text='⚡ Запустити реальні запити',callback_data='owner:load:run')],[InlineKeyboardButton(text='🛡 Inferway — тест модерації',callback_data='owner:load:inferway')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]])
+    rows.extend([[InlineKeyboardButton(text='⚡ Запустити реальні запити',callback_data='owner:load:run')],[InlineKeyboardButton(text='Назад',callback_data='owner:back')]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 text_api_health={}
 text_api_next={}
@@ -4844,7 +4845,12 @@ def text_api_order(routes,offset=0):
     return sorted(rotated,key=lambda r:(blocked('text:'+r[0])>time.time(),text_api_health.get(r[0],0)))
 
 async def run_load_test(message,config):
+    from smartmod_inferway import MODELS, TESTS, classify_inferway
+    inferway_routes={MODELS[k][0]:k for k in ('qwen4','qwen38')}
     routes=[r for r in TEXT_ROUTES if config['mode']!='selected' or r[0] in config['routes']]
+    # Synthetic routes exist only inside this load test, never in TEXT_ROUTES.
+    if config['mode'] in ('selected','all') and smart_moderation is not None and os.getenv('INFERWAY_API_KEY','').strip():
+        routes.extend((name,) for name in inferway_routes if config['mode']=='all' or name in config['routes'])
     if not routes: return await message.answer('Немає локально налаштованих моделей.')
     total=config['count']
     cancel_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -4911,6 +4917,28 @@ async def run_load_test(message,config):
                     for route in text_api_order(order,i+cycle):
                         if not testing_enabled(): break
                         name=route[0]
+                        if name in inferway_routes:
+                            if blocked('text:'+name)>time.time() or not await text_api_pace(name): continue
+                            reasons[i]='API '+name
+                            row=stats[name]
+                            sent=time.monotonic()
+                            expected,target,history=TESTS[i%len(TESTS)]
+                            payload=json.dumps({'target':{'author':'P1','text':target},'reply_history':[{'author':'P2','text':history}]},ensure_ascii=False)
+                            audit=[]
+                            verdict,_,used,reason=await classify_inferway(smart_moderation,inferway_routes[name],payload,audit,'test',expected)
+                            tokens+=used or 0
+                            if verdict=='ERROR':
+                                status=str(audit[-1].get('http_status','')) if audit else ''
+                                row[status if status in ('429','403') else 'errors']+=1
+                                attempts.append(name+': '+reason)
+                                text_api_failure(name,int(status) if status.isdigit() else 503)
+                                continue
+                            winner=name
+                            row['ok']+=1
+                            row['seconds']+=time.monotonic()-sent
+                            attempts.append(name+': '+verdict+' (очікувалось '+expected+')')
+                            text_api_health[name]=0
+                            break
                         key,url,model=text_config(route)
                         if not key or not url or not model or not url.startswith('https://'): continue
                         if blocked('text:'+name)>time.time(): continue
@@ -4956,7 +4984,7 @@ async def run_load_test(message,config):
                     active-=1
                     processing+=time.monotonic()-entered
             if winner: break
-            configured=[r for r in order if all(text_config(r)) and text_config(r)[1].startswith('https://')]
+            configured=[r for r in order if r[0] in inferway_routes or (all(text_config(r)) and text_config(r)[1].startswith('https://'))]
             if not configured: reasons[i]='немає налаштованих API'; break
             waits=[max(0,blocked('text:'+r[0])-time.time()) for r in configured]
             reasons[i]=('cooldown усіх API' if all(w>0 for w in waits) else 'повтор / ліміт частоти API')
@@ -5460,15 +5488,6 @@ async def owner_action(c:CallbackQuery):
         return
     if c.data=='owner:back':
         return await c.message.edit_text('Панель власника',reply_markup=owner_menu())
-    if c.data=='owner:load:inferway' or c.data.startswith('owner:load:inferway:'):
-        if not testing_enabled(): return await c.message.answer('Увімкни режим тестування.')
-        if smart_moderation is None: return await c.message.answer('SmartMod недоступний.')
-        from smartmod_inferway import load_action as inferway_load_action
-        body,keyboard=await inferway_load_action(smart_moderation,c.data)
-        try: return await c.message.edit_text(body,parse_mode=None,reply_markup=keyboard)
-        except TelegramBadRequest as exc:
-            if 'message is not modified' not in str(exc).lower(): raise
-            return
     if c.data=='owner:load' or c.data.startswith('owner:load:'): return await load_action(c)
     if c.data.startswith('owner:testmenu:') or c.data.startswith('owner:testpick:'):
         if not testing_enabled(): return
@@ -6703,12 +6722,6 @@ async def owner_panel_action(action, payload=None):
                 return AudioProgress()
         load_task=asyncio.create_task(safe_audio_load(AudioMessage(),{**load_config,'routes':sorted(load_config['routes'])}))
         return await owner_panel_action('owner:load')
-    if action=='owner:load:inferway' or action.startswith('owner:load:inferway:'):
-        if not testing_enabled(): return view('Увімкни режим тестування.')
-        if smart_moderation is None: return view('SmartMod недоступний.')
-        from smartmod_inferway import load_action as inferway_load_action
-        body,keyboard=await inferway_load_action(smart_moderation,action)
-        return view(body,keyboard)
     if action.startswith('owner:load') and testing_enabled():
         if action=='owner:load:custom':
             return {**view('Введи кількість від 1 до 1000.'),'load_count':load_config['count']}
