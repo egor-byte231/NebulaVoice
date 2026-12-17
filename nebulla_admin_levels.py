@@ -187,7 +187,7 @@ async def admin_levels_command(message):
 
 COMMAND_LEVELS = {k:0 for k in (
     '/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот',
-    'найти','/webapp','/myplaylist','/track','/social','зп','баланс','топ',
+    'найти','/webapp','/myplaylist','/track','/social','зп','баланс','топ','хто ти',
     '/game','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites',
     '/whoami','/dare','/words','/leave','/extend','+ігнор','-ігнор','!ігнор',
     'рег','анрег','/detect','/morning','!рп','!ігнор рп','!зняти ігнор рп',
@@ -214,7 +214,7 @@ def command_categories():
     groups={
         'Основні':['/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','/detect','/morning'],
         'Музика':['найти','/webapp','/myplaylist','/track'],
-        'Social та активність':['/social','зп','баланс','топ'],
+        'Social та активність':['/social','зп','баланс','топ','хто ти'],
         'Ігри':['/game','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites','/whoami','/dare','/words','/leave','/extend','/stop','/whoamistop','/dare_stop','/words_stop'],
         'Ігнорування':['+ігнор','-ігнор','!ігнор'],
         'Заклики':['калл','!стоп','рег','анрег'],
@@ -325,6 +325,7 @@ def command_key(raw):
         first=first.split('@',1)[0]
     if raw in ('налаштування чату','!налаштування чату','настройки чата','!настройки чата'):
         return 'panel'
+    if raw.lstrip('!') in ('хто ти','кто ты'): return 'хто ти'
     if raw in PANEL_ONLY or first in PANEL_ONLY: return 'panel_only'
     if raw in ('!ігнор рп','ігнор рп','!зняти ігнор рп','зняти ігнор рп'): return '!'+raw.lstrip('!')
     aliases={'+админ':'+адмін','-админ':'-адмін','!ігнори':'!ігнор','!трек':'/track','!track':'/track',
@@ -346,7 +347,7 @@ def command_key(raw):
     return None
 
 # Preserve public functions that do not need Telegram administrator rights.
-NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect'}
+NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти'}
 async def bot_rights_error(bot,chat,key):
     try:
         member=await bot.get_chat_member(chat,bot.id)
