@@ -6984,6 +6984,76 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
     return body,InlineKeyboardMarkup(inline_keyboard=([buttons] if pages>1 else [])+[[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
+def member_activity_chart(days, values):
+    """Render a local PNG using existing Pillow dependency; no external chart service."""
+    import io, math
+    from PIL import Image, ImageDraw, ImageFont
+    width,height=960,420
+    image=Image.new('RGB',(width,height),'#17132b')
+    draw=ImageDraw.Draw(image)
+    try:
+        regular=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',20)
+        small=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
+        heading=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',26)
+    except OSError:
+        regular=ImageFont.load_default(size=20)
+        small=ImageFont.load_default(size=16)
+        heading=ImageFont.load_default(size=26)
+    draw.text((34,20),'NEBULLA  /  30 DAYS',font=heading,fill='#eee9ff')
+    draw.text((34,58),'Messages per day  |  Kyiv time',font=regular,fill='#b5a9d8')
+    left,right,top,bottom=70,930,105,355
+    maximum=max([1]+values)
+    step=max(1,math.ceil(maximum/5))
+    upper=step*5
+    for i in range(6):
+        y=bottom-round((bottom-top)*i/5)
+        draw.line((left,y,right,y),fill='#39334f',width=1)
+        draw.text((left-10,y),str(i*step),font=small,fill='#b5a9d8',anchor='rm')
+    slot=(right-left)/len(days)
+    for i,(day,n) in enumerate(zip(days,values)):
+        x=left+(i+.5)*slot
+        if n:
+            bar=max(2,round((bottom-top)*n/upper))
+            draw.rounded_rectangle((round(x-slot*.32),bottom-bar,round(x+slot*.32),bottom),radius=min(5,bar//2),fill='#aa79ff' if i<len(days)-1 else '#e4b7ff')
+        if i%5==0 or i==len(days)-1:
+            draw.text((round(x),bottom+10),day.strftime('%d.%m'),font=small,fill='#b5a9d8',anchor='mt')
+    draw.text((34,392),'NEBULLA  •  ACTIVITY',font=small,fill='#b5a9d8',anchor='lm')
+    buffer=io.BytesIO()
+    image.save(buffer,format='PNG')
+    return buffer.getvalue()
+
+async def member_profile_rich_send(m, plain, rich, chart):
+    # Rich HTML media binding is uploaded in the same request; no public chart URL.
+    rich_message={'html':rich}
+    if chart:
+        rich_message['html']=rich.replace('<!--activity-chart-->','<img src="tg://photo?id=activity_chart"/>')
+        rich_message['media']=[{'id':'activity_chart','media':{'type':'photo','media':'attach://activity_chart'}}]
+    else:
+        rich_message['html']=rich.replace('<!--activity-chart-->','')
+    payload={'chat_id':m.chat.id,'reply_parameters':{'message_id':m.message_id},'rich_message':rich_message}
+    if m.is_topic_message and m.message_thread_id is not None:
+        payload['message_thread_id']=m.message_thread_id
+    url='https://api.telegram.org/bot'+m.bot.token+'/sendRichMessage'
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            if chart:
+                form=aiohttp.FormData()
+                for key,value in payload.items():
+                    form.add_field(key,json.dumps(value,ensure_ascii=False) if isinstance(value,dict) else str(value))
+                form.add_field('activity_chart',chart,filename='nebulla-activity.png',content_type='image/png')
+                async with session.post(url,data=form,allow_redirects=False) as response:
+                    result=await response.json()
+                    if result.get('ok'): return
+                    logging.warning('Rich profile with chart rejected: HTTP %s',response.status)
+            payload['rich_message']={'html':rich.replace('<!--activity-chart-->','')}
+            async with session.post(url,json=payload,allow_redirects=False) as response:
+                result=await response.json()
+                if result.get('ok'): return
+                logging.warning('Rich profile rejected: HTTP %s',response.status)
+    except Exception as e:
+        logging.warning('Rich profile unavailable: %s',type(e).__name__)
+    return await m.reply(plain,parse_mode='HTML',disable_web_page_preview=True)
+
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('хто ти','кто ты','хто я','кто я')))
 async def member_profile_command(m:Message):
     from zoneinfo import ZoneInfo
@@ -7028,7 +7098,30 @@ async def member_profile_command(m:Message):
     if roster:
         body+=f'\n\n🎙 Голосових: {roster[2]}\n📹 Кружечків: {roster[3]}'
     body+='\n\nℹ️ Статистика за наявними записами Nebulla в цій групі. Час — Київ.'
-    await m.reply(body,parse_mode='HTML',disable_web_page_preview=True)
+    days=[today-datetime.timedelta(days=29-i) for i in range(30)]
+    bounds=[int(day.timestamp()) for day in days]+[int((today+datetime.timedelta(days=1)).timestamp())]
+    cases=','.join('COUNT(CASE WHEN at>=? AND at<? THEN 1 END)' for _ in days)
+    params=tuple(value for i in range(30) for value in (bounds[i],bounds[i+1]))
+    values=list(db.execute('SELECT '+cases+' FROM social_messages WHERE chat=? AND author=? AND at>=? AND at<=?',params+(chat,uid,bounds[0],int(now.timestamp()))).fetchone())
+    chart=None
+    try:
+        chart=await asyncio.to_thread(member_activity_chart,days,values)
+    except Exception:
+        logging.exception('Member activity chart generation failed')
+    esc=html.escape
+    display_name=esc(user.full_name)
+    profile_href='https://t.me/'+user.username if user.username else 'tg://user?id='+str(uid)
+    rich=('<table bordered><tr><th colspan="3" align="center">👤 <a href="'+esc(profile_href,quote=True)+'">'+display_name+'</a></th></tr>'
+          '<tr><th>📈 Рівень</th><th>📅 У чаті з</th><th>❗ Варнів</th></tr>'
+          f'<tr><td align="center">{esc(level)}</td><td align="center">{esc(join_label)}</td><td align="center">{warn[0] if warn else 0}</td></tr></table>'
+          f'<p>🛡 Статус: {esc(role)}</p>'
+          '<details open><summary>📊 Статистика</summary><!--activity-chart-->'
+          '<table bordered compact><tr><th>День</th><th>Тиждень</th><th>Місяць</th><th>Всього</th></tr>'
+          '<tr>'+''.join(f'<td align="center">{n}</td>' for n in row)+'</tr></table>')
+    if roster:
+        rich+=f'<table bordered compact><tr><th>🎙 Голосові</th><th>📹 Кружечки</th></tr><tr><td>{roster[2]}</td><td>{roster[3]}</td></tr></table>'
+    rich+='</details><p>Облік Nebulla • 30 днів на діаграмі • Київський час</p>'
+    await member_profile_rich_send(m,body,rich,chart)
 
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
