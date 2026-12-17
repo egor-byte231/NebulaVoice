@@ -6984,14 +6984,15 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
     return body,InlineKeyboardMarkup(inline_keyboard=([buttons] if pages>1 else [])+[[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
-@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('хто ти','кто ты')))
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('хто ти','кто ты','хто я','кто я')))
 async def member_profile_command(m:Message):
     from zoneinfo import ZoneInfo
     from nebulla_admin_levels import schema, effective_level
     from nebulla_social import message_schema
-    target=m.reply_to_message
+    own=' '.join((m.text or '').strip().casefold().lstrip('!').split()) in ('хто я','кто я')
+    target=m if own else m.reply_to_message
     if not target or target.chat.id!=m.chat.id or target.sender_chat or not target.from_user or target.from_user.is_bot:
-        return await m.reply('Напиши «Хто ти» у відповідь на повідомлення учасника групи.')
+        return await m.reply('Напиши «Хто я» від особистого акаунта або «Хто ти» у відповідь на повідомлення учасника групи.')
     user=target.from_user
     chat,uid=m.chat.id,user.id
     group_roster_schema()
