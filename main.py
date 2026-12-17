@@ -6984,6 +6984,51 @@ async def social_daily_top(chat_id,page=0,ttl=20):
     if page+1<pages: buttons.append(InlineKeyboardButton(text='▶️',callback_data=f'socialtop:{page+1}'))
     return body,InlineKeyboardMarkup(inline_keyboard=([buttons] if pages>1 else [])+[[InlineKeyboardButton(text='🗑 Видалити повідомлення',callback_data='socialtop:delete')]])
 
+@dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('хто ти','кто ты')))
+async def member_profile_command(m:Message):
+    from zoneinfo import ZoneInfo
+    from nebulla_admin_levels import schema, effective_level
+    from nebulla_social import message_schema
+    target=m.reply_to_message
+    if not target or target.chat.id!=m.chat.id or target.sender_chat or not target.from_user or target.from_user.is_bot:
+        return await m.reply('Напиши «Хто ти» у відповідь на повідомлення учасника групи.')
+    user=target.from_user
+    chat,uid=m.chat.id,user.id
+    group_roster_schema()
+    schema(db)
+    await message_schema(miniapp.query)
+    zone=ZoneInfo('Europe/Kyiv')
+    now=datetime.datetime.now(zone)
+    today=now.replace(hour=0,minute=0,second=0,microsecond=0)
+    week=today-datetime.timedelta(days=today.weekday())
+    month=today.replace(day=1)
+    row=db.execute('SELECT COUNT(CASE WHEN at>=? THEN 1 END),COUNT(CASE WHEN at>=? THEN 1 END),COUNT(CASE WHEN at>=? THEN 1 END),COUNT(*) FROM social_messages WHERE chat=? AND author=? AND at<=?',(int(today.timestamp()),int(week.timestamp()),int(month.timestamp()),chat,uid,int(now.timestamp()))).fetchone()
+    roster=db.execute('SELECT joined,first_seen,voices,circles FROM group_roster WHERE chat=? AND user_id=?',(chat,uid)).fetchone()
+    joined=db.execute('SELECT joined FROM member_join_info WHERE chat=? AND user_id=?',(chat,uid)).fetchone()
+    exact=(joined[0] if joined else None) or (roster[0] if roster else None)
+    def date_label(value):
+        return datetime.datetime.fromtimestamp(value,zone).strftime('%d.%m.%Y')
+    join_label=date_label(exact) if exact else 'невідомо'
+    if not exact and roster and roster[1]:
+        join_label='невідомо (перший запис '+date_label(roster[1])+')'
+    try:
+        member=await m.bot.get_chat_member(chat,uid)
+        level=str(effective_level(db,member,chat))+'/5'
+        role={'creator':'Власник','administrator':'Адміністратор','member':'Учасник','restricted':'Обмежений учасник','left':'Вийшов','kicked':'Заблокований'}.get(str(getattr(member.status,'value',member.status)),'Невідомо')
+    except TelegramAPIError:
+        level=role='невідомо'
+    db.execute('CREATE TABLE IF NOT EXISTS nebulla_mod_warn(chat INTEGER,uid INTEGER,n INTEGER,PRIMARY KEY(chat,uid))')
+    warn=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(chat,uid)).fetchone()
+    name=profile_link(uid,user.full_name,user.username or "")
+    body=(f'👤 <b>Профіль учасника</b>\n{name}\n\n'
+          f'📈 Рівень: <b>{level}</b>\n🛡 Статус: {role}\n📅 У чаті з: {join_label}\n❗ Варнів: {warn[0] if warn else 0}\n\n'
+          '📊 <b>Статистика повідомлень</b>\n<blockquote>'
+          f'Сьогодні: {row[0]}\nТиждень: {row[1]}\nМісяць: {row[2]}\nЗа весь час обліку: {row[3]}</blockquote>')
+    if roster:
+        body+=f'\n\n🎙 Голосових: {roster[2]}\n📹 Кружечків: {roster[3]}'
+    body+='\n\nℹ️ Статистика за наявними записами Nebulla в цій групі. Час — Київ.'
+    await m.reply(body,parse_mode='HTML',disable_web_page_preview=True)
+
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and t.strip().lower()=='топ'))
 async def social_top_command(m:Message):
     if not top_enabled(m.chat.id): return
