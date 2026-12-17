@@ -274,6 +274,7 @@ def moderation_match(raw):
     for key in sorted(MOD_LEVELS,key=len,reverse=True):
         variants=(key,key.lstrip('!'),'!'+key.lstrip('!')) if key.startswith('!') or key=='варн' else (key,)
         if key=='варн': variants+=('+варн',)
+        if key=='!розбан': variants+=('разбан','!разбан','/unban')
         if key=='!розмут': variants+=('говори','!говори','говорити','!говорити','говорить','!говорить','размут','!размут','unmute','/unmute')
         if key=='!адміни': variants+=('хто адмін','кто админ','!хто адмін','!кто админ')
         for variant in variants:
@@ -294,6 +295,7 @@ def command_variants():
     for key in MOD_LEVELS:
         result[key]=list(dict.fromkeys([key,key.lstrip('!'),'!'+key.lstrip('!')])) if key.startswith('!') or key=='варн' else [key]
     result['варн']=['варн','!варн','+варн']
+    result['!розбан']+=['разбан','!разбан','/unban']
     result['!розмут']+=['говори','!говори','говорити','!говорити','говорить','!говорить','размут','!размут','unmute','/unmute']
     result['!адміни']=['!адміни','адміни','хто адмін','кто админ','!хто адмін','!кто админ']
     for row in ACTIONS:
