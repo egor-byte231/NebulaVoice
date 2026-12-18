@@ -83,6 +83,8 @@ class MiniApp:
         app = web.Application(client_max_size=32 * 1024)
         from nebulla_music import install_music_routes
         install_music_routes(app, self)
+        from nebulla_maps import install_maps_routes
+        install_maps_routes(app, self)
         app.router.add_get('/', self.page)
         app.router.add_post('/api', self.api)
         app.router.add_get('/owner-panel', self.owner_panel_page)

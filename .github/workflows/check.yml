@@ -10,6 +10,7 @@ jobs:
           python-version: '3.11'
       - run: python -m compileall -q main.py nebula_miniapp.py nebulla_*.py
       - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_nebulla_maps.py
       - name: Offline smoke tests
         env:
           BOT_TOKEN: '123456:TEST_TOKEN_NOT_REAL'

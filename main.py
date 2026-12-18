@@ -1310,6 +1310,9 @@ async def start(m:Message):
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and parts[1].startswith('maps_'):
+        from nebulla_maps import open_private_maps
+        return await open_private_maps(m, miniapp, parts[1])
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'chatmanager_-[0-9]+',parts[1]):
         target=resolve_chat(int(parts[1].removeprefix('chatmanager_')))
         try:
@@ -6655,9 +6658,19 @@ async def owner_panel_action(action, payload=None):
     if action=='home':
         data=view('Панель власника',owner_menu())
         data['buttons'].append({'label':'🎭 Запрошення в ігри','action':'invites'})
+        data['buttons'].append({'label':'🗺 Nebulla Maps — квоти','action':'owner:maps'})
         data['buttons'].insert(1,{'label':'📝 Оголошення в каналі','action':'owner:channel_posts'})
         data['overview']={'testing':testing_enabled(),'development':development_enabled(),'transcription':enabled(),'date':text_day()}
         return data
+    if action=='owner:maps':
+        from nebulla_maps import Quotas, enabled
+        if not enabled(): return view('Nebulla Maps вимкнено.')
+        stats=Quotas().status()
+        lines=['Nebulla Maps · квоти за 24 години']
+        for p in stats:
+            state='не налаштовано' if not p['configured'] else f"{p['used']} / {p['limit']}" + (' · пауза' if p['paused'] else '')
+            lines.append(f"{p['name']}: {state}")
+        return view('\n'.join(lines))
     if action in ('invites','invites:on','invites:off'):
         with sqlite3.connect(os.environ.get('MAFIA_STATE_DB','nebulla_mafia_state.sqlite3')) as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS mafia_invite_config (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)')
@@ -7200,6 +7213,13 @@ async def social_group_money(m:Message):
             balance=db.execute('SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?',(uid,)).fetchone()[0]
             message=f'💰 Твій баланс: {balance} N-Coins.'
     await m.reply(message,reply_markup=social_group_keyboard())
+
+@dp.message(Command('maps'), F.chat.type.in_({'group','supergroup'}))
+@dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('небулла мапс','небула мапс','nebulla maps','nebula maps')))
+async def maps_webapp_command(m: Message):
+    from nebulla_maps import open_group_maps
+    await open_group_maps(m, miniapp)
+
 
 @dp.message(Command('social'))
 async def social_webapp_command(m: Message):

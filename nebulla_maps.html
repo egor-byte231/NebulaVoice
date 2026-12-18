@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nebulla Maps</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+:root{color-scheme:dark;--bg:#0e1019;--panel:#181c2a;--line:#2c3449;--text:#edf1ff;--muted:#a0abc4;--accent:#a794ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
+header{padding:18px 18px 14px;display:flex;align-items:center;justify-content:space-between}h1{font-size:23px;margin:0;letter-spacing:-.7px}small,.muted{color:var(--muted)}main{padding:0 12px 24px;max-width:760px;margin:auto}.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px}
+#map{height:clamp(240px,36vh,440px);border:1px solid var(--line);border-radius:18px;background:#1f2332;margin-bottom:12px;isolation:isolate}
+label{display:block;color:var(--muted);font-size:12px;margin:8px 0 5px}input{min-width:0;width:100%;padding:12px;background:#111522;border:1px solid var(--line);border-radius:10px;color:var(--text);font:inherit}button{border:0;border-radius:10px;padding:11px 13px;background:#30374b;color:var(--text);font:inherit;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}.search{display:flex;gap:6px}.search input{flex:1}.choices{display:flex;flex-direction:column;gap:5px;margin:6px 0}.choices button{text-align:left;font-weight:400}.modes{display:flex;gap:6px;overflow:auto;padding:3px 0 12px}.modes button{flex:none;font-size:13px;border:1px solid transparent}.modes button[aria-pressed=true]{background:#47367b;border-color:#a794ff;color:#fff}.primary{width:100%;background:#a794ff;color:#18122c;font-weight:750}.status{min-height:20px;margin-top:8px;color:var(--muted)}.mode-label{font-size:12px;color:#c4b8ff}.route-head{display:flex;justify-content:space-between;align-items:baseline}.route-head strong{font-size:24px}.leg{border-left:2px solid #a794ff;padding:0 0 12px 12px;margin:14px 0 0 3px}.leg:last-child{padding-bottom:0}.leg div{margin-top:4px}a{color:#c3b6ff}summary{cursor:pointer;color:var(--muted)}.quota{display:flex;justify-content:space-between;margin:9px 0;font-size:12px}.leaflet-container a{color:#1b487c}.hidden{display:none!important}.err{color:#f3a5b3}#locked{padding:22px;text-align:center}
+</style>
+</head>
+<body>
+<header><h1>Nebulla <span style="color:var(--accent)">Maps</span></h1><small>Тест власника</small></header>
+<main>
+<div id="locked" class="panel">Перевіряємо доступ…</div>
+<div id="app" class="hidden">
+<div id="map" aria-label="Карта"></div>
+<section class="panel">
+<div class="modes" id="modes" aria-label="Вид транспорту">
+<button data-mode="transit" aria-pressed="true">Увесь</button><button data-mode="tram" aria-pressed="false">🚊 Трамвай</button><button data-mode="bus" aria-pressed="false">🚌 Автобус</button><button data-mode="metro" aria-pressed="false">🚇 Метро</button><button data-mode="train" aria-pressed="false">🚆 Потяг</button>
+</div>
+<label for="from">Звідки</label><div class="search"><input id="from" autocomplete="off" placeholder="Адреса, місто або координати"><button data-search="from">Знайти</button></div><div id="fromChoices" class="choices"></div>
+<label for="to">Куди</label><div class="search"><input id="to" autocomplete="off" placeholder="Адреса, місто або координати"><button data-search="to">Знайти</button></div><div id="toChoices" class="choices"></div>
+<button id="route" class="primary">Побудувати маршрут</button>
+<div id="status" class="status" role="status"></div>
+</section>
+<section id="result" class="panel hidden" aria-live="polite"></section>
+<details class="panel"><summary>Ліміти API за останні 24 години</summary><div id="quota"></div></details>
+<small>Карта © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Дані маршруту: HERE, <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a>. Доступність залежить від міста.</small>
+</div>
+</main>
+<script>
+"use strict";
+const tg=window.Telegram?.WebApp, launch=new URLSearchParams(location.search).get("launch"), $=id=>document.getElementById(id);
+const modeNames={lightRail:"Трамвай",TRAM:"Трамвай",bus:"Автобус",busRapid:"Автобус",privateBus:"Автобус",BUS:"Автобус",COACH:"Автобус",subway:"Метро",SUBWAY:"Метро",cityTrain:"Потяг",regionalTrain:"Потяг",intercityTrain:"Потяг",interRegionalTrain:"Потяг",highSpeedTrain:"Потяг",SUBURBAN:"Потяг",REGIONAL_RAIL:"Потяг",HIGHSPEED_RAIL:"Потяг",LONG_DISTANCE:"Потяг",NIGHT_RAIL:"Потяг",pedestrian:"Пішки",WALK:"Пішки",transit:"Громадський транспорт"};
+let map, layer, mode="transit", busy=false, chosen={from:null,to:null};
+const node=(tag,text,cls)=>{let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
+function status(msg,error=false){$("status").textContent=msg;$("status").classList.toggle("err",error)}
+async function call(action,data={}){
+ const res=await fetch("/maps/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...data,initData:tg?.initData||"",launch}),cache:"no-store"});
+ if(!res.ok){if([401,403,404].includes(res.status))throw Error("Доступ лише власнику групи. Відкрий застосунок заново з групи.");if(res.status===429)throw Error("Зачекай трохи й повтори спробу.");throw Error("Сервіс тимчасово недоступний.")}
+ return res.json();
+}
+function renderQuota(q){$("quota").replaceChildren(...q.map(p=>{const n=node("div",null,"quota");n.append(node("span",p.name),node("span",!p.configured?"Не налаштовано":p.used+" / "+p.limit+(p.paused?" · пауза":"")));return n}))}
+function setBusy(v){busy=v;document.querySelectorAll("button").forEach(b=>b.disabled=v)}
+async function run(fn){if(busy)return;setBusy(true);try{await fn()}catch(e){status(e.message,true)}finally{setBusy(false)}}
+function parsed(value){const m=value.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);if(!m)return null;const p=[Number(m[1]),Number(m[2])];return Math.abs(p[0])<=90&&Math.abs(p[1])<=180?p:null}
+function select(key,p,label){chosen[key]=p;$(key).value=label;$(key+"Choices").replaceChildren();if(map){layer.clearLayers();for(const k of ["from","to"])if(chosen[k])L.marker(chosen[k]).addTo(layer);const points=Object.values(chosen).filter(Boolean);if(points.length===2)map.fitBounds(points,{padding:[35,35],maxZoom:15});else map.setView(p,14)}}
+async function search(key){
+ const q=$(key).value.trim(),p=parsed(q);if(p){select(key,p,q);status("");return}
+ if(q.length<3){status("Введи адресу або координати.",true);return}
+ status("Шукаємо адресу…");const out=await call("search",{query:q});
+ if($(key).value.trim()!==q){status("");return}
+ const choices=$(key+"Choices");choices.replaceChildren();
+ for(const r of out.results){const b=node("button",r.label+" · "+r.source);b.type="button";b.onclick=()=>{select(key,r.point,r.label);status("")};choices.append(b)}
+ status(out.results.length?"Вибери потрібну адресу.":"Адресу не знайдено або всі провайдери недоступні.",!out.results.length);
+}
+for(const k of ["from","to"]){$(k).addEventListener("input",()=>{chosen[k]=null;$(k+"Choices").replaceChildren()});$(k).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(()=>search(k))}})}
+document.querySelectorAll("[data-search]").forEach(b=>b.onclick=()=>run(()=>search(b.dataset.search)));
+document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)))});
+function displayTime(v){if(!v)return "";const m=String(v).match(/T(\d{2}:\d{2})(?::\d{2})?(Z|[+-]\d{2}:\d{2})?/);return m?m[1]+(m[2]?" "+m[2]:""):""}
+function renderRoute(r,a,b){
+ const box=$("result");box.replaceChildren();box.classList.remove("hidden");
+ if(map){layer.clearLayers();L.marker(a).addTo(layer);L.marker(b).addTo(layer);map.fitBounds([a,b],{padding:[35,35],maxZoom:15})}
+ if(!r){box.append(node("strong","Маршрут не знайдено"),node("p","Немає доступного маршруту для вибраного транспорту або вичерпано квоти.","muted"));return}
+ const head=node("div",null,"route-head");head.append(node("strong",Number.isFinite(r.duration)?Math.ceil(r.duration/60)+" хв":"Маршрут"),node("small",r.source));box.append(head);
+ const all=[];let i=0;
+ for(const leg of r.legs){const l=node("div",null,"leg");l.append(node("div",(modeNames[leg.mode]||leg.mode||"Маршрут")+(leg.line?" · "+leg.line:""),"mode-label"));
+ if(leg.from||leg.to)l.append(node("div",[leg.from,leg.to].filter(Boolean).join(" → ")));
+ if(leg.start||leg.end)l.append(node("small",[displayTime(leg.start),displayTime(leg.end)].filter(Boolean).join(" → ")));
+ for(const at of leg.attribution||[]){if(at.text){let n=node("small",at.text);if(typeof at.href==="string"&&/^https?:\/\//i.test(at.href)){n=node("a",at.text);n.href=at.href;n.target="_blank";n.rel="noopener"}const wrap=node("div");wrap.append(n);l.append(wrap)}}
+ box.append(l);
+ if(map&&leg.geometry?.length>1){all.push(...leg.geometry);L.polyline(leg.geometry,{color:["#8b6bff","#0bbca9","#f6a953"][i++%3],weight:5,opacity:.9}).addTo(layer)}
+ }
+ if(map&&all.length)map.fitBounds([...all,a,b],{padding:[30,30],maxZoom:16});
+}
+$("route").onclick=()=>run(async()=>{
+ const a=chosen.from||parsed($("from").value), b=chosen.to||parsed($("to").value);
+ if(!a||!b){status("Спочатку знайди та вибери обидві адреси.",true);return}
+ $("result").classList.add("hidden");if(map){layer.clearLayers();L.marker(a).addTo(layer);L.marker(b).addTo(layer)}
+ status("Будуємо маршрут…");const d=await call("route",{from:a,to:b,mode});renderQuota(d.providers);renderRoute(d.route,a,b);status(d.route?"":"Перевір вид транспорту або повтори пізніше.");
+});
+(async()=>{try{tg?.ready();tg?.expand();const d=await call("status");$("locked").classList.add("hidden");$("app").classList.remove("hidden");renderQuota(d.providers);if(window.L){map=L.map("map").setView([20,0],2);L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);layer=L.layerGroup().addTo(map)}else $("map").textContent="Карта недоступна. Пошук маршрутів доступний."}catch(e){$("locked").textContent=e.message}})();
+</script>
+</body></html>
