@@ -127,3 +127,30 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         val=await hf.track(status,asyncio.sleep(0,result=5),"VPS",[42])
         self.assertEqual(val,5)
         self.assertIn("42%",status.edit_text.call_args.args[0])
+
+    def owner_handler(self):
+        dp=Obj(message=Obj(register=lambda fn,*a:setattr(self,'handle',fn)),callback_query=Obj(register=lambda *a:None))
+        hf.register(dp,42)
+        self.msg=Obj(chat=Obj(id=42),from_user=Obj(id=42),reply_to_message=Obj(photo=[Obj(file_size=12)]),
+                     answer=AsyncMock(),bot=AsyncMock())
+
+    async def test_missing_prompt_no_request(self):
+        self.owner_handler()
+        with patch.object(hf,'endpoint') as endpoint:
+            for cmd in ('animate','animatewan'):
+                for args in ('hit','hit  \n ',None,'unknown abc'):
+                    await self.handle(self.msg,Obj(command=cmd,args=args))
+                    self.assertIn('/'+cmd+' hit ',self.msg.answer.call_args.args[0])
+            self.msg.bot.download.assert_not_awaited()
+            endpoint.assert_not_awaited()
+
+    async def test_prompt_passed_without_rewriting(self):
+        self.owner_handler()
+        import io
+        prompt='Демон Б’Є по щиту!  Two sparks.\nCamera stays still.'
+        self.msg.bot.download.return_value=io.BytesIO(b'\xff\xd8\xfftest')
+        with tempfile.TemporaryDirectory() as d,patch.object(hf,'ROOT',Path(d)),patch.object(hf,'endpoint',return_value=('url',{})),patch.object(hf,'generate',side_effect=hf.Problem('stop')) as generate,patch.object(hf.shutil,'which',return_value='ffmpeg'):
+            for cmd in ('animate','animatewan'):
+                await self.handle(self.msg,Obj(command=cmd,args='HiT  '+prompt))
+                self.assertEqual(generate.await_args.args[-1],prompt)
+            self.assertEqual(generate.await_count,2)

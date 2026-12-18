@@ -20,14 +20,7 @@ SPACE = "ShaundeOoO/ltx-2.3-fast"
 WAN = "zerogpu-aoti/wan2-2-fp8da-aoti-faster"
 ROOT = Path.home() / "nebulla_assets" / "events" / "seven_sins"
 BUSY = asyncio.Lock()
-SCENES = {
-    "hit": ("wrath", "A horned knight strikes a shield once. Sparks scatter and fade."),
-    "punish": ("wrath", "A demon queen lowers her scepter and a circle of light surrounds the kneeling knight."),
-    "burn": ("wrath", "A sorceress raises her hands. A spectral figure dissolves into fiery embers."),
-    "slap": ("wrath", "A demon noblewoman slaps an adult aristocrat once. His head turns, his hair follows."),
-    "kill": ("wrath", "A victorious knight lowers his blade while a silver spirit rises from fallen armor."),
-    "kiss": ("lust", "Two adult lovers lean in, share a gentle kiss, and slowly pull apart."),
-}
+SCENES = {'hit': 'wrath', 'punish': 'wrath', 'burn': 'wrath', 'slap': 'wrath', 'kill': 'wrath', 'kiss': 'lust'}
 
 
 class Problem(Exception):
@@ -97,7 +90,7 @@ async def report(session):
     ltx,wan=await asyncio.gather(probe(False),probe(True))
     return (f"✅ Токен прийнято.\nLTX — {ltx}\nWan — {wan}\n"
             "Квоту не перевірено. Команди у відповідь на фото передадуть його обраному Space.\n"
-            "LTX /animate hit · Wan /animatewan hit")
+            "LTX /animate hit <промпт> · Wan /animatewan hit <промпт>")
 
 
 def decode_sse(raw,wan=False):
@@ -130,7 +123,7 @@ async def generate(session,url,headers,photo,prompt):
     ext="png" if photo.startswith(b"\x89PNG") else "jpg"
     mime="image/png" if ext=="png" else "image/jpeg"
     uri="data:"+mime+";base64,"+base64.b64encode(photo).decode()
-    inputs=[uri,prompt,"flicker, text, distorted faces, extra fingers","1080p",6,-1,"video/h264-mp4",False,True]
+    inputs=[uri,prompt,"","1080p",6,-1,"video/h264-mp4",False,True]
     wan=url.endswith("/generate_video")
     api=url.split("/call/")[0]
     if wan:
@@ -235,7 +228,7 @@ def backup(key, data):
     else:
         raise Problem("Потрібне фото PNG або JPEG.")
     import hashlib
-    folder=ROOT/SCENES[key][0]/"sources"
+    folder=ROOT/SCENES[key]/"sources"
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     file=folder/(key+"-"+hashlib.sha256(data).hexdigest()+"."+ext)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
@@ -248,7 +241,7 @@ def backup(key, data):
 
 
 def activate_photo(key,source):
-    folder=ROOT/SCENES[key][0]
+    folder=ROOT/SCENES[key]
     target=folder/(key+source.suffix)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         tmp=Path(temp)/"copy"
@@ -260,7 +253,7 @@ def activate_photo(key,source):
 
 
 def fallback(key):
-    folder=ROOT/SCENES[key][0]
+    folder=ROOT/SCENES[key]
     for ext in ("png","jpg"):
         photo=folder/(key+"."+ext)
         if photo.is_file() and photo.stat().st_size:
@@ -272,7 +265,7 @@ async def send_event(bot,chat_id,uid,key,**kwargs):
     if key not in SCENES or str(uid)!=os.getenv("OWNER_ID"):
         return None
     from aiogram.exceptions import TelegramBadRequest
-    video=ROOT/SCENES[key][0]/(key+".mp4")
+    video=ROOT/SCENES[key]/(key+".mp4")
     try:
         if video.is_file() and video.stat().st_size:
             return await bot.send_animation(chat_id,FSInputFile(video),**kwargs)
@@ -294,12 +287,23 @@ def register(dp,owner):
         wan=command.command.lower()=="animatewan"
         save_only=command.command.lower()=="skinphoto"
         preview=save_only or wan or command.command.lower()=="animate"
-        key=(command.args or "").strip().lower()
+        args=(command.args or "").strip()
+        key=args.lower()
+        if preview and not save_only:
+            parts=args.split(maxsplit=1)
+            key=parts[0].lower() if parts else ""
+            prompt=parts[1] if len(parts)==2 else ""
+            if key not in SCENES or not prompt:
+                return await message.answer(
+                    "Відповідай на фото командою з власним описом руху.\n"
+                    f"/{command.command} hit Демон б’є кулаком по центру щита, щит відхиляється назад.\n"
+                    "Скіни: "+", ".join(SCENES)+"\nФото й опис отримає сторонній Space HF. Запит ще не відправлено.",
+                    parse_mode=None)
         original=message.reply_to_message
         if command.command.lower()=="skinstatus":
             if key not in SCENES:
                 return await message.answer("Приклад: /skinstatus hit")
-            folder=ROOT/SCENES[key][0]
+            folder=ROOT/SCENES[key]
             count=sum(1 for path in (folder/"sources").glob(key+"-*") if path.is_file())
             video=folder/(key+".mp4")
             drafts=list((ROOT/"drafts").glob(key+"-*.mp4"))
@@ -309,7 +313,9 @@ def register(dp,owner):
             return await message.answer(f"{folder}\nВідео: {detail}\nРезерв: {reserve.name if reserve else 'немає'}\nЧернеток MP4: {len(drafts)} · копій фото: {count}",parse_mode=None)
         photo=(original.photo[-1] if original.photo else original.document) if original else None
         if preview and (key not in SCENES or not photo):
-            return await message.answer("Відповідай на фото командою /animatewan hit (Wan) або /animate hit (LTX). Фото буде передано до публічного Space на Hugging Face. Варіанти: "+", ".join(SCENES))
+            if save_only:
+                return await message.answer("Відповідай на фото командою /skinphoto hit")
+            return await message.answer(f"Відповідай на фото: /{command.command} {key} <власний промпт>",parse_mode=None)
         if BUSY.locked():
             return await message.answer("Вже виконується запит HF. Дочекайся завершення.")
         async with BUSY:
@@ -331,7 +337,6 @@ def register(dp,owner):
                         return await status.edit_text(await report(session),parse_mode=None)
                     url,headers=await asyncio.wait_for(endpoint(session,wan),60)
 
-                    prompt=SCENES[key][1]+" Dark gothic fantasy, natural human motion, locked camera, keep faces and clothing consistent, one continuous shot."
                     video=await track(status,generate(session,url,headers,data,prompt),"1/3 · Очікування відео HF")
 
                 drafts=ROOT/"drafts"
@@ -371,7 +376,7 @@ def register(dp,owner):
             return await q.answer("Уже оброблено.")
         photos=[path.with_suffix(ext) for ext in (".png",".jpg") if path.with_suffix(ext).is_file()]
         if match[1]=="yes":
-            folder=ROOT/SCENES[match[3]][0]
+            folder=ROOT/SCENES[match[3]]
             folder.mkdir(exist_ok=True)
             size=path.stat().st_size
             if not size:
