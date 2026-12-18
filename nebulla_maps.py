@@ -315,7 +315,7 @@ def motis_results(data, mode, options=None):
         legs=[]
         for s in source:
             stops=[{"name":st.get("name"),"time":localized_time(st.get("departure") or st.get("arrival"),st.get("tz")),
-                    "point":[st.get("lat"),st.get("lon")]}
+                    "point":[st.get("lat"),st.get("lon")],"stopId":st.get("stopId"),"cancelled":st.get("cancelled") is True}
                    for st in (s.get("intermediateStops") or [])[:100]]
             steps=[{"name":st.get("streetName") or st.get("name"),
                     "direction":st.get("relativeDirection"),"distance":st.get("distance")}
@@ -329,6 +329,10 @@ def motis_results(data, mode, options=None):
                          "fromPoint":[s.get("from",{}).get("lat"),s.get("from",{}).get("lon")],
                          "toPoint":[s.get("to",{}).get("lat"),s.get("to",{}).get("lon")],
                          "interline":s.get("interlineWithPreviousLeg") is True,
+                         "fromStopId":s.get("from",{}).get("stopId"),"toStopId":s.get("to",{}).get("stopId"),
+                         "scheduledStart":s.get("scheduledStartTime"),"scheduledEnd":s.get("scheduledEndTime"),
+                         "cancelled":s.get("cancelled") is True,"agency":s.get("agencyName"),
+                         "wheelchair":s.get("wheelchairAccessible"),"bikes":s.get("bikesAllowed"),
                          "platform":s.get("from",{}).get("track") or s.get("from",{}).get("scheduledTrack"),
                          "stops":stops,"steps":steps})
         results.append({"source":"Transitous","legs":legs,"duration":journey.get("duration"),
@@ -359,7 +363,7 @@ class Maps:
         if not self.quota.reserve(provider,cost):
             raise ProviderUnavailable("quota")
         operation=url.rsplit("/",1)[-1]
-        headers={"User-Agent":f"NebullaMaps/0.5 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.6 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 status=response.status
@@ -401,12 +405,32 @@ class Maps:
                     d=await self.request(session,provider,"https://api.transitous.org/api/v1/geocode",
                                          {"text":text,"language":"uk,en","numResults":5,**({"place":coordinates(near)} if near else {}),**({"type":"STOP"} if stops else {})})
                     rows=[{"label":", ".join(dict.fromkeys(filter(None,[x.get("name"), *[a.get("name") for a in (x.get("areas") or []) if a.get("default") or a.get("unique")], x.get("country")]))),
-                           "point":[x["lat"],x["lon"]],"source":provider} for x in d]
+                           "point":[x["lat"],x["lon"]],"source":provider,
+                           "isStop":bool(stops or x.get("type")=="STOP" or x.get("stopId")),
+                           "stopId":x.get("stopId") if isinstance(x.get("stopId"),str) else None} for x in d]
                 rows=[r for r in rows if r["label"] and point(r["point"])]
                 if rows: return rows
             except (ProviderUnavailable, KeyError, TypeError, ValueError):
                 continue
         return []
+
+    async def departures(self, session, stop_id=None, near=None):
+        params={"n":"12"}
+        if stop_id: params["stopId"]=stop_id
+        if near: params.update(center=coordinates(near),radius="100",exactRadius="true")
+        data=await self.request(session,"Transitous","https://api.transitous.org/api/v6/stoptimes",params)
+        place=data.get("place") or {}
+        rows=[]
+        for item in (data.get("stopTimes") or [])[:20]:
+            stop=item.get("place") or {}
+            when=stop.get("departure")
+            if not when: continue
+            rows.append({"mode":item.get("mode"),"line":item.get("displayName") or item.get("routeShortName") or item.get("routeLongName"),
+                         "headsign":item.get("headsign"),"time":when,"scheduled":stop.get("scheduledDeparture"),
+                         "realtime":item.get("realTime") is True,"cancelled":any(x is True for x in (item.get("cancelled"),item.get("tripCancelled"),stop.get("cancelled"))),
+                         "platform":stop.get("track") or stop.get("scheduledTrack") or stop.get("stopCode"),
+                         "stop":stop.get("name"),"agency":item.get("agencyName")})
+        return {"name":place.get("name"),"departures":rows,"fetchedAt":datetime.now(timezone.utc).isoformat()}
 
     async def route(self, session, a, b, mode, options=None, diagnostics=None):
         options=options or {}
@@ -500,6 +524,21 @@ class Maps:
                     stops=payload.get("stops",False)
                     if type(stops) is not bool: raise web.HTTPBadRequest()
                     return web.json_response({"results":await self.search(session,q.strip(),near,stops)})
+                if action=="departures":
+                    stop_id=payload.get("stopId")
+                    try:
+                        near=point(payload["near"]) if payload.get("near") is not None else None
+                        if stop_id is not None and (not isinstance(stop_id,str) or not 1<=len(stop_id)<=300 or any(ord(c)<32 for c in stop_id)):
+                            raise ValueError()
+                        if not stop_id and not near: raise ValueError()
+                    except (ValueError,TypeError): raise web.HTTPBadRequest() from None
+                    try:
+                        board=await self.departures(session,stop_id,near)
+                        return web.json_response({"board":board,"providers":self.quota.status()})
+                    except ProviderUnavailable as error:
+                        return web.json_response({"error":{"provider":"Transitous","code":error.code,"status":error.status},"providers":self.quota.status()})
+                    except (KeyError,TypeError,AttributeError,ValueError):
+                        return web.json_response({"error":{"provider":"Transitous","code":"bad_response"},"providers":self.quota.status()})
                 if action=="route":
                     try:
                         a,b=point(payload.get("from")),point(payload.get("to"))

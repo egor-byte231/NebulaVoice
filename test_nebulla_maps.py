@@ -193,6 +193,37 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
         r=await maps.route(None,[50,19],[52,21],"car")
         self.assertEqual(r["duration"],9500)
 
+    async def test_departures_board_and_realtime_fields(self):
+        maps=Maps(None)
+        calls=[]
+        async def request(session,provider,url,params,cost=1):
+            calls.append((provider,url,params))
+            return {"place":{"name":"Stop"},"stopTimes":[{"mode":"TRAM","displayName":"8","headsign":"Station","realTime":True,
+                "place":{"name":"Stop","departure":"2026-12-18T12:05:00Z","scheduledDeparture":"2026-12-18T12:00:00Z","stopCode":"01"}},
+                {"mode":"BUS","tripCancelled":True,"place":{"departure":"2026-12-18T12:10:00Z"}}]}
+        maps.request=request
+        board=await maps.departures(None,"stop-123")
+        self.assertEqual(calls[0][0],"Transitous")
+        self.assertEqual(calls[0][2],{"n":"12","stopId":"stop-123"})
+        self.assertEqual(board["name"],"Stop")
+        self.assertEqual(board["departures"][0]["scheduled"],"2026-12-18T12:00:00Z")
+        self.assertTrue(board["departures"][0]["realtime"])
+        self.assertTrue(board["departures"][1]["cancelled"])
+        await maps.departures(None,near=[50,19])
+        self.assertEqual(calls[-1][2]["center"],"50.0000000,19.0000000")
+        self.assertEqual(calls[-1][2]["radius"],"100")
+
+    def test_leg_realtime_and_stop_ids(self):
+        result=motis_results({"itineraries":[{"legs":[{"mode":"TRAM","from":{"stopId":"a"},
+            "to":{"stopId":"b"},"realTime":True,"scheduledStartTime":"2026-12-18T12:00:00Z",
+            "agencyName":"Transit","wheelchairAccessible":"ACCESSIBLE","bikesAllowed":True,
+            "intermediateStops":[{"name":"stop","stopId":"c"}]}]}]},"tram")[0]
+        leg=result["legs"][0]
+        self.assertEqual(leg["fromStopId"],"a")
+        self.assertEqual(leg["stops"][0]["stopId"],"c")
+        self.assertEqual(leg["scheduledStart"],"2026-12-18T12:00:00Z")
+        self.assertEqual(leg["wheelchair"],"ACCESSIBLE")
+
     async def test_stop_search(self):
         maps=Maps(None)
         async def request(session,provider,url,params,cost=1):
