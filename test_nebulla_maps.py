@@ -211,6 +211,37 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(r["legs"][0]["schematic"])
             self.assertEqual(r["legs"][0]["geometry"],[[50,19],[52,21]])
 
+    def test_exact_trip_segments_only_requested_service(self):
+        from nebulla_maps import exact_trip_segments,utc_epoch,trip_ids
+        st={"name":"A","lat":50.0,"lon":19.0,"departure":"2026-12-18T12:00:00Z"}
+        mid={"name":"B","lat":50.01,"lon":19.01,"arrival":"2026-12-18T12:04:00Z","departure":"2026-12-18T12:05:00Z","scheduledArrival":"2026-12-18T12:02:00Z"}
+        end={"name":"C","lat":50.02,"lon":19.02,"arrival":"2026-12-18T12:10:00Z","scheduledArrival":"2026-12-18T12:08:00Z"}
+        leg={"tripId":"wanted","mode":"TRAM","displayName":"8","startTime":st["departure"],"endTime":end["arrival"],"from":st,"to":end,"intermediateStops":[mid],"realTime":True}
+        n=utc_epoch("2026-12-18T12:03:00Z")
+        data={"legs":[{**leg,"tripId":"other-direction"},leg]}
+        r=exact_trip_segments(data,"wanted",n,n+155)
+        self.assertEqual(r["state"],"active")
+        self.assertTrue(r["segments"])
+        self.assertTrue(all(s["trips"][0]["id"]=="wanted" for s in r["segments"]))
+        self.assertEqual(r["segments"][0]["delay"],2)
+        self.assertEqual(exact_trip_segments(data,"unknown",n,n+155)["state"],"unavailable")
+        self.assertEqual(trip_ids({"tripIds":["a","a","b"]}),["a","b"])
+        with self.assertRaises(ValueError): trip_ids({"tripIds":["a","b","c","d"]})
+
+    async def test_selected_route_trip_cache(self):
+        maps=Maps(None)
+        calls=[]
+        async def request(session,provider,url,params,cost=1):
+            calls.append(params)
+            self.assertTrue(url.endswith("/api/v6/trip"))
+            return {"legs":[]}
+        maps.request=request
+        out=await maps.route_live(None,["chosen-trip"],1)
+        self.assertEqual(out["trips"][0]["state"],"unavailable")
+        self.assertEqual(calls[0]["tripId"],"chosen-trip")
+        await maps.route_live(None,["chosen-trip"],1)
+        self.assertEqual(len(calls),1)
+
     async def test_live_request_cache_and_timeframe(self):
         from nebulla_maps import live_bounds
         maps=Maps(None)

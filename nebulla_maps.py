@@ -339,7 +339,7 @@ def motis_results(data, mode, options=None):
                          "fromPoint":[s.get("from",{}).get("lat"),s.get("from",{}).get("lon")],
                          "toPoint":[s.get("to",{}).get("lat"),s.get("to",{}).get("lon")],
                          "interline":s.get("interlineWithPreviousLeg") is True,
-                         "fromStopId":s.get("from",{}).get("stopId"),"toStopId":s.get("to",{}).get("stopId"),
+                         "tripId":s.get("tripId") if isinstance(s.get("tripId"),str) else None,"fromStopId":s.get("from",{}).get("stopId"),"toStopId":s.get("to",{}).get("stopId"),
                          "scheduledStart":s.get("scheduledStartTime"),"scheduledEnd":s.get("scheduledEndTime"),
                          "cancelled":s.get("cancelled") is True,"agency":s.get("agencyName"),
                          "wheelchair":s.get("wheelchairAccessible"),"bikes":s.get("bikesAllowed"),
@@ -420,6 +420,69 @@ def normalize_live_segments(data, start, end):
     return segments[:180]
 
 
+def trip_ids(payload):
+    rows=payload.get("tripIds")
+    if not isinstance(rows,list) or not 1<=len(rows)<=3 or any(not isinstance(x,str) or not 1<=len(x)<=300 or any(ord(c)<32 for c in x) for x in rows):
+        raise ValueError("trip ids")
+    return list(dict.fromkeys(rows))
+
+
+def exact_trip_segments(data, trip_id, now, end):
+    """Match the requested service instance, not the whole block or line."""
+    result={"id":trip_id,"state":"unavailable","segments":[]}
+    if not isinstance(data,dict): return result
+    for leg in data.get("legs",[]) or []:
+        if leg.get("tripId")!=trip_id: continue
+        result["line"]=str(leg.get("displayName") or leg.get("routeShortName") or "")[:100]
+        result["mode"]=leg.get("mode")
+        if leg.get("cancelled") is True:
+            result["state"]="cancelled"; return result
+        try: start,finish=utc_epoch(leg["startTime"]),utc_epoch(leg["endTime"])
+        except (ValueError,TypeError,KeyError,AttributeError): continue
+        result["state"]="waiting" if now<start else "finished" if now>finish else "active"
+        result.update(start=start*1000,end=finish*1000)
+        if finish<now-20 or start>end: continue
+        raw_stops=[leg.get("from") or {},*(leg.get("intermediateStops") or [])[:200],leg.get("to") or {}]
+        shape=geometry(google_decode,(leg.get("legGeometry") or {}).get("points"))
+        if len(shape)>12000: shape=shape[::max(1,len(shape)//12000)]
+        stops=[]
+        index=0
+        for i,st in enumerate(raw_stops):
+            try:
+                p=list(point([st.get("lat"),st.get("lon")]))
+                if 0<i<len(raw_stops)-1 and not (st.get("arrival") or st.get("departure")): continue
+                arr=utc_epoch(st.get("arrival") or st.get("departure") or (leg["startTime"] if i==0 else leg["endTime"]))
+                dep=utc_epoch(st.get("departure") or st.get("arrival") or (leg["startTime"] if i==0 else leg["endTime"]))
+                if shape:
+                    best=index; best_dist=float("inf")
+                    for j in range(index,len(shape)):
+                        d=(p[0]-shape[j][0])**2+(p[1]-shape[j][1])**2
+                        if d<best_dist: best,best_dist=j,d
+                        if d<.00008**2: break
+                    index=best
+                stops.append((p,arr,max(arr,dep),st,index))
+            except (ValueError,TypeError,KeyError,AttributeError): continue
+        realtime=leg.get("realTime") is True
+        def append_segment(a,b,pts,origin,dest,scheduled,schematic=False):
+            if b<=a or b<now-20 or a>end: return
+            delay=None
+            if realtime:
+                try: delay=round((b-utc_epoch(scheduled))/60)
+                except (ValueError,TypeError,AttributeError): pass
+            if len(pts)>100: pts=[pts[round(i*(len(pts)-1)/99)] for i in range(100)]
+            result["segments"].append({"mode":leg.get("mode"),"departure":a*1000,"arrival":b*1000,
+                "geometry":pts,"realtime":realtime,"delay":delay,"schematic":schematic,
+                "trips":[{"id":trip_id,"line":result["line"]}],"from":origin,"to":dest})
+        for i,(p,arr,dep,st,idx) in enumerate(stops):
+            if dep>arr: append_segment(arr,dep,[p,p],st.get("name"),st.get("name"),st.get("scheduledDeparture"))
+            if i+1==len(stops): break
+            q,narr,ndep,nst,nidx=stops[i+1]
+            path=[p,*shape[idx:nidx+1],q] if shape and nidx>idx else [p,q]
+            append_segment(dep,narr,path,st.get("name"),nst.get("name"),nst.get("scheduledArrival"),len(path)==2)
+        return result
+    return result
+
+
 class Maps:
     def __init__(self, mini):
         self.mini=mini
@@ -428,14 +491,16 @@ class Maps:
         self.last={}
         self.live_last={}
         self.live_cache={}
+        self.trip_cache={}
+        self.trip_last={}
 
     async def request(self, session, provider, url, params, cost=1):
         if not configured(provider):
             raise ProviderUnavailable("not_configured")
-        if not self.quota.reserve(provider,cost,live=url.endswith("/map/trips")):
+        if not self.quota.reserve(provider,cost,live=url.endswith("/map/trips") or url.endswith("/v6/trip")):
             raise ProviderUnavailable("quota")
         operation=url.rsplit("/",1)[-1]
-        headers={"User-Agent":f"NebullaMaps/0.8 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.9 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 status=response.status
@@ -485,6 +550,31 @@ class Maps:
             except (ProviderUnavailable, KeyError, TypeError, ValueError):
                 continue
         return []
+
+    async def route_live(self,session,ids,uid):
+        now=time.time()
+        key=(uid,tuple(ids))
+        self.trip_last={k:t for k,t in self.trip_last.items() if now-t<3600}
+        if now-self.trip_last.get(key,-100)<45 and not all((t in self.trip_cache and now-self.trip_cache[t][0]<90) for t in ids):
+            raise ProviderUnavailable("live_cooldown")
+        self.trip_last[key]=now
+        rows=[]
+        for trip_id in ids:
+            cached=self.trip_cache.get(trip_id)
+            if cached and now-cached[0]<90:
+                rows.append(cached[1]); continue
+            try:
+                data=await self.request(session,"Transitous","https://api.transitous.org/api/v6/trip",
+                    {"tripId":trip_id,"detailedLegs":"true","joinInterlinedLegs":"false"})
+                row=exact_trip_segments(data,trip_id,now,now+155)
+            except ProviderUnavailable as error:
+                if error.code=="quota": raise
+                row={"id":trip_id,"state":"unavailable","segments":[]}
+            if len(self.trip_cache)>=48: self.trip_cache.pop(next(iter(self.trip_cache)))
+            self.trip_cache[trip_id]=(now,row)
+            rows.append(row)
+        return {"trips":rows,"segments":[s for row in rows for s in row["segments"]],
+                "fetchedAt":now*1000,"validUntil":(now+155)*1000,"positionKind":"estimated","refreshSeconds":120}
 
     async def live_trips(self, session, sw, ne, zoom, uid):
         now=time.time()
@@ -617,6 +707,16 @@ class Maps:
                     stops=payload.get("stops",False)
                     if type(stops) is not bool: raise web.HTTPBadRequest()
                     return web.json_response({"results":await self.search(session,q.strip(),near,stops)})
+                if action=="route_live":
+                    try: ids=trip_ids(payload)
+                    except (ValueError,TypeError): raise web.HTTPBadRequest() from None
+                    try:
+                        live=await self.route_live(session,ids,uid)
+                        return web.json_response({"live":live,"providers":self.quota.status()})
+                    except ProviderUnavailable as error:
+                        return web.json_response({"error":{"provider":"Transitous","code":error.code,"status":error.status},"providers":self.quota.status()})
+                    except (KeyError,TypeError,AttributeError,ValueError):
+                        return web.json_response({"error":{"provider":"Transitous","code":"bad_response"},"providers":self.quota.status()})
                 if action=="live_trips":
                     try:
                         sw,ne,zoom=live_bounds(payload)
