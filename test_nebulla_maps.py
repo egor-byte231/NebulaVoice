@@ -193,6 +193,66 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
         r=await maps.route(None,[50,19],[52,21],"car")
         self.assertEqual(r["duration"],9500)
 
+    async def test_ferry_and_flight_require_requested_leg(self):
+        maps=Maps(None)
+        for category,vehicle in (("ferry","FERRY"),("flight","AIRPLANE")):
+            calls=[]
+            async def request(session,provider,url,params,cost=1):
+                calls.append((provider,params))
+                self.assertIn(vehicle,params["transitModes"])
+                if len(calls)==1:
+                    self.assertIn("BUS",params["transitModes"])
+                    return {"itineraries":[{"legs":[{"mode":"BUS"}]}]}
+                self.assertEqual(params["transitModes"],vehicle)
+                return {"itineraries":[{"legs":[{"mode":vehicle,"from":{"lat":50,"lon":19},"to":{"lat":52,"lon":21}}]}]}
+            maps.request=request
+            r=await maps.route(None,[50,19],[52,21],category)
+            self.assertEqual(len(calls),2)
+            self.assertTrue(r["legs"][0]["schematic"])
+            self.assertEqual(r["legs"][0]["geometry"],[[50,19],[52,21]])
+
+    async def test_live_request_cache_and_timeframe(self):
+        from nebulla_maps import live_bounds
+        maps=Maps(None)
+        calls=[]
+        async def request(session,provider,url,params,cost=1):
+            calls.append(params)
+            self.assertTrue(url.endswith("/api/v6/map/trips"))
+            self.assertEqual(params["precision"],"5")
+            self.assertTrue(params["startTime"].endswith("Z"))
+            return []
+        maps.request=request
+        box=live_bounds({"min":[50.05,19.92],"max":[50.08,19.96],"zoom":15})
+        first=await maps.live_trips(None,*box,uid=42)
+        again=await maps.live_trips(None,*box,uid=42)
+        self.assertEqual(first,again)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(first["positionKind"],"estimated")
+        for payload in ({"min":[0,0],"max":[1,1],"zoom":15},{"min":[50,19],"max":[50.02,19.02],"zoom":8}):
+            with self.assertRaises(ValueError): live_bounds(payload)
+
+    def test_live_segments_skip_stale_and_decode_precision(self):
+        from nebulla_maps import normalize_live_segments,utc_epoch
+        raw={"mode":"TRAM","departure":"2026-12-18T12:00:00Z","arrival":"2026-12-18T12:10:00Z",
+             "scheduledArrival":"2026-12-18T12:06:00Z","realTime":True,
+             "trips":[{"tripId":"tram1","displayName":"8"}],
+             "polyline":"_p~iF~ps|U_ulLnnqC_mqNvxq`@"}
+        start=utc_epoch("2026-12-18T12:04:00Z")
+        data=normalize_live_segments([raw,{**raw,"departure":"2026-12-16T12:00:00Z","arrival":"2026-12-16T12:10:00Z"}],start,start+155)
+        self.assertEqual(len(data),1)
+        self.assertEqual(data[0]["delay"],4)
+        self.assertEqual(data[0]["geometry"][0],[38.5,-120.2])
+
+    def test_live_quota_is_part_of_total(self):
+        from nebulla_maps import LIVE_CAP
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            q=Quotas(d+"/quota.sqlite3")
+            self.assertTrue(q.reserve("Transitous",LIVE_CAP,now=1000,live=True))
+            self.assertFalse(q.reserve("Transitous",1,now=1001,live=True))
+            self.assertTrue(q.reserve("Transitous",720-LIVE_CAP,now=1002))
+            self.assertFalse(q.reserve("Transitous",1,now=1003))
+
     async def test_departures_board_and_realtime_fields(self):
         maps=Maps(None)
         calls=[]

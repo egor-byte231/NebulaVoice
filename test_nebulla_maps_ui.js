@@ -20,24 +20,34 @@ const layer=()=>({events:{},addTo(){return this},clearLayers(){},remove(){},setL
 const pause=()=>new Promise(r=>setImmediate(r));
 async function exercise(denied){
  const ids={};for(const m of html.matchAll(/\bid="([^"]+)"/g))ids[m[1]]=new Element();
- const allModes=["overview","tram","bus","metro","train","walk","bike","car"].map(mode=>{let e=new Element();e.dataset.mode=mode;return e});
+ const allModes=["overview","tram","bus","metro","train","ferry","flight","walk","bike","car"].map(mode=>{let e=new Element();e.dataset.mode=mode;return e});
  const tabs=["explore","routes","saved"].map(tab=>{let e=new Element();e.dataset.tab=tab;return e});
  const search=["from","to"].map(key=>{let e=new Element();e.dataset.search=key;return e});
  ids.departureType.value="now";ids.transfers.value="";
  const document={getElementById:k=>ids[k],createElement:t=>new Element(t),querySelectorAll:s=>s==="[data-mode]"?allModes:s==="[data-tab]"?tabs:s==="[data-search]"?search:[],body:new Element("body")};
  let lastCenter,lastZoom,locationRequests=0;const apiCalls=[];
- const mapEvents={},polylines=[];const L={map:()=>({setView(p,z){lastCenter=[...p];lastZoom=z;return this},on(k,v){mapEvents[k]=v},getZoom(){return 15},getBounds(){return {contains(){return true}}},fitBounds(){},zoomIn(){},zoomOut(){}}),tileLayer:layer,layerGroup:layer,marker:layer,circle:layer,polyline:(pts,opts)=>{const l=layer();l.opts=opts;polylines.push(l);return l},divIcon:x=>x};
+ const mapEvents={},polylines=[];const L={map:()=>({setView(p,z){lastCenter=[...p];lastZoom=z;return this},on(k,v){mapEvents[k]=v},getZoom(){return 15},getCenter(){return {lat:50,lng:19}},getBounds(){return {contains(){return true},getNorth(){return 50.03},getSouth(){return 49.97},getEast(){return 19.03},getWest(){return 18.97}}},fitBounds(){},zoomIn(){},zoomOut(){}}),tileLayer:layer,layerGroup:layer,marker:layer,circle:layer,polyline:(pts,opts)=>{const l=layer();l.opts=opts;polylines.push(l);return l},divIcon:x=>x};
  const providers=[{name:"Transitous",configured:true,used:1,limit:720}];
  const route={source:"Transitous",duration:1200,start:"2026-12-18T14:00:00+01:00",end:"2026-12-18T14:20:00+01:00",transfers:0,legs:[{mode:"TRAM",line:"8",duration:1200,from:"Stop",fromStopId:"stop-123",fromPoint:[50,19],realtime:true,start:"2026-12-18T14:00:00+01:00",scheduledStart:"2026-12-18T13:56:00+01:00",geometry:[[50,19],[50.1,19.1]]}],alternatives:[{source:"Transitous",duration:1500,transfers:0,legs:[{mode:"TRAM",line:"10",geometry:[]}]}]};
  const board={name:"Stop",fetchedAt:"2026-12-18T13:55:00+01:00",departures:[{mode:"TRAM",line:"8",headsign:"Station",time:"2026-12-18T14:00:00+01:00",scheduled:"2026-12-18T13:56:00+01:00",realtime:true}]};
+ const live={positionKind:"estimated",fetchedAt:Date.now(),validUntil:Date.now()+150000,segments:[{mode:"TRAM",departure:Date.now()-30000,arrival:Date.now()+120000,geometry:[[50,19],[50.02,19.02]],realtime:true,delay:5,trips:[{id:"tram-8",line:"8"}]},{mode:"BUS",departure:Date.now()-30000,arrival:Date.now()+120000,geometry:[[50,19],[50.01,19.01]],realtime:false,trips:[{id:"bus-1",line:"1"}]}]};
  const window={L,innerHeight:850,addEventListener(){},Telegram:{WebApp:{initData:"mock",initDataUnsafe:{user:{id:123}},ready(){},expand(){},LocationManager:{init(cb){cb()},isInited:true,isLocationAvailable:true,isAccessRequested:denied,isAccessGranted:!denied,getLocation(cb){locationRequests++;cb(denied?null:{latitude:50,longitude:19,horizontal_accuracy:20})}}}}};
- const writes=[];const ctx=vm.createContext({window,L,document,URLSearchParams,location:{search:"?launch=mock"},navigator:{},localStorage:{getItem(){return null},setItem(k,v){writes.push([k,v])}},setTimeout,clearTimeout,console,fetch:async(url,opts)=>{const p=JSON.parse(opts.body);apiCalls.push(p);return {ok:true,json:async()=>p.action==="status"?{providers}:p.action==="search"?{results:[{label:"Destination",point:[50.1,19.1],source:"Transitous"}]}:p.action==="departures"?{board,providers}:{route,providers}}}});
+ const writes=[];const ctx=vm.createContext({window,L,document,URLSearchParams,location:{search:"?launch=mock"},navigator:{},localStorage:{getItem(){return null},setItem(k,v){writes.push([k,v])}},setTimeout,clearTimeout,console,fetch:async(url,opts)=>{const p=JSON.parse(opts.body);apiCalls.push(p);return {ok:true,json:async()=>p.action==="status"?{providers}:p.action==="search"?{results:[{label:"Destination",point:[50.1,19.1],source:"Transitous"}]}:p.action==="departures"?{board,providers}:p.action==="live_trips"?{live,providers}:{route,providers}}}});
  vm.runInContext(js,ctx);await pause();await pause();
  assert.equal(locationRequests,1);
  assert.equal(apiCalls.length,1,"location must not be sent to routing API at launch");
  if(denied){assert.match(ids.geoText.textContent,/не надано/);assert.equal(ids.geoPrompt.hidden,false);return}
  assert.deepEqual(lastCenter,[50,19]);assert.equal(lastZoom,16);assert.equal(ids.from.value,"Моє місце");
  assert.equal(writes.some(([,v])=>v.includes("50,19")),false,"current location must not be persisted");
+ ids.app.clientHeight=450;ids.app.clientWidth=500;ids.topBar.getBoundingClientRect=()=>({height:130});
+ const metrics=vm.runInContext("panelMetrics()",ctx);assert.ok(metrics.h-metrics.top-metrics.cap>=90);assert.ok(vm.runInContext('sheetHeight("full")',ctx)<=metrics.cap);
+ ids.app.clientHeight=850;ids.app.clientWidth=393;
+ assert.equal(vm.runInContext('routeCategory({legs:[{mode:"BUS",duration:20},{mode:"FERRY",duration:120}]})',ctx),"ferry");
+ assert.equal(vm.runInContext('routeCategory({legs:[{mode:"RAIL",duration:300},{mode:"AIRPLANE",duration:600}]})',ctx),"flight");
+ ids.liveToggle.onclick();await new Promise(r=>setTimeout(r,1200));assert.equal(apiCalls.at(-1).action,"live_trips");assert.equal(vm.runInContext("liveMarkers.size",ctx),2);assert.equal(ids.liveToggle.attrs["aria-pressed"],"true");
+ ids.liveFilter.value="tram";ids.liveFilter.onchange();assert.equal(vm.runInContext("liveMarkers.size",ctx),1);
+ ids.liveToggle.onclick();assert.equal(vm.runInContext("liveMarkers.size",ctx),0);assert.equal(vm.runInContext("liveTickTimer",ctx),null);
+ assert.equal(ids.liveInfo.hidden,true);
  ids.exploreInput.value="Destination";ids.exploreInput.events.input();await new Promise(r=>setTimeout(r,1050));assert.equal(apiCalls.at(-1).action,"search");assert.equal(ids.exploreChoices.children.length,1);ids.exploreChoices.children[0].onclick();
  ids.placeRoute.onclick();
  assert.equal(ids.routeToolbar.hidden,true,"transport selection stays hidden until route confirmed");
@@ -79,4 +89,4 @@ async function exercise(denied){
  assert.equal(ids.routeTop.hidden,true);
  assert.equal(apiCalls.length,before,"closing route must not use quota");
 }
-(async()=>{await exercise(false);await exercise(true);console.log("Offline UI behavior: location granted/denied, privacy, automatic suggestions, interactive line hints and popup, separate route menu, Kyiv time, selected route details, sorting, trip companion, private saved trip, departures board, caching, panel snap and close passed")})().catch(e=>{console.error(e);process.exit(1)});
+(async()=>{await exercise(false);await exercise(true);console.log("Offline UI behavior: location granted/denied, privacy, automatic suggestions, interactive line hints and popup, responsive map space, ferry and airplane categories, moving estimated vehicle markers, separate route menu, Kyiv time, selected route details, sorting, trip companion, private saved trip, departures board, caching, panel snap and close passed")})().catch(e=>{console.error(e);process.exit(1)});
