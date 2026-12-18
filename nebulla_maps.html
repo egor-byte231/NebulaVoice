@@ -173,9 +173,11 @@ input,select{accent-color:var(--purple);caret-color:var(--purple)}
 #liveInfo select{border:1px solid #415572;background:#0f1829;color:#e3ecff;border-radius:8px;font-size:11px;padding:4px;max-width:96px}
 .live-vehicle{font:700 11px/1.1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;max-width:72px;overflow:hidden;padding:5px 6px;border-radius:11px;background:#18263c;color:#fff;border:2px solid #9aa8bd;box-shadow:0 2px 6px #0008;transform:translate(-50%,-50%);pointer-events:auto}
 .live-vehicle.live-good{border-color:#5ce5bd}.live-vehicle.live-late{border-color:#ffc46d}.live-vehicle.live-severe{border-color:#ff718f}.live-vehicle.live-early{border-color:#7bbfff}
-.live-marker{transition:transform 1.25s linear}.leaflet-zoom-anim .live-marker,.leaflet-dragging .live-marker{transition:none!important}
+/* Keep SVG line widths in screen pixels during Leaflet zoom transforms. */
+.leaflet-overlay-pane path.nebulla-route-stroke{vector-effect:non-scaling-stroke}
+/* Leaflet owns screen transforms; animate vehicles in geographic coordinates instead. */
 #app.compact-map-tools #liveInfo{max-width:calc(100% - 20px)}
-@media(prefers-reduced-motion:reduce){.live-marker{transition:none!important}}
+
 
 /* Vehicle markers have an explicit box and readable number, not a 1px icon. */
 .live-marker{display:flex;align-items:center;justify-content:center;overflow:visible}
@@ -310,6 +312,7 @@ const directionNames={LEFT:"Ліворуч",RIGHT:"Праворуч",SLIGHTLY_LE
 const node=(tag,text,cls)=>{let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 let map=null,tiles=null,routeLayer=null,pinLayer=null,vehicleLayer=null,locMarker=null,accuracyCircle=null,loc=null,locationBusy=false,locationManager=null;
 let suggestTimer=null,suggestVersion=0,automaticSearches=0,searchCache=new Map(),legHints=[],hintTimer=null,routeView="list",routeCache={},routeActive=false,sheetSnap="half",drag=null,ignoreHandleClick=false,lastRoutingCall=0,routeTimes={},revision=0,mode="overview", tab="explore", prevTab="explore", busy=false, activePlace=null, pick=null, routeList=[], currentRoute=0, chosen={from:null,to:null}, labels={from:"",to:""}, statusProviders=[];
+let mapZooming=false,mapMoving=false;
 let liveEnabled=false,liveDeadline=0,liveGeneration=0,liveSegments=[],liveFetched=0,liveValidUntil=0,liveRefreshTimer=null,liveTickTimer=null,liveLastRequest=0,liveRequesting=false,liveMarkers=new Map(),liveTargets=[],liveTripRows=[],liveError="";
 let userId=String(tg?.initDataUnsafe?.user?.id||"local"),prefix="nebulla-maps-v2-"+userId+"-";
 function load(k,fallback){try{let v=JSON.parse(localStorage.getItem(prefix+k));return v??fallback}catch{return fallback}}
@@ -352,7 +355,7 @@ function liveStatusClass(s){return !s.realtime||s.delay==null?"":s.delay>=5?"liv
 function liveIcon(s,t){const badge=node("div",null,"live-vehicle "+liveStatusClass(s));const symbol=node("span",categoryIcons[legCategory(s)]||"🚉","vehicle-symbol"),number=node("strong",t.line||modeNames[s.mode]||"Рейс","vehicle-number");badge.append(symbol,number);if(s.realtime&&Number.isFinite(s.delay)&&s.delay!==0)badge.append(node("small",(s.delay>0?"+":"")+s.delay+" хв","vehicle-delay"));return L.divIcon({className:"live-marker",html:badge,iconSize:[94,40],iconAnchor:[47,20]})}
 function vehiclePopup(v){const s=v.segment,t=v.trip,box=node("div");box.append(node("div",(categoryIcons[legCategory(s)]||"🚉")+" "+(t.line||modeNames[s.mode]||"Транспорт"),"leg-popup-title"),node("div","Рейс вибраного маршруту","leg-popup-meta"),node("div",[s.from,s.to].filter(Boolean).join(" → "),"leg-popup-info"),node("div",s.schematic?"Позиція розрахована між зупинками, не GPS.":"Позиція розрахована за рухом уздовж маршруту, не GPS.","leg-popup-meta"),node("div",s.realtime?(delayLabel(s.delay)||"Актуальні часові дані"):"Лише плановий розклад","leg-popup-info"),node("div","Наступна зупинка: "+displayTime(new Date(s.arrival).toISOString()),"leg-popup-meta"));return box}
 function clearLiveMarkers(){vehicleLayer?.clearLayers();liveMarkers.clear()}
-function liveTick(now=Date.now()){if(!liveEnabled)return;if(now>=liveDeadline){stopLive("Онови маршрут, щоб продовжити відстеження.");return}if(now>liveValidUntil||!vehicleLayer){clearLiveMarkers();$("liveText").textContent=liveError||"Завантажуємо потрібні рейси…";return}
+function liveTick(now=Date.now()){if(!liveEnabled||mapZooming||mapMoving)return;if(now>=liveDeadline){stopLive("Онови маршрут, щоб продовжити відстеження.");return}if(now>liveValidUntil||!vehicleLayer){clearLiveMarkers();$("liveText").textContent=liveError||"Завантажуємо потрібні рейси…";return}
  const chosen=new Map(),wanted=new Set(liveTargets.map(l=>l.tripId));for(const s of liveSegments){if(now<s.departure||now>s.arrival)continue;const p=livePosition(s,now);if(!validPoint(p))continue;for(const t of s.trips||[]){if(!wanted.has(t.id))continue;const old=chosen.get(t.id);if(!old||s.departure>old.segment.departure)chosen.set(t.id,{segment:s,trip:t,point:p})}}
  const showing=[...chosen.entries()],ids=new Set(showing.map(([id])=>id));for(const [id,item] of liveMarkers)if(!ids.has(id)){if(vehicleLayer.removeLayer)vehicleLayer.removeLayer(item.marker);else item.marker.remove?.();liveMarkers.delete(id)}
  for(const [id,v] of showing){const signature=JSON.stringify([v.trip.line,v.segment.mode,liveStatusClass(v.segment),v.segment.delay]);let item=liveMarkers.get(id);if(!item){const marker=L.marker(v.point,{icon:liveIcon(v.segment,v.trip),zIndexOffset:950,bubblingMouseEvents:false}).addTo(vehicleLayer);item={marker,v,signature};marker.bindPopup?.(()=>vehiclePopup(item.v),{className:"nebulla-leg-popup"});liveMarkers.set(id,item)}else{item.v=v;item.marker.setLatLng(v.point);if(item.signature!==signature){item.marker.setIcon?.(liveIcon(v.segment,v.trip));item.signature=signature}}}
@@ -361,10 +364,10 @@ function scheduleLiveRefresh(ms=120000){if(liveRefreshTimer!==null)clearTimeout(
 async function refreshLive(){if(!liveEnabled||liveRequesting)return;if(Date.now()>=liveDeadline){stopLive();return}const tripIds=upcomingTripIds();if(!tripIds.length){liveError="Очікуємо часу поїздки";clearLiveMarkers();$("liveText").textContent=liveError;scheduleLiveRefresh(120000);return}if(busy){scheduleLiveRefresh(2000);return}const gap=45000-(Date.now()-liveLastRequest);if(gap>0){scheduleLiveRefresh(gap+1000);return}liveRequesting=true;liveLastRequest=Date.now();const gen=liveGeneration;
  try{await run(async()=>{try{const out=await call("route_live",{tripIds});renderQuota(out.providers);if(!liveEnabled||gen!==liveGeneration)return;if(!out.live){if(out.error?.code==="quota"){stopLive("Ліміт відстеження рейсів вичерпано.");return}liveError=out.error?.code==="live_cooldown"?"Очікуємо оновлення":"Тимчасово немає нових даних";return}const source=out.live;liveSegments=(source.segments||[]).map(prepareLive).filter(Boolean);liveTripRows=source.trips||[];liveFetched=source.fetchedAt;liveValidUntil=source.validUntil;liveError="";liveTick();}catch(e){if(gen===liveGeneration)liveError=e.message||"Не вдалося оновити рейси";}},false)}
  finally{liveRequesting=false;if(liveEnabled){liveTick();scheduleLiveRefresh(gen===liveGeneration?120000:1000)}}}
-function loopLive(){if(!liveEnabled)return;liveTick();if(liveEnabled)liveTickTimer=setTimeout(loopLive,2000)}
+function loopLive(){if(!liveEnabled)return;liveTick();if(liveEnabled)liveTickTimer=setTimeout(loopLive,250)}
 function startLive(route){stopLive();if(!map||!vehicleLayer||!route)return;liveTargets=route.legs.filter(l=>transitLeg(l)&&typeof l.tripId==="string"&&l.tripId&&!l.cancelled);if(!liveTargets.length){if(route.legs.some(transitLeg)){$("liveInfo").hidden=false;$("liveText").textContent="Позиції рейсів недоступні у джерелі даних."}return}liveGeneration++;liveEnabled=true;liveDeadline=Date.now()+60*60*1000;liveLastRequest=0;liveError="";liveSegments=[];liveTripRows=[];liveValidUntil=0;$("liveInfo").hidden=false;$("liveText").textContent="Завантажуємо потрібні рейси…";loopLive();refreshLive()}
 function stopLive(message=""){liveGeneration++;liveEnabled=false;if(liveRefreshTimer!==null)clearTimeout(liveRefreshTimer);if(liveTickTimer!==null)clearTimeout(liveTickTimer);liveRefreshTimer=liveTickTimer=null;liveSegments=[];liveTargets=[];liveTripRows=[];liveValidUntil=0;clearLiveMarkers();$("liveInfo").hidden=!message;if(message)$("liveText").textContent=message}
-function liveMapMoved(){if(liveEnabled)liveTick()}
+
 function tileStart(){if(!map||tiles)return;tiles=L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);$("map").classList.remove("map-no-tiles")}
 function setTheme(){ $("map").classList.toggle("map-dark",Boolean(dark));$("theme").title=dark?"Світла карта":"Темна карта";$("themeSetting").textContent=dark?"Темна":"Світла";store("dark",dark)}
 function toggleTheme(){dark=!dark;setTheme()}
@@ -483,10 +486,10 @@ function showLegHints(){
 function drawLeg(leg,pts,color,transfer){
  if(!routeLayer||pts.length<2)return;
  const walk=walkingLeg(leg),dash=leg.schematic?"9 8":walk?(transfer?"5 6":"4 8"):null;
- const options={color,weight:7,opacity:.96,interactive:false,dashArray:dash,lineCap:"round"};
- L.polyline(pts,{color:"#171424",weight:10,opacity:.85,interactive:false,dashArray:dash,lineCap:"round"}).addTo(routeLayer);
+ const options={color,weight:7,opacity:.96,interactive:false,dashArray:dash,lineCap:"round",className:"nebulla-route-stroke"};
+ L.polyline(pts,{color:"#171424",weight:10,opacity:.85,interactive:false,dashArray:dash,lineCap:"round",className:"nebulla-route-stroke"}).addTo(routeLayer);
  L.polyline(pts,options).addTo(routeLayer);
- const hit=L.polyline(pts,{color,weight:22,opacity:.01,interactive:true,bubblingMouseEvents:false}).addTo(routeLayer);
+ const hit=L.polyline(pts,{color,weight:22,opacity:.01,interactive:true,bubblingMouseEvents:false,className:"nebulla-route-stroke"}).addTo(routeLayer);
  const seconds=legDuration(leg),hint=node("span","! "+legLabel(leg,transfer)+(seconds!==null?" · "+fmtDur(seconds):""));
  hit.bindTooltip?.(hint,{className:"nebulla-leg-hint",direction:"top",opacity:1,sticky:false});
  hit.bindPopup?.(()=>legPopup(leg,transfer,color),{className:"nebulla-leg-popup",closeButton:true,autoPan:true});
@@ -576,7 +579,7 @@ function routeSettingsChanged(){routeTimes={};updateModeHeader();clearRouteResul
 $("departureType").onchange=()=>{$("dateBox").hidden=$("departureType").value==="now";routeSettingsChanged()};
 $("departure").onchange=routeSettingsChanged;$("transfers").onchange=routeSettingsChanged;
 $("route").onclick=()=>{routeCache={};routeTimes={};return run(buildRoute,true)};
-(async()=>{try{tg?.ready();tg?.expand();const d=await call("status");$("locked").hidden=true;$("app").hidden=false;renderQuota(d.providers);if(window.L){map=L.map("map",{zoomControl:false,worldCopyJump:true,minZoom:2,attributionControl:true}).setView([0,0],2);routeLayer=L.layerGroup().addTo(map);vehicleLayer=L.layerGroup().addTo(map);pinLayer=L.layerGroup().addTo(map);map.on("click",onMapClick);map.on("dragstart",()=>tileStart());map.on("zoomend",()=>{updateStopVisibility();showLegHints();liveMapMoved()});map.on("moveend",liveMapMoved);updateStopVisibility()}else{$("map").textContent="Карта не завантажилася. Пошук маршрутів доступний."}setTheme();renderRecent();syncRouteUI();stopLive();measure();if(window.ResizeObserver){const observer=new ResizeObserver(measure);observer.observe($("sheet"));observer.observe($("topBar"));observer.observe($("app"))}window.addEventListener("resize",()=>{if(!drag)setSnap(sheetSnap);else measure();map?.invalidateSize?.({pan:false})});locate({initial:true})}catch(e){$("lockText").textContent=e.message||"Не вдалося відкрити застосунок."}})();
+(async()=>{try{tg?.ready();tg?.expand();const d=await call("status");$("locked").hidden=true;$("app").hidden=false;renderQuota(d.providers);if(window.L){map=L.map("map",{zoomControl:false,worldCopyJump:true,minZoom:2,attributionControl:true}).setView([0,0],2);routeLayer=L.layerGroup().addTo(map);vehicleLayer=L.layerGroup().addTo(map);pinLayer=L.layerGroup().addTo(map);map.on("click",onMapClick);map.on("dragstart",()=>tileStart());map.on("zoomstart",()=>{mapZooming=true});map.on("movestart",()=>{mapMoving=true});map.on("zoomend",()=>{mapZooming=false;updateStopVisibility();showLegHints()});map.on("moveend",()=>{mapMoving=false});updateStopVisibility()}else{$("map").textContent="Карта не завантажилася. Пошук маршрутів доступний."}setTheme();renderRecent();syncRouteUI();stopLive();measure();if(window.ResizeObserver){const observer=new ResizeObserver(measure);observer.observe($("sheet"));observer.observe($("topBar"));observer.observe($("app"))}window.addEventListener("resize",()=>{if(!drag)setSnap(sheetSnap);else measure();map?.invalidateSize?.({pan:false})});locate({initial:true})}catch(e){$("lockText").textContent=e.message||"Не вдалося відкрити застосунок."}})();
 </script>
 </body>
 </html>
