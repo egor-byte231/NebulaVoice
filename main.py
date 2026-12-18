@@ -468,15 +468,13 @@ async def owner_join_info(m: Message, command):
         if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}', arg):
             return await m.reply('Використання: /info @username, /info ID або reply на повідомлення.')
         group_roster_schema()
-        candidates = db.execute('SELECT user_id FROM group_roster WHERE chat=? AND lower(username)=? AND present=1', (m.chat.id,arg[1:].lower())).fetchall()
-        for (candidate,) in candidates:
-            try:
-                member = await m.bot.get_chat_member(m.chat.id,candidate)
-                if member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member) and (member.user.username or '').lower()==arg[1:].lower():
-                    uid = candidate
-                    break
-            except Exception:
-                continue
+        from nebulla_identity import resolve
+        try:
+            member = await resolve(m.bot, db, m.chat.id, arg[1:])
+        except ValueError as exc:
+            return await m.reply(str(exc), parse_mode=None)
+        if member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member):
+            uid = member.user.id
     elif m.reply_to_message and not m.reply_to_message.sender_chat and m.reply_to_message.from_user:
         uid = m.reply_to_message.from_user.id
     if uid is None:
@@ -7695,6 +7693,10 @@ async def roster_membership(event):
     def present(member):
         return member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member)
     old,new=event.old_chat_member,event.new_chat_member
+    if (old.status == 'kicked') != (new.status == 'kicked'):
+        from nebulla_identity import ban_event
+        with db:
+            ban_event(db, event.chat.id, new.user, new.status == 'kicked', event.date.timestamp())
     if old.status == 'creator' or new.status == 'creator':
         try:
             from nebulla_admin_levels import owner_membership_changed
@@ -10801,6 +10803,8 @@ async def main():
     tasks.append(asyncio.create_task(history_capture_worker()))
     from nebulla_mtproto_members import initial_roster_sync
     group_roster_schema()
+    import nebulla_identity
+    nebulla_identity.install(db)
     tasks.append(asyncio.create_task(initial_roster_sync(bot, OWNER)))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
@@ -10836,6 +10840,7 @@ async def main():
     finally:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
+        await nebulla_identity.close()
         await miniapp.close()
         try:
             if cloud_ready: await local_snapshot(session)

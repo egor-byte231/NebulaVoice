@@ -1,5 +1,6 @@
 """Test-only moderation commands. All member actions use live hierarchy checks."""
 import logging
+from nebulla_identity import ban_event
 import asyncio
 import re
 import html
@@ -209,6 +210,7 @@ async def short_punishment_monitor(bot):
                             else: continue
                             if ok:
                                 with db:
+                                    if kind=='ban': ban_event(db,chat,member.user,False,time.time())
                                     db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
                                     db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires))
                         except Exception:
@@ -346,7 +348,10 @@ async def handle(message):
                         if ok: ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
                 elif key=='!розбан':
                     ok=await bot.unban_chat_member(chat,uid,only_if_banned=True)
-                    response='✅ '+mention(target.user)+' — бан знято.\nКористувач знову може приєднатися до чату.'
+                    if target.status != 'kicked':
+                        response='ℹ️ '+mention(target.user)+' — на момент перевірки бану вже не було.'
+                    else:
+                        response='✅ '+mention(target.user)+' — бан знято.\nКористувач знову може приєднатися до чату.'
                 elif key=='!розмут':
                     group=await bot.get_chat(chat)
                     if group.permissions is None: return await message.reply('Не вдалося отримати стандартні дозволи групи.')
@@ -391,6 +396,8 @@ async def handle(message):
                 else: return
                 if not ok: return await message.reply('Telegram не підтвердив дію.')
                 with db:
+                    if kind=='ban' or key=='!розбан':
+                        ban_event(db,chat,target.user,kind=='ban',now)
                     if kind:
                         db.execute('INSERT OR REPLACE INTO nebulla_mod_state VALUES (?,?,?,?)',(chat,uid,kind,expires))
                         db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,kind))
