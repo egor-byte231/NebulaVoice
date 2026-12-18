@@ -6,8 +6,9 @@ import re
 import sqlite3
 from contextlib import closing
 import time
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 from aiohttp import web
@@ -19,7 +20,8 @@ HERE_MODES = {"tram": ("lightRail",), "bus": ("bus", "busRapid", "privateBus"),
 MOTIS_MODES = {"tram": ("TRAM",), "bus": ("BUS", "COACH"), "metro": ("SUBWAY",),
                "train": ("HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL",
                          "REGIONAL_RAIL", "SUBURBAN")}
-MODES = {"transit", *HERE_MODES}
+DIRECT_MODES = {"walk": "WALK", "bike": "BIKE", "car": "CAR"}
+MODES = {"transit", *HERE_MODES, *DIRECT_MODES}
 WINDOW = 86400
 TOKEN_RE = re.compile(r"maps_([1-9][0-9]{0,15})_([1-9][0-9]{0,15})_([0-9]{10})_([0-9a-f]{16})")
 
@@ -236,18 +238,91 @@ def here_result(data, mode):
     return None
 
 
-def motis_result(data, mode):
-    for journey in data.get("itineraries",[]):
-        source=journey.get("legs",[])
-        actual=[s.get("mode") for s in source if s.get("mode")!="WALK"]
-        if not actual or (mode!="transit" and not all(m in MOTIS_MODES[mode] for m in actual)):
+def route_options(payload):
+    options = {}
+    value = payload.get("time")
+    if value is not None:
+        if not isinstance(value, str) or len(value) > 40:
+            raise ValueError("invalid trip time")
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required")
+        now = datetime.now(timezone.utc)
+        if not now-timedelta(days=1) <= parsed <= now+timedelta(days=90):
+            raise ValueError("trip time outside supported window")
+        options["time"] = parsed.astimezone(timezone.utc).isoformat()
+        if type(payload.get("arriveBy", False)) is not bool:
+            raise ValueError("invalid arrival setting")
+        options["arriveBy"] = payload.get("arriveBy", False)
+    transfers = payload.get("maxTransfers")
+    if transfers is not None:
+        if type(transfers) is not int or not 0 <= transfers <= 5:
+            raise ValueError("invalid transfers")
+        options["maxTransfers"] = transfers
+    return options
+
+
+def localized_time(value, zone):
+    if not value or not zone:
+        return value
+    try:
+        dt=datetime.fromisoformat(value.replace("Z","+00:00"))
+        if dt.tzinfo is None:
+            return value
+        return dt.astimezone(ZoneInfo(zone)).isoformat()
+    except (ValueError,TypeError,AttributeError,ZoneInfoNotFoundError):
+        return value
+
+
+def motis_results(data, mode, options=None):
+    results=[]
+    direct=mode in DIRECT_MODES
+    for journey in data.get("direct" if direct else "itineraries", []) or []:
+        source=journey.get("legs",[]) or []
+        if not source:
             continue
-        legs=[{"mode":s.get("mode"),"line":s.get("displayName") or s.get("routeShortName") or s.get("routeLongName"),
-               "from":s.get("from",{}).get("name"),"to":s.get("to",{}).get("name"),
-               "start":s.get("startTime"),"end":s.get("endTime"),
-               "geometry":geometry(google_decode,(s.get("legGeometry") or {}).get("points"))} for s in source]
-        return {"source":"Transitous","legs":legs,"duration":journey.get("duration")}
-    return None
+        actual=[s.get("mode") for s in source if s.get("mode")!="WALK"]
+        if direct:
+            target=DIRECT_MODES[mode]
+            if not any(s.get("mode")==target for s in source) or any(
+                s.get("mode") not in (target,"WALK") for s in source
+            ):
+                continue
+        elif not actual or (mode!="transit" and not all(m in MOTIS_MODES[mode] for m in actual)):
+            continue
+        transfers=journey.get("transfers")
+        if (options or {}).get("maxTransfers") is not None and not direct:
+            max_transfers=options["maxTransfers"]
+            if transfers is None or transfers > max_transfers:
+                continue
+        legs=[]
+        for s in source:
+            stops=[{"name":st.get("name"),"time":localized_time(st.get("departure") or st.get("arrival"),st.get("tz")),
+                    "point":[st.get("lat"),st.get("lon")]}
+                   for st in (s.get("intermediateStops") or [])[:100]]
+            steps=[{"name":st.get("streetName") or st.get("name"),
+                    "direction":st.get("relativeDirection"),"distance":st.get("distance")}
+                   for st in (s.get("steps") or [])[:100]]
+            legs.append({"mode":s.get("mode"),"line":s.get("displayName") or s.get("routeShortName") or s.get("routeLongName"),
+                         "from":s.get("from",{}).get("name"),"to":s.get("to",{}).get("name"),
+                         "start":localized_time(s.get("startTime"),s.get("from",{}).get("tz")),
+                         "end":localized_time(s.get("endTime"),s.get("to",{}).get("tz")),
+                         "geometry":geometry(google_decode,(s.get("legGeometry") or {}).get("points")),
+                         "distance":s.get("distance"),"headsign":s.get("headsign"),"realtime":s.get("realTime"),
+                         "platform":s.get("from",{}).get("track") or s.get("from",{}).get("scheduledTrack"),
+                         "stops":stops,"steps":steps})
+        results.append({"source":"Transitous","legs":legs,"duration":journey.get("duration"),
+                        "start":legs[0]["start"] or journey.get("startTime"),
+                        "end":legs[-1]["end"] or journey.get("endTime"),
+                        "transfers":transfers})
+        if len(results)>=4:
+            break
+    return results
+
+
+def motis_result(data, mode):
+    results=motis_results(data,mode)
+    return results[0] if results else None
 
 
 
@@ -263,7 +338,7 @@ class Maps:
             raise ProviderUnavailable()
         if not self.quota.reserve(provider,cost):
             raise ProviderUnavailable()
-        headers={"User-Agent":f"NebullaMaps/0.1 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.2 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 if response.status==429:
@@ -279,18 +354,19 @@ class Maps:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             raise ProviderUnavailable() from None
 
-    async def search(self, session, text):
+    async def search(self, session, text, near=None, stops=False):
         # No autocomplete polling. Only explicit search requests.
         for provider in ("HERE","Transitous"):
             try:
                 if provider=="HERE":
+                    if stops: continue
                     d=await self.request(session,provider,"https://geocode.search.hereapi.com/v1/geocode",
                                          {"q":text,"limit":5,"apiKey":os.getenv("NEBULLA_MAPS_HERE_KEY")})
                     rows=[{"label":x.get("title"),"point":[x["position"]["lat"],x["position"]["lng"]],"source":provider} for x in d.get("items",[])]
                 else:
                     d=await self.request(session,provider,"https://api.transitous.org/api/v1/geocode",
-                                         {"text":text,"language":"uk,en","numResults":5})
-                    rows=[{"label":", ".join(filter(None,[x.get("name"), x.get("country")])),
+                                         {"text":text,"language":"uk,en","numResults":5,**({"place":coordinates(near)} if near else {}),**({"type":"STOP"} if stops else {})})
+                    rows=[{"label":", ".join(dict.fromkeys(filter(None,[x.get("name"), *[a.get("name") for a in (x.get("areas") or []) if a.get("default") or a.get("unique")], x.get("country")]))),
                            "point":[x["lat"],x["lon"]],"source":provider} for x in d]
                 rows=[r for r in rows if r["label"] and point(r["point"])]
                 if rows: return rows
@@ -298,18 +374,29 @@ class Maps:
                 continue
         return []
 
-    async def route(self, session, a, b, mode):
+    async def route(self, session, a, b, mode, options=None):
+        options=options or {}
         for provider in ("HERE","Transitous"):
             try:
                 if provider=="HERE":
+                    # Preserve strict options: never silently ignore a scheduled trip or switch mode.
+                    if mode in DIRECT_MODES or options:
+                        continue
                     params={"origin":coordinates(a),"destination":coordinates(b),"return":"polyline,travelSummary",
                             "alternatives":2,"apiKey":os.getenv("NEBULLA_MAPS_HERE_KEY")}
                     if mode!="transit": params["modes"]=",".join(HERE_MODES[mode])
                     result=here_result(await self.request(session,provider,"https://transit.router.hereapi.com/v8/routes",params),mode)
                 elif provider=="Transitous":
-                    params={"fromPlace":coordinates(a),"toPlace":coordinates(b),"directModes":"","detailedLegs":"true"}
-                    if mode!="transit": params["transitModes"]=",".join(MOTIS_MODES[mode])
-                    result=motis_result(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params),mode)
+                    params={"fromPlace":coordinates(a),"toPlace":coordinates(b),"directModes":"","detailedLegs":"true",
+                            "maxItineraries":"4"}
+                    if mode in DIRECT_MODES:
+                        params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime="7200")
+                    elif mode!="transit":
+                        params["transitModes"]=",".join(MOTIS_MODES[mode])
+                    for k,v in options.items():
+                        params[k]=str(v).lower() if isinstance(v,bool) else str(v)
+                    routes=motis_results(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params),mode,options)
+                    result={**routes[0],"alternatives":routes[1:]} if routes else None
                 if result: return result
             except (ProviderUnavailable, KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue
@@ -345,14 +432,20 @@ class Maps:
                 if action=="search":
                     q=payload.get("query")
                     if not isinstance(q,str) or not 3<=len(q.strip())<=200: raise web.HTTPBadRequest()
-                    return web.json_response({"results":await self.search(session,q.strip())})
+                    try:
+                        near=point(payload["near"]) if payload.get("near") is not None else None
+                    except (ValueError,TypeError): raise web.HTTPBadRequest() from None
+                    stops=payload.get("stops",False)
+                    if type(stops) is not bool: raise web.HTTPBadRequest()
+                    return web.json_response({"results":await self.search(session,q.strip(),near,stops)})
                 if action=="route":
                     try:
                         a,b=point(payload.get("from")),point(payload.get("to"))
                         mode=payload.get("mode")
                         if mode not in MODES: raise ValueError()
+                        options=route_options(payload)
                     except (ValueError,TypeError): raise web.HTTPBadRequest() from None
-                    return web.json_response({"route":await self.route(session,a,b,mode),"providers":self.quota.status()})
+                    return web.json_response({"route":await self.route(session,a,b,mode,options),"providers":self.quota.status()})
                 raise web.HTTPBadRequest()
 
 

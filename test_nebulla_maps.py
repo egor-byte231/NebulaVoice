@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import hashlib
 import hmac
 from nebulla_maps import (Quotas, Maps, ProviderUnavailable, issue_token, validate_token,
-                          group_owner, here_result, motis_result, flexible_decode, point)
+                          group_owner, here_result, motis_result, motis_results, route_options, localized_time, flexible_decode, point)
 
 
 class Mini:
@@ -42,6 +42,30 @@ class MapsTests(unittest.TestCase):
         self.assertEqual(here_result(route("lightRail"),"tram")["source"],"HERE")
         self.assertIsNone(motis_result({"itineraries":[{"legs":[{"mode":"BUS"}]}]},"tram"))
         self.assertEqual(motis_result({"itineraries":[{"legs":[{"mode":"TRAM"}]}]},"tram")["source"],"Transitous")
+
+    def test_direct_and_alternatives(self):
+        walk={"legs":[{"mode":"WALK"}],"duration":100}
+        car={"legs":[{"mode":"CAR"}],"duration":50}
+        data={"direct":[walk,car],"itineraries":[{"legs":[{"mode":"TRAM"}]}]}
+        self.assertEqual(motis_results(data,"walk")[0]["duration"],100)
+        self.assertEqual(motis_results(data,"car")[0]["duration"],50)
+        self.assertFalse(motis_results(data,"bike"))
+        data={"itineraries":[{"legs":[{"mode":"BUS"}]},{"legs":[{"mode":"TRAM"}],"transfers":1},
+                             {"legs":[{"mode":"TRAM"}],"transfers":0}]}
+        self.assertEqual(len(motis_results(data,"tram")),2)
+        self.assertEqual(len(motis_results(data,"tram",{"maxTransfers":0})),1)
+
+    def test_route_options_and_timezone(self):
+        from datetime import datetime, timezone
+        stamp=datetime.now(timezone.utc).isoformat()
+        opts=route_options({"time":stamp,"arriveBy":True,"maxTransfers":0})
+        self.assertEqual(opts["maxTransfers"],0)
+        self.assertTrue(opts["arriveBy"])
+        for p in ({"time":"2026-01-01"},{"maxTransfers":-1},{"maxTransfers":True},
+                  {"time":stamp,"arriveBy":"true"}):
+            with self.assertRaises(ValueError): route_options(p)
+        self.assertEqual(localized_time("2026-12-18T10:00:00Z","Europe/Warsaw"),
+                         "2026-12-18T11:00:00+01:00")
 
     def test_flexible_polyline(self):
         result=flexible_decode("BFoz5xJ67i1B1B7PzIhaxL7Y")
@@ -79,6 +103,27 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
             raise ProviderUnavailable()
         maps.request=all_fail
         self.assertIsNone(await maps.route(None,[50,19],[50.1,19.1],"tram"))
+
+    async def test_direct_request(self):
+        maps=Maps(None)
+        async def request(session,provider,url,params,cost=1):
+            self.assertEqual(provider,"Transitous")
+            self.assertEqual(params["transitModes"],"")
+            self.assertEqual(params["directModes"],"BIKE")
+            return {"direct":[{"legs":[{"mode":"BIKE"}],"duration":300}]}
+        maps.request=request
+        r=await maps.route(None,[50,19],[50.1,19.1],"bike")
+        self.assertEqual(r["duration"],300)
+
+    async def test_stop_search(self):
+        maps=Maps(None)
+        async def request(session,provider,url,params,cost=1):
+            self.assertEqual(provider,"Transitous")
+            self.assertEqual(params["type"],"STOP")
+            self.assertIn("place",params)
+            return [{"name":"Stop","lat":50.1,"lon":19.1}]
+        maps.request=request
+        self.assertEqual((await maps.search(None,"Stop",[50,19],True))[0]["label"],"Stop")
 
     async def test_search_fallback(self):
         maps=Maps(None)
