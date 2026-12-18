@@ -8,3 +8,4 @@ numpy>=1.26,<3
 c2pa-python
 edge-tts>=7,<8
 shazamio>=0.8.1,<1
+chess==1.11.2
