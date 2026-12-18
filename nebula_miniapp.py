@@ -104,6 +104,8 @@ class MiniApp:
         app.router.add_post('/social/api', self.social_api)
         from nebulla_arcade import install_arcade_routes
         install_arcade_routes(app, self)
+        from nebulla_board import install_board_routes
+        install_board_routes(app, self)
         app.router.add_get('/detector', self.detector_page)
         app.router.add_post('/detector/check', self.detector_check)
         self.runner = web.AppRunner(app, access_log=None)
