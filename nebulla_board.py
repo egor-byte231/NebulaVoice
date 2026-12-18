@@ -50,6 +50,9 @@ def install_board_routes(app,mini):
         try:
             data=await request.json();user,_=mini.authenticate(data['initData']); uid=int(user['id']);op=data['op']
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):raise web.HTTPUnauthorized() from None
+        # Board games are an owner-only preview until explicitly released.
+        if mini.owner_id <= 0 or uid != mini.owner_id:
+            raise web.HTTPForbidden(text='Ігри поки доступні лише власнику бота.')
         q=mini.query; now=int(time.time())
         async with lock:
             if not initialized:await schema(q);initialized=True
