@@ -13,7 +13,13 @@ TEST_CHAT=-1003926014033
 
 def enabled(chat):
     return isinstance(chat,int) and chat<0 and (chat==TEST_CHAT or os.getenv('NEBULLA_ADMIN_GLOBAL','1')=='1')
-LOCK=asyncio.Lock()
+from weakref import WeakValueDictionary
+_chat_locks = WeakValueDictionary()
+FAST_ACTIONS = {'!бан','!розбан','!мут','!розмут'}
+
+def chat_lock(chat):
+    return _chat_locks.setdefault(chat, asyncio.Lock())
+
 COMMAND=re.compile(r'^(?:[+-]адм[іи]н(?:\s|$)|!?адм[іи]н\s+(?:[0-5](?:\s|$)|@[A-Za-z0-9_]{5,32}\s+[0-5](?:\s|$)))',re.I)
 NAME=re.compile(r'^@[A-Za-z0-9_]{5,32}$')
 def schema(db):
@@ -42,7 +48,8 @@ async def sync_chat_owner(bot, chat):
                 logging.info('Telegram owner changed chat=%s old=%s new=%s',chat,previous,uid)
             # Never retain a manual rank underneath the owner's automatic rank.
             db.execute('DELETE FROM nebulla_admin_levels WHERE chat=? AND user_id=?',(chat,uid))
-            db.execute('INSERT OR REPLACE INTO nebulla_chat_owner VALUES (?,?)',(chat,uid))
+            if not row or row[0] != uid:
+                db.execute('INSERT OR REPLACE INTO nebulla_chat_owner VALUES (?,?)',(chat,uid))
     return uid
 
 async def owner_membership_changed(event):
@@ -50,7 +57,7 @@ async def owner_membership_changed(event):
     if not enabled(event.chat.id): return
     old,new = event.old_chat_member,event.new_chat_member
     if old.status != 'creator' and new.status != 'creator': return
-    async with LOCK:
+    async with chat_lock(event.chat.id):
         chat = event.chat.id
         uid = await sync_chat_owner(event.bot,chat)
         if old.status == 'creator' and new.status != 'creator' and old.user.id != uid:
@@ -128,7 +135,7 @@ async def admin_levels_command(message):
         if len(parts)>2: return await message.reply('Формат: -админ (reply) або -админ @username.')
         arg=parts[1] if len(parts)==2 else ''
     add=level>0
-    async with LOCK:
+    async with chat_lock(chat):
         try:
             await sync_chat_owner(message.bot,chat)
             with closing(sqlite3.connect('state.db',timeout=5)) as db:
@@ -349,6 +356,11 @@ async def command_gate(handler,event,data):
     if key is None: return await handler(event,data)
     # SmartMod owns report commands, including when its report switch is off.
     if key=='!репорт': return await handler(event,data)
+    if key in FAST_ACTIONS:
+        if event.sender_chat or not event.from_user:
+            return await event.reply('Виконай команду від свого імені.')
+        from nebulla_test_moderation import handle
+        return await handle(event)
     if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)

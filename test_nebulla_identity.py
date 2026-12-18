@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sqlite3
 import tempfile
@@ -27,8 +28,11 @@ class IdentityTest(unittest.IsolatedAsyncioTestCase):
         identity.install(self.db)
         self.users = {1: member(1,'Owner','creator'), 2: member(2,'Erorr_Code_X'), 3: member(3,'Changed')}
         self.bot = AsyncMock()
+        self.bot.id=99
+        self.users[99]=member(99,'Nebulla','administrator')
+        self.users[99].can_restrict_members=True
         self.bot.get_chat_member.side_effect = lambda chat, uid: self.users[uid]
-        self.bot.get_chat_administrators.return_value = []
+        self.bot.get_chat_administrators.return_value = [self.users[1]]
         self.bot.unban_chat_member.return_value = True
         self.msg = Obj(chat=Obj(id=-1),from_user=self.users[1].user,sender_chat=None,
                        bot=self.bot,reply=AsyncMock(),reply_to_message=None)
@@ -103,6 +107,42 @@ class IdentityTest(unittest.IsolatedAsyncioTestCase):
         self.bot.get_chat_administrators.return_value=[self.users[1]]
         with patch.object(identity,'remote',return_value=None):
             self.assertEqual((await identity.resolve(self.bot,self.db,-1,'Owner')).user.id,1)
+
+    async def test_other_group_does_not_wait(self):
+        from nebulla_admin_levels import chat_lock
+        self.msg.text='/unban 2'
+        async with chat_lock(-2):
+            await asyncio.wait_for(handle(self.msg),1)
+        self.bot.unban_chat_member.assert_awaited_once()
+
+    async def test_missing_rights(self):
+        self.msg.text='/unban 2'
+        self.users[99].can_restrict_members=False
+        await handle(self.msg)
+        self.bot.unban_chat_member.assert_not_awaited()
+        self.users[99].can_restrict_members=True
+        self.msg.from_user=self.users[3].user
+        self.msg.text='!бан @Unknown'
+        with patch.object(identity,'remote') as remote:
+            await handle(self.msg)
+            remote.assert_not_awaited()
+        self.bot.ban_chat_member.assert_not_awaited()
+
+    async def test_repeated_commands_serialized(self):
+        self.msg.text='/unban 2'
+        active=0
+        peak=0
+        async def unban(*args, **kwargs):
+            nonlocal active,peak
+            active+=1
+            peak=max(active,peak)
+            await asyncio.sleep(.01)
+            active-=1
+            return True
+        self.bot.unban_chat_member.side_effect=unban
+        await asyncio.gather(handle(self.msg),handle(self.msg))
+        self.assertEqual(peak,1)
+        self.assertEqual(self.bot.unban_chat_member.await_count,2)
 
     async def test_reply_and_hierarchy(self):
         self.msg.text='!розбан'

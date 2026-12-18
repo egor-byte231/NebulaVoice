@@ -13,6 +13,7 @@ _retry_at = 0
 def install(db):
     # The roster is also written by the MTProto snapshot worker.
     db.executescript("""
+    CREATE INDEX IF NOT EXISTS nebulla_roster_lookup ON group_roster(lower(username));
     CREATE TABLE IF NOT EXISTS nebulla_names(
         username TEXT, user_id INTEGER, first_seen INTEGER, last_seen INTEGER,
         PRIMARY KEY(username,user_id));
@@ -36,6 +37,9 @@ def install(db):
                 INSERT INTO nebulla_names VALUES(lower(NEW.username),NEW.user_id,CAST(strftime('%s','now') AS INTEGER),CAST(strftime('%s','now') AS INTEGER))
                 ON CONFLICT(username,user_id) DO UPDATE SET last_seen=excluded.last_seen;
             END""")
+    for table in ('mtproto_join_history','ignore_group_users','ignore_global_users'):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            db.execute(f'CREATE INDEX IF NOT EXISTS nebulla_lookup_{table} ON {table}(lower(username))')
     db.commit()
 
 
@@ -60,31 +64,52 @@ async def close():
         await client.disconnect()
 
 
-async def remote(name):
+async def connect():
     global _client, _retry_at
     if not all(os.getenv(k) for k in ('TELEGRAM_API_ID','TELEGRAM_API_HASH','BOT_TOKEN')):
         return None
     async with _lock:
         if time.monotonic() < _retry_at:
             return None
+        if _client is not None and _client.is_connected():
+            return _client
         try:
-            from telethon import TelegramClient, functions, types
+            from telethon import TelegramClient
             from telethon.sessions import MemorySession
-            if _client is None or not _client.is_connected():
-                await close()
-                _client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
-                    os.environ['TELEGRAM_API_HASH'], receive_updates=False,
-                    flood_sleep_threshold=0, request_retries=0, connection_retries=1)
-                await asyncio.wait_for(_client.start(bot_token=os.environ['BOT_TOKEN']), 5)
+            await close()
+            _client = TelegramClient(MemorySession(), int(os.environ['TELEGRAM_API_ID']),
+                os.environ['TELEGRAM_API_HASH'], receive_updates=False,
+                flood_sleep_threshold=0, request_retries=0, connection_retries=1)
+            await asyncio.wait_for(_client.start(bot_token=os.environ['BOT_TOKEN']), 5)
+            return _client
+        except Exception as exc:
+            _retry_at = time.monotonic() + max(5, getattr(exc,'seconds',0) or 0)
+            logging.warning('MTProto connection unavailable: %s',type(exc).__name__)
+            await close()
+            return None
+
+
+_slots = asyncio.Semaphore(4)
+
+
+async def remote(name):
+    global _retry_at
+    async with _slots:
+        client = await connect()
+        if client is None:
+            return None
+        from telethon import functions, types
+        try:
             result = await asyncio.wait_for(
-                _client(functions.contacts.ResolveUsernameRequest(username=name)), 3)
+                client(functions.contacts.ResolveUsernameRequest(username=name)), 3)
             return result.peer.user_id if isinstance(result.peer, types.PeerUser) else None
         except Exception as exc:
             kind = type(exc).__name__
             if kind not in ('UsernameNotOccupiedError','UsernameInvalidError'):
-                _retry_at = time.monotonic() + max(5, getattr(exc,'seconds',0) or 0)
+                delay = getattr(exc,'seconds',0) or 0
+                if delay:
+                    _retry_at = max(_retry_at,time.monotonic()+delay)
                 logging.warning('MTProto username lookup unavailable: %s', kind)
-                await close()
             return None
 
 

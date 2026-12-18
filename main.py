@@ -10147,9 +10147,9 @@ async def ai_settings_confirm(q:CallbackQuery):
         await q.answer()
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
     if key=='__command_permissions__':
-        from nebulla_admin_levels import enabled, command_levels, set_command_levels, minimum_level, LOCK
+        from nebulla_admin_levels import enabled, command_levels, set_command_levels, minimum_level, chat_lock
         if not enabled(chat): return await q.answer('Недоступно.',show_alert=True)
-        async with LOCK:
+        async with chat_lock(chat):
             if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
                 return await q.answer(ai_settings_denied(chat),show_alert=True)
             current=command_levels(chat)
@@ -10805,6 +10805,7 @@ async def main():
     group_roster_schema()
     import nebulla_identity
     nebulla_identity.install(db)
+    tasks.append(asyncio.create_task(nebulla_identity.connect()))
     tasks.append(asyncio.create_task(initial_roster_sync(bot, OWNER)))
     tasks.append(asyncio.create_task(audio_queue_restore()))
     tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))

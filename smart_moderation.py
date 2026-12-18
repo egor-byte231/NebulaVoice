@@ -484,8 +484,8 @@ class SmartModeration:
             if verdict == "INSULT" and reported and previous and previous[5]:
                 action = "Повторне покарання не застосовано. Попередня дія: " + previous[2]
             elif verdict == "INSULT" and (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
-                from nebulla_admin_levels import LOCK, stored
-                async with LOCK:
+                from nebulla_admin_levels import chat_lock, stored
+                async with chat_lock(chat):
                     if not (bool(smart_settings(self.db, chat)["smartmod_report"]) if reported else self.enabled(chat)):
                         action = "Без покарання: відповідний режим модерації вимкнено"
                         return bool(reporter)

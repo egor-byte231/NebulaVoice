@@ -11,7 +11,7 @@ from aiogram.types import ChatPermissions, InlineKeyboardMarkup, InlineKeyboardB
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from nebulla_profile_links import profile_link
-from nebulla_admin_levels import enabled, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, LOCK, minimum_level, moderation_match, mention
+from nebulla_admin_levels import enabled, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, chat_lock, FAST_ACTIONS, bot_rights_error, sync_chat_owner, stored, minimum_level, moderation_match, mention
 
 def tables(db):
     schema(db)
@@ -188,11 +188,13 @@ async def short_punishment_monitor(bot):
     # Give short sanctions a finite fallback deadline, then release on schedule.
     while True:
         try:
-            async with LOCK:
-                with closing(sqlite3.connect('state.db',timeout=5)) as db:
-                    tables(db)
-                    rows=db.execute('SELECT chat,uid,kind,expires FROM nebulla_short_punishments WHERE expires>0 AND expires<=? ORDER BY expires',(int(time.time()),)).fetchall()
-                    for chat,uid,kind,expires in rows:
+            with closing(sqlite3.connect('state.db',timeout=5)) as db:
+                tables(db)
+                rows=db.execute('SELECT chat,uid,kind,expires FROM nebulla_short_punishments WHERE expires>0 AND expires<=? ORDER BY expires',(int(time.time()),)).fetchall()
+                for chat,uid,kind,expires in rows:
+                    async with chat_lock(chat):
+                        if not db.execute('SELECT 1 FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=? AND expires=?',(chat,uid,kind,expires)).fetchone():
+                            continue
                         try:
                             member=await bot.get_chat_member(chat,uid)
                             until=getattr(member,'until_date',None)
@@ -219,6 +221,43 @@ async def short_punishment_monitor(bot):
             logging.exception('Short punishment monitor failed')
         await asyncio.sleep(1)
 
+async def fast_checks(message, db, key, rest):
+    chat, bot, actor_id = message.chat.id, message.bot, message.from_user.id
+    actor_task = asyncio.create_task(bot.get_chat_member(chat, actor_id))
+
+    async def lookup():
+        # Do not let unranked senders generate arbitrary MTProto lookups.
+        # This hint only schedules work. Live permissions below decide access.
+        if not stored(db,actor_id,chat) and not db.execute(
+            'SELECT 1 FROM nebulla_chat_owner WHERE chat=? AND user_id=?',
+            (chat,actor_id)).fetchone():
+            if (await actor_task).status != 'creator':
+                return None
+        if key=='!розбан' and rest.isdigit():
+            return await bot.get_chat_member(chat,int(rest))
+        arg = rest.split(maxsplit=1)[0] if rest.startswith('@') else ''
+        return await target_user(message, db, arg)
+
+    checks = [actor_task, sync_chat_owner(bot,chat), bot_rights_error(bot,chat,key), lookup()]
+    if key=='!розмут':
+        checks.append(bot.get_chat(chat))
+    # Drain every task before closing its SQLite connection.
+    actor, owner, error, target, *extra = await asyncio.gather(*checks, return_exceptions=True)
+    for result in (actor,owner,error):
+        if isinstance(result,BaseException):
+            raise result
+    rank = effective_level(db,actor,chat)
+    required = max(minimum_level(key),command_levels(chat)[key])
+    if rank < required or target is None:
+        raise ValueError(f'⛔ Потрібен рівень {required} або вище.')
+    if error:
+        raise ValueError(error)
+    for result in (target,*extra):
+        if isinstance(result,BaseException):
+            raise result
+    return actor,target,extra[0] if extra else None
+
+
 async def handle(message):
     chat=message.chat.id
     if not enabled(chat) or not message.from_user or message.sender_chat: return
@@ -228,14 +267,18 @@ async def handle(message):
     _,rest=moderation_match(raw)
     bot=message.bot
     actor_id=message.from_user.id
-    async with LOCK:
+    started=time.monotonic()
+    async with chat_lock(chat):
         try:
             with closing(sqlite3.connect('state.db',timeout=5)) as db:
                 tables(db)
-                actor=await bot.get_chat_member(chat,actor_id)
-                rank=effective_level(db,actor,chat)
-                if rank<max(minimum_level(key),command_levels(chat)[key]):
-                    return await message.reply('Недостатньо прав.')
+                if key in FAST_ACTIONS:
+                    actor,target,group=await fast_checks(message,db,key,rest)
+                else:
+                    actor=await bot.get_chat_member(chat,actor_id)
+                    rank=effective_level(db,actor,chat)
+                    if rank<max(minimum_level(key),command_levels(chat)[key]):
+                        return await message.reply('Недостатньо прав.')
                 if key=='!адміни':
                     admins=await bot.get_chat_administrators(chat)
                     known={member.user.id:member for member in admins if member.status=='creator'}
@@ -305,9 +348,9 @@ async def handle(message):
                 reason=parts[1] if arg and len(parts)>1 else '' if arg else rest
                 if key in ('!закріпити','!відкріпити','!видалити') and not message.reply_to_message:
                     return await message.reply('Відповідай на потрібне повідомлення.')
-                if key in ('!рівень','!варни','!інфо') and not arg and not message.reply_to_message: target=actor
-                elif key=='!розбан' and arg.isdigit(): target=await bot.get_chat_member(chat,int(arg))
-                elif key=='!розбан' and rest.isdigit(): target=await bot.get_chat_member(chat,int(rest));reason=''
+                if key in FAST_ACTIONS:
+                    logging.info('Moderation ready command=%s elapsed_ms=%.1f',key,(time.monotonic()-started)*1000)
+                elif key in ('!рівень','!варни','!інфо') and not arg and not message.reply_to_message: target=actor
                 else: target=await target_user(message,db,arg)
                 uid=target.user.id
                 if key in ('!рівень','!інфо','!варни','!історія покарань'):
@@ -353,7 +396,6 @@ async def handle(message):
                     else:
                         response='✅ '+mention(target.user)+' — бан знято.\nКористувач знову може приєднатися до чату.'
                 elif key=='!розмут':
-                    group=await bot.get_chat(chat)
                     if group.permissions is None: return await message.reply('Не вдалося отримати стандартні дозволи групи.')
                     ok=await bot.restrict_chat_member(chat,uid,group.permissions)
                     response='🔊 '+mention(target.user)+' — мут знято.\nКористувач знову може спілкуватися в чаті.'
@@ -407,9 +449,12 @@ async def handle(message):
                         db.execute('DELETE FROM nebulla_short_punishments WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
                     if key in ('!розбан','!розмут'): db.execute('DELETE FROM nebulla_mod_state WHERE chat=? AND uid=? AND kind=?',(chat,uid,'ban' if key=='!розбан' else 'mute'))
                     db.execute('INSERT INTO nebulla_mod_log(chat,actor,target,command,reason,at,duration_seconds) VALUES (?,?,?,?,?,?,?)',(chat,actor_id,uid,key,reason[:300],now,(expires-now if expires else 0) if key in ('!мут','!бан') else None))
-                await message.reply(response or ('✅ '+key+' — '+mention(target.user)),parse_mode='HTML')
+                if key in FAST_ACTIONS:
+                    logging.info('Moderation confirmed command=%s elapsed_ms=%.1f',key,(time.monotonic()-started)*1000)
+                confirmation=response or ('✅ '+key+' — '+mention(target.user))
         except ValueError as exc:
-            await message.reply(str(exc),parse_mode=None)
+            return await message.reply(str(exc),parse_mode=None)
         except Exception:
             logging.exception('Test moderation command failed')
-            await message.reply('Не вдалося виконати дію. Перевір права бота та формат команди.')
+            return await message.reply('Не вдалося виконати дію. Перевір права бота та формат команди.')
+    await message.reply(confirmation,parse_mode='HTML')
