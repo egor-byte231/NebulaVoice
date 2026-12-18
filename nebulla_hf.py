@@ -127,19 +127,21 @@ def decode_sse(raw,wan=False):
 
 
 async def generate(session,url,headers,photo,prompt):
-    uri="data:image/jpeg;base64,"+base64.b64encode(photo).decode()
+    ext="png" if photo.startswith(b"\x89PNG") else "jpg"
+    mime="image/png" if ext=="png" else "image/jpeg"
+    uri="data:"+mime+";base64,"+base64.b64encode(photo).decode()
     inputs=[uri,prompt,"flicker, text, distorted faces, extra fingers","1080p",6,-1,"video/h264-mp4",False,True]
     wan=url.endswith("/generate_video")
     api=url.split("/call/")[0]
     if wan:
         form=aiohttp.FormData()
-        form.add_field("files",photo,filename="image.jpg",content_type="image/jpeg")
+        form.add_field("files",photo,filename="image."+ext,content_type=mime)
         async with session.post(api+"/upload",data=form,headers=headers,allow_redirects=False) as r:
             check(r.status)
             path=(await r.json())[0]
         if not isinstance(path,str) or not path.startswith("/tmp/") or ".." in path:
             raise Problem("Некоректна відповідь завантаження Wan.")
-        image={"path":path,"orig_name":"image.jpg","meta":{"_type":"gradio.FileData"}}
+        image={"path":path,"orig_name":"image."+ext,"meta":{"_type":"gradio.FileData"}}
         inputs=[image,prompt,4,inputs[2],5,1,1,42,True]
     async with session.post(url,json={"data":inputs},headers=headers,allow_redirects=False) as r:
         check(r.status)
@@ -168,17 +170,53 @@ async def generate(session,url,headers,photo,prompt):
         return bytes(video)
 
 
-async def convert(src,dst):
+async def track(status,work,label,progress=None):
+    task=asyncio.ensure_future(work)
+    start=asyncio.get_running_loop().time()
+    try:
+        while not task.done():
+            seconds=int(asyncio.get_running_loop().time()-start)
+            pct="" if progress is None else f" · {progress[0]}%"
+            try:
+                await asyncio.wait_for(status.edit_text(f"{label}{pct} · {seconds//60}:{seconds%60:02d}"),4)
+            except Exception:
+                logging.info("Skipped HF progress edit")
+            await asyncio.wait({task},timeout=5)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
+async def convert(src,dst,progress=None,duration=6):
+    probe=await asyncio.create_subprocess_exec("ffprobe","-v","error","-protocol_whitelist","file",
+        "-f","mov","-select_streams","v:0","-show_entries","stream=duration","-of","csv=p=0",str(src),
+        stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env={"PATH":os.environ["PATH"]})
+    try:
+        output,_=await asyncio.wait_for(probe.communicate(),15)
+        duration=min(6,float(output.strip()))
+    except ValueError:
+        pass
+    finally:
+        if probe.returncode is None:
+            probe.kill()
+            await probe.wait()
+    target=max(1,round(duration*30))
     filters=("scale=1080:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
              "pad=1080:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration=0.15,"
              "minterpolate=fps=30:mi_mode=mci:me_mode=bidir:search_param=8")
     proc=await asyncio.create_subprocess_exec("nice","-n","15","ffmpeg","-nostdin","-v","error",
         "-protocol_whitelist","file","-f","mov","-threads","1","-i",str(src),"-an","-sn","-dn",
-        "-filter_threads","1","-vf",filters,"-frames:v","180","-c:v","libx264","-threads","1",
+        "-progress","pipe:1","-nostats","-filter_threads","1","-vf",filters,"-frames:v",str(target),"-c:v","libx264","-threads","1",
         "-preset","veryfast","-crf","19","-pix_fmt","yuv420p","-movflags","+faststart",str(dst),
-        env={"PATH":os.environ["PATH"]},stderr=asyncio.subprocess.DEVNULL)
+        stdout=asyncio.subprocess.PIPE,env={"PATH":os.environ["PATH"]},stderr=asyncio.subprocess.DEVNULL)
     try:
-        code=await asyncio.wait_for(proc.wait(),600)
+        async with asyncio.timeout(600):
+            async for line in proc.stdout:
+                if progress is not None and line.startswith(b"frame="):
+                    progress[0]=min(99,100*int(line.split(b"=")[1])//target)
+            code=await proc.wait()
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -187,35 +225,115 @@ async def convert(src,dst):
         raise Problem("Не вдалося обробити MP4. Перевір FFmpeg на VPS.")
 
 
+def backup(key, data):
+    if not data or len(data)>6_000_000:
+        raise Problem("Надішли PNG або JPEG до 6 МБ.")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext="png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext="jpg"
+    else:
+        raise Problem("Потрібне фото PNG або JPEG.")
+    import hashlib
+    folder=ROOT/SCENES[key][0]/"sources"
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    file=folder/(key+"-"+hashlib.sha256(data).hexdigest()+"."+ext)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        tmp=Path(temp)/"photo"
+        tmp.write_bytes(data)
+        tmp.replace(file)
+    if file.read_bytes()!=data:
+        raise Problem("Не вдалося перевірити копію на VPS.")
+    return file
+
+
+def activate_photo(key,source):
+    folder=ROOT/SCENES[key][0]
+    target=folder/(key+source.suffix)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        tmp=Path(temp)/"copy"
+        os.link(source,tmp)
+        tmp.replace(target)
+    other=".jpg" if source.suffix==".png" else ".png"
+    (folder/(key+other)).unlink(missing_ok=True)
+    return target
+
+
+def fallback(key):
+    folder=ROOT/SCENES[key][0]
+    for ext in ("png","jpg"):
+        photo=folder/(key+"."+ext)
+        if photo.is_file() and photo.stat().st_size:
+            return photo
+
+
+async def send_event(bot,chat_id,uid,key,**kwargs):
+    # Until the event inventory launches only the owner can equip these skins.
+    if key not in SCENES or str(uid)!=os.getenv("OWNER_ID"):
+        return None
+    from aiogram.exceptions import TelegramBadRequest
+    video=ROOT/SCENES[key][0]/(key+".mp4")
+    try:
+        if video.is_file() and video.stat().st_size:
+            return await bot.send_animation(chat_id,FSInputFile(video),**kwargs)
+    except (OSError,TelegramBadRequest):
+        logging.warning("RP animation unavailable: %s",key)
+    photo=fallback(key)
+    if photo:
+        try:
+            return await bot.send_photo(chat_id,FSInputFile(photo),**kwargs)
+        except (OSError,TelegramBadRequest):
+            logging.warning("RP backup unavailable: %s",key)
+    return None
+
+
 def register(dp,owner):
     async def command_handler(message,command):
         if message.chat.id!=owner or message.from_user.id!=owner:
             return
         wan=command.command.lower()=="animatewan"
-        preview=wan or command.command.lower()=="animate"
+        save_only=command.command.lower()=="skinphoto"
+        preview=save_only or wan or command.command.lower()=="animate"
         key=(command.args or "").strip().lower()
         original=message.reply_to_message
-        if preview and (key not in SCENES or not original or not original.photo):
+        if command.command.lower()=="skinstatus":
+            if key not in SCENES:
+                return await message.answer("Приклад: /skinstatus hit")
+            folder=ROOT/SCENES[key][0]
+            count=sum(1 for path in (folder/"sources").glob(key+"-*") if path.is_file())
+            video=folder/(key+".mp4")
+            drafts=list((ROOT/"drafts").glob(key+"-*.mp4"))
+            active=video.is_file() and video.stat().st_size>0
+            reserve=fallback(key)
+            detail=f"{video.name} · {video.stat().st_size} байт" if active else "немає"
+            return await message.answer(f"{folder}\nВідео: {detail}\nРезерв: {reserve.name if reserve else 'немає'}\nЧернеток MP4: {len(drafts)} · копій фото: {count}",parse_mode=None)
+        photo=(original.photo[-1] if original.photo else original.document) if original else None
+        if preview and (key not in SCENES or not photo):
             return await message.answer("Відповідай на фото командою /animatewan hit (Wan) або /animate hit (LTX). Фото буде передано до публічного Space на Hugging Face. Варіанти: "+", ".join(SCENES))
         if BUSY.locked():
             return await message.answer("Вже виконується запит HF. Дочекайся завершення.")
         async with BUSY:
-            status=await message.answer("Перевіряю HF…")
+            status=await message.answer("Зберігаю фото…" if preview else "Перевіряю HF…")
             try:
+                if preview:
+                    if (photo.file_size or 0)>6_000_000:
+                        raise Problem("Надішли PNG або JPEG до 6 МБ.")
+                    data=(await message.bot.download(photo)).getvalue()
+                    source=await asyncio.to_thread(backup,key,data)
+                    if save_only:
+                        saved=activate_photo(key,source)
+                        return await status.edit_text(f"✅ Резерв збережено: {saved}. Відео не змінено.",parse_mode=None)
+                    await message.answer(f"✅ Фото записано й перевірено на VPS: {source}",parse_mode=None)
                 if not shutil.which("ffmpeg"):
                     raise Problem("На VPS немає FFmpeg.")
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600,connect=20)) as session:
                     if not preview:
                         return await status.edit_text(await report(session),parse_mode=None)
                     url,headers=await asyncio.wait_for(endpoint(session,wan),60)
-                    photo=original.photo[-1]
-                    if (photo.file_size or 0)>6_000_000:
-                        raise Problem("Фото завелике. Надішли JPEG до 6 МБ.")
-                    buf=await message.bot.download(photo)
-                    await status.edit_text("Генерую один тест у HF. Запит використовує квоту ZeroGPU.")
+
                     prompt=SCENES[key][1]+" Dark gothic fantasy, natural human motion, locked camera, keep faces and clothing consistent, one continuous shot."
-                    video=await generate(session,url,headers,buf.getvalue(),prompt)
-                await status.edit_text("Обробляю відео до 1080 × 1080, 30 FPS…")
+                    video=await track(status,generate(session,url,headers,data,prompt),"1/3 · Очікування відео HF")
+
                 drafts=ROOT/"drafts"
                 drafts.mkdir(parents=True,exist_ok=True,mode=0o700)
                 ref=key+"-"+secrets.token_hex(8)
@@ -224,11 +342,16 @@ def register(dp,owner):
                     src=Path(tmp)/"source.mp4"
                     src.write_bytes(video)
                     out=Path(tmp)/"out.mp4"
-                    await convert(src,out)
+                    progress=[0]
+                    await track(status,convert(src,out,progress,5 if wan else 6),"2/3 · Обробка на VPS",progress)
+                    size=out.stat().st_size
+                    os.link(source,draft.with_suffix(source.suffix))
                     out.replace(draft)
+                if not draft.is_file() or draft.stat().st_size!=size:
+                    raise Problem("Запис MP4 не підтверджено.")
                 buttons=[InlineKeyboardButton(text=t,callback_data=f"hfskin:{op}:{ref}") for op,t in (("yes","✅ Затвердити"),("no","🗑 Відхилити"))]
-                await message.bot.send_animation(owner,FSInputFile(draft),caption=key,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]))
-                await status.edit_text("Готово. Для нової версії повтори команду у відповідь на фото.")
+                await track(status,message.bot.send_animation(owner,FSInputFile(draft),caption=key,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons])),"3/3 · MP4 на VPS · Надсилання")
+                await status.edit_text("100% · Чернетку збережено на VPS. Натисни «Затвердити», щоб активувати відео.")
             except Problem as exc:
                 await status.edit_text(str(exc))
             except TimeoutError:
@@ -246,16 +369,29 @@ def register(dp,owner):
         path=ROOT/"drafts"/(match[2]+".mp4")
         if not path.is_file():
             return await q.answer("Уже оброблено.")
+        photos=[path.with_suffix(ext) for ext in (".png",".jpg") if path.with_suffix(ext).is_file()]
         if match[1]=="yes":
             folder=ROOT/SCENES[match[3]][0]
             folder.mkdir(exist_ok=True)
-            path.replace(folder/(match[3]+".mp4"))
-            note="✅ Збережено: "+match[3]+".mp4"
+            size=path.stat().st_size
+            if not size:
+                return await q.answer("Порожнє відео. Не активовано.")
+            dest=folder/(match[3]+".mp4")
+            for photo in photos:
+                activate_photo(match[3],photo)
+                photo.unlink()
+            path.replace(dest)
+            if not dest.is_file() or dest.stat().st_size!=size:
+                return await q.answer("Не вдалося підтвердити запис на VPS.")
+            note=f"✅ Активовано {dest.name} · {size} байт"
+            if not fallback(match[3]):
+                note+=" · Резерв додай через /skinphoto "+match[3]
         else:
             path.unlink()
+            for photo in photos: photo.unlink()
             note="Чернетку видалено."
         await q.answer(note)
         await q.message.edit_caption(caption=note,reply_markup=None)
 
-    dp.message.register(command_handler,F.chat.type=="private",F.from_user.id==owner,Command("hfcheck","animate","animatewan"))
+    dp.message.register(command_handler,F.chat.type=="private",F.from_user.id==owner,Command("hfcheck","animate","animatewan","skinstatus","skinphoto"))
     dp.callback_query.register(decide,F.data.startswith("hfskin:"))

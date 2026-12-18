@@ -437,10 +437,13 @@ def install(dp):
             fresh+=older[:2-len(fresh)]
         choices=tuple(random.sample(fresh,2))
         keys=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ACTIONS[j][2]+' '+ACTIONS[j][0],callback_data=f'rp:{j}') for j in choices]])
-        photo=await owned_photo(actor[0],row[0])
+        from nebulla_hf import send_event
+        key=Path(RP_PHOTOS.get(row[0],"")).stem
+        msg=await send_event(bot,chat_id,actor[0],key,caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
+        photo=None if msg else await owned_photo(actor[0],row[0])
         if photo:
             msg=await bot.send_photo(chat_id,FSInputFile(photo),caption=row[2]+' '+phrase,parse_mode='HTML',reply_markup=keys)
-        else:
+        elif not msg:
             msg=await bot.send_message(chat_id,row[2]+' '+phrase,parse_mode='HTML',disable_web_page_preview=True,reply_markup=keys)
         try:
             from nebulla_social import record_daily_rp

@@ -87,3 +87,43 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await hf.generate(s,url,{},b'image','test'),b'0000ftypabcd')
         self.assertEqual(s.post.call_args.kwargs['json']['data'][4],5)
         self.assertTrue(s.get.call_args.args[0].endswith('/gradio_api/file=/tmp/gradio/abc/out.mp4'))
+
+    async def test_video_priority(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(hf,'ROOT',Path(d)),patch.dict(hf.os.environ,OWNER_ID='42'):
+            source=hf.backup('hit',b'\xff\xd8\xffjpeg')
+            img=hf.activate_photo('hit',source)
+            self.assertEqual(img.read_bytes(),source.read_bytes())
+            bot=AsyncMock()
+            await hf.send_event(bot,-1,42,'hit')
+            bot.send_photo.assert_awaited_once()
+            img.with_suffix('.mp4').write_bytes(b'video')
+            await hf.send_event(bot,-1,42,'hit')
+            bot.send_animation.assert_awaited_once()
+            bot.send_photo.assert_awaited_once()
+            bot.send_animation.side_effect=FileNotFoundError()
+            await hf.send_event(bot,-1,42,'hit')
+            self.assertEqual(bot.send_photo.await_count,2)
+            self.assertIsNone(await hf.send_event(bot,-1,12,'hit'))
+            self.assertEqual(bot.send_animation.await_count,2)
+
+    async def test_pair(self):
+        dp=Obj(message=Obj(register=lambda *args:None),callback_query=Obj(register=lambda fn,*a:setattr(self,'decide',fn)))
+        hf.register(dp,42)
+        with tempfile.TemporaryDirectory() as d,patch.object(hf,'ROOT',Path(d)):
+            src=hf.backup('hit',b'\xff\xd8\xffjpeg')
+            folder=Path(d)/'drafts'
+            folder.mkdir()
+            ref='hit-'+'c'*16
+            video=folder/(ref+'.mp4')
+            video.write_bytes(b'test video')
+            hf.os.link(src,video.with_suffix('.jpg'))
+            q=Obj(data='hfskin:yes:'+ref,from_user=Obj(id=42),message=Obj(chat=Obj(id=42),edit_caption=AsyncMock()),answer=AsyncMock())
+            await self.decide(q)
+            self.assertEqual(hf.fallback('hit').read_bytes(),src.read_bytes())
+            self.assertEqual((Path(d)/'wrath/hit.mp4').read_bytes(),b'test video')
+
+    async def test_progress(self):
+        status=AsyncMock()
+        val=await hf.track(status,asyncio.sleep(0,result=5),"VPS",[42])
+        self.assertEqual(val,5)
+        self.assertIn("42%",status.edit_text.call_args.args[0])
