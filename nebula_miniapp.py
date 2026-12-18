@@ -102,6 +102,8 @@ class MiniApp:
         app.router.add_get('/social/cupid/{sku}.webp', self.cupid_photo)
         app.router.add_get('/social/rp-photo/{filename}', self.social_rp_photo)
         app.router.add_post('/social/api', self.social_api)
+        from nebulla_arcade import install_arcade_routes
+        install_arcade_routes(app, self)
         app.router.add_get('/detector', self.detector_page)
         app.router.add_post('/detector/check', self.detector_check)
         self.runner = web.AppRunner(app, access_log=None)
