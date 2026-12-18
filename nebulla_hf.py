@@ -17,6 +17,7 @@ from aiogram.filters import Command
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 SPACE = "ShaundeOoO/ltx-2.3-fast"
+WAN = "zerogpu-aoti/wan2-2-fp8da-aoti-faster"
 ROOT = Path.home() / "nebulla_assets" / "events" / "seven_sins"
 BUSY = asyncio.Lock()
 SCENES = {
@@ -42,30 +43,64 @@ def check(status):
         raise Problem(f"HF повернув HTTP {status}. Перевір /hfcheck пізніше.")
 
 
-async def endpoint(session):
+async def get_info(session,url,label,headers=None):
+    try:
+        kwargs={"headers":headers} if headers else {}
+        async with session.get(url,allow_redirects=False,**kwargs) as r:
+            if r.status!=200:
+                raise Problem(f"{label} — HTTP {r.status}." + (" Сервіс тимчасово недоступний." if r.status==503 else ""))
+            return await r.json()
+    except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
+        raise Problem(f"{label} — {type(exc).__name__}.") from None
+
+
+async def auth(session):
     token = os.environ.get("HF_TOKEN","").strip()
     if not re.fullmatch(r"hf_[a-zA-Z0-9]+",token):
         raise Problem("Перевір HF_TOKEN у .env і перезапусти сервіс.")
     headers = {"Authorization":"Bearer "+token}
-    async with session.get("https://huggingface.co/api/whoami-v2",headers=headers,allow_redirects=False) as r:
-        check(r.status)
-    async with session.get("https://huggingface.co/api/spaces/"+SPACE,allow_redirects=False) as r:
-        check(r.status)
-        meta = await r.json()
+    await get_info(session,"https://huggingface.co/api/whoami-v2","Перевірка токена",headers)
+    return headers
+
+
+async def endpoint(session,wan=False,headers=None):
+    headers=headers or await auth(session)
+    name=WAN if wan else SPACE
+    meta=await get_info(session,"https://huggingface.co/api/spaces/"+name,"Метадані Space")
+    stage=(meta.get("runtime") or {}).get("stage")
+    if stage in ("RUNTIME_ERROR","BUILD_ERROR","PAUSED","CONFIG_ERROR","NO_APP_FILE"):
+        raise Problem(f"Space недоступний ({stage}).")
     host = meta.get("host") or meta.get("subdomain") or ""
     host = urlsplit(host).hostname if host.startswith("https://") else host
     host = (host or "").removesuffix(".hf.space")
-    if not re.fullmatch(r"shaundeooo-ltx-2-*3-fast",host):
-        raise Problem("Не вдалося підтвердити адресу Space. Генерацію зупинено.")
+    expected = WAN.replace("/","-") if wan else "shaundeooo-ltx-2-*3-fast"
+    if not re.fullmatch(expected,host):
+        raise Problem("Не вдалося підтвердити адресу Space.")
     api = f"https://{host}.hf.space/gradio_api"
-    async with session.get(api+"/info",headers=headers,allow_redirects=False) as r:
-        check(r.status)
-        if "/generate" not in (await r.json()).get("named_endpoints",{}):
-            raise Problem("Space не оголошує /generate. Запит не надіслано.")
-    return api+"/call/generate",headers
+    info=await get_info(session,api+"/info","Gradio API",headers)
+    route="/generate_video" if wan else "/generate"
+    if route not in info.get("named_endpoints",{}):
+        raise Problem("Space не оголошує "+route+".")
+    return api+"/call"+route,headers
 
 
-def decode_sse(raw):
+async def report(session):
+    headers=await asyncio.wait_for(auth(session),15)
+    async def probe(wan):
+        try:
+            await asyncio.wait_for(endpoint(session,wan,headers),30)
+            return "✅ API доступний"
+        except Problem as exc:
+            return str(exc)
+        except TimeoutError:
+            return "Час перевірки вичерпано."
+    ltx,wan=await asyncio.gather(probe(False),probe(True))
+    return (f"✅ Токен прийнято.\nLTX — {ltx}\nWan — {wan}\n"
+            "Квоту не перевірено. Команди у відповідь на фото передадуть його обраному Space.\n"
+            "LTX /animate hit · Wan /animatewan hit")
+
+
+def decode_sse(raw,wan=False):
     for block in raw.replace(b"\r\n",b"\n").split(b"\n\n"):
         if b"event: error" in block:
             if b"quota" in block.lower():
@@ -73,7 +108,14 @@ def decode_sse(raw):
             raise Problem("Space не завершив генерацію. Перевір квоту та стан сервісу.")
         if b"event: complete" in block:
             data = next((x[5:] for x in block.splitlines() if x.startswith(b"data:")),b"")
-            uri = json.loads(data)[0]["video"]["url"]
+            result=json.loads(data)[0]
+            if wan:
+                file=result.get("video",result)
+                path=file.get("path","")
+                if not re.fullmatch(r"/tmp/[a-zA-Z0-9_./-]+[.]mp4",path) or ".." in path:
+                    raise Problem("Некоректний шлях відео Wan.")
+                return path
+            uri=result["video"]["url"]
             prefix,_,payload=uri.partition(",")
             if prefix not in ("data:video/mp4;base64","data:video/h264;base64"):
                 raise Problem("Невідомий формат відповіді HF.")
@@ -87,6 +129,18 @@ def decode_sse(raw):
 async def generate(session,url,headers,photo,prompt):
     uri="data:image/jpeg;base64,"+base64.b64encode(photo).decode()
     inputs=[uri,prompt,"flicker, text, distorted faces, extra fingers","1080p",6,-1,"video/h264-mp4",False,True]
+    wan=url.endswith("/generate_video")
+    api=url.split("/call/")[0]
+    if wan:
+        form=aiohttp.FormData()
+        form.add_field("files",photo,filename="image.jpg",content_type="image/jpeg")
+        async with session.post(api+"/upload",data=form,headers=headers,allow_redirects=False) as r:
+            check(r.status)
+            path=(await r.json())[0]
+        if not isinstance(path,str) or not path.startswith("/tmp/") or ".." in path:
+            raise Problem("Некоректна відповідь завантаження Wan.")
+        image={"path":path,"orig_name":"image.jpg","meta":{"_type":"gradio.FileData"}}
+        inputs=[image,prompt,4,inputs[2],5,1,1,42,True]
     async with session.post(url,json={"data":inputs},headers=headers,allow_redirects=False) as r:
         check(r.status)
         job=(await r.json()).get("event_id","")
@@ -99,7 +153,19 @@ async def generate(session,url,headers,photo,prompt):
             raw.extend(part)
             if len(raw)>48*1024*1024:
                 raise Problem("Відповідь HF завелика.")
-    return await asyncio.to_thread(decode_sse,bytes(raw))
+    result=await asyncio.to_thread(decode_sse,bytes(raw),wan)
+    if not wan:
+        return result
+    async with session.get(api+"/file="+result,headers=headers,allow_redirects=False) as r:
+        check(r.status)
+        video=bytearray()
+        async for part in r.content.iter_chunked(65536):
+            video.extend(part)
+            if len(video)>40*1024*1024:
+                raise Problem("MP4 Wan завеликий.")
+        if video[4:8]!=b"ftyp":
+            raise Problem("Wan не повернув MP4.")
+        return bytes(video)
 
 
 async def convert(src,dst):
@@ -125,11 +191,12 @@ def register(dp,owner):
     async def command_handler(message,command):
         if message.chat.id!=owner or message.from_user.id!=owner:
             return
-        preview=command.command.lower()=="animate"
+        wan=command.command.lower()=="animatewan"
+        preview=wan or command.command.lower()=="animate"
         key=(command.args or "").strip().lower()
         original=message.reply_to_message
         if preview and (key not in SCENES or not original or not original.photo):
-            return await message.answer("Відповідай на фото командою /animate hit. Фото буде передано до публічного Space на Hugging Face. Варіанти: "+", ".join(SCENES))
+            return await message.answer("Відповідай на фото командою /animatewan hit (Wan) або /animate hit (LTX). Фото буде передано до публічного Space на Hugging Face. Варіанти: "+", ".join(SCENES))
         if BUSY.locked():
             return await message.answer("Вже виконується запит HF. Дочекайся завершення.")
         async with BUSY:
@@ -138,9 +205,9 @@ def register(dp,owner):
                 if not shutil.which("ffmpeg"):
                     raise Problem("На VPS немає FFmpeg.")
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600,connect=20)) as session:
-                    url,headers=await asyncio.wait_for(endpoint(session),60)
                     if not preview:
-                        return await status.edit_text("✅ Токен прийнято, /generate доступний. Квоту й генерацію не перевірено. Відповідай на власне фото командою /animate hit. Фото отримає сторонній Space HF.")
+                        return await status.edit_text(await report(session),parse_mode=None)
+                    url,headers=await asyncio.wait_for(endpoint(session,wan),60)
                     photo=original.photo[-1]
                     if (photo.file_size or 0)>6_000_000:
                         raise Problem("Фото завелике. Надішли JPEG до 6 МБ.")
@@ -190,5 +257,5 @@ def register(dp,owner):
         await q.answer(note)
         await q.message.edit_caption(caption=note,reply_markup=None)
 
-    dp.message.register(command_handler,F.chat.type=="private",F.from_user.id==owner,Command("hfcheck","animate"))
+    dp.message.register(command_handler,F.chat.type=="private",F.from_user.id==owner,Command("hfcheck","animate","animatewan"))
     dp.callback_query.register(decide,F.data.startswith("hfskin:"))

@@ -50,3 +50,40 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(url.endswith('/gradio_api/call/generate'))
         session.post.assert_not_called()
         self.assertNotIn('headers',session.get.call_args_list[1].kwargs)
+
+    async def test_unavailable_ltx_does_not_block_wan(self):
+        async def info(session,url,label,headers=None):
+            if 'whoami' in url: return {}
+            if hf.SPACE in url: return {'runtime':{'stage':'RUNTIME_ERROR'}}
+            if hf.WAN in url: return {'host':'https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space'}
+            return {'named_endpoints':{'/generate_video':{}}}
+        with patch.object(hf,'get_info',info),patch.dict(hf.os.environ,HF_TOKEN='hf_fake'):
+            text=await hf.report(None)
+            self.assertIn('RUNTIME_ERROR',text)
+            self.assertIn('Wan — ✅',text)
+
+    def test_wan_path(self):
+        for path in ['/tmp/gradio/abc/out.mp4','/tmp/../secret.mp4','https://other.invalid/out.mp4']:
+            raw=b'event: complete\ndata: '+json.dumps([{'video':{'path':path}},42]).encode()
+            if 'abc' in path: self.assertEqual(hf.decode_sse(raw,True),path)
+            else:
+                with self.assertRaises(hf.Problem): hf.decode_sse(raw,True)
+
+    async def test_wan_roundtrip(self):
+        from unittest.mock import Mock
+        def reply(data=None,body=b''):
+            r=Mock(status=200)
+            r.__aenter__=AsyncMock(return_value=r)
+            r.__aexit__=AsyncMock(return_value=False)
+            r.json=AsyncMock(return_value=data)
+            async def chunks(size):
+                yield body
+            r.content.iter_chunked=chunks
+            return r
+        s=Mock()
+        s.post.side_effect=[reply(['/tmp/gradio/abc/photo.jpg']),reply({'event_id':'xyz'})]
+        s.get.side_effect=[reply(body=b'event: complete\ndata: [{"video":{"path":"/tmp/gradio/abc/out.mp4"}},42]'),reply(body=b'0000ftypabcd')]
+        url='https://example.invalid/gradio_api/call/generate_video'
+        self.assertEqual(await hf.generate(s,url,{},b'image','test'),b'0000ftypabcd')
+        self.assertEqual(s.post.call_args.kwargs['json']['data'][4],5)
+        self.assertTrue(s.get.call_args.args[0].endswith('/gradio_api/file=/tmp/gradio/abc/out.mp4'))
