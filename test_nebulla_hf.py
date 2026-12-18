@@ -154,3 +154,41 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 await self.handle(self.msg,Obj(command=cmd,args='HiT  '+prompt))
                 self.assertEqual(generate.await_args.args[-1],prompt)
             self.assertEqual(generate.await_count,2)
+
+    async def test_parallel_slots_and_encoder(self):
+        import io
+        self.owner_handler()
+        self.msg.bot.download.return_value=io.BytesIO(b'\xff\xd8\xffimage')
+        ready,release=asyncio.Event(),asyncio.Event()
+        started=[]
+        encoders=[]
+        async def generate(*args):
+            started.append(args[-1])
+            if len(started)==3:
+                ready.set()
+            await release.wait()
+            return args[-1].encode()
+        async def convert(src,out,*args):
+            encoders.append(1)
+            await asyncio.sleep(.02)
+            out.write_bytes(src.read_bytes()+bytes([len(encoders)]))
+            encoders.pop()
+        def run(key,cmd='animatewan'):
+            return self.handle(self.msg,Obj(command=cmd,args=key+' '+key))
+        with tempfile.TemporaryDirectory() as d,patch.object(hf,'ROOT',Path(d)),patch.object(hf,'endpoint',return_value=('url',{})),patch.object(hf,'generate',generate),patch.object(hf,'convert',convert),patch.object(hf.shutil,'which',return_value='ffmpeg'):
+            jobs=[asyncio.create_task(run(key)) for key in ('hit','kiss','burn')]
+            try:
+                await asyncio.wait_for(ready.wait(),3)
+                await asyncio.wait_for(run('kill','animate'),1)
+                self.assertIn('3 слоти',self.msg.answer.call_args.args[0])
+                self.assertEqual(len(started),3)
+            finally:
+                release.set()
+                await asyncio.gather(*jobs)
+            await run('kill','animate')
+            drafts=list((Path(d)/'drafts').glob('*.mp4'))
+            self.assertEqual(len(drafts),4)
+            self.assertEqual(self.msg.bot.send_animation.await_count,4)
+            for draft in drafts:
+                self.assertEqual(draft.read_bytes(),draft.stem.split('-')[0].encode()+b'\x01')
+                self.assertTrue(draft.with_suffix('.jpg').exists())

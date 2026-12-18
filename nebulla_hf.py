@@ -19,7 +19,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 SPACE = "ShaundeOoO/ltx-2.3-fast"
 WAN = "zerogpu-aoti/wan2-2-fp8da-aoti-faster"
 ROOT = Path.home() / "nebulla_assets" / "events" / "seven_sins"
-BUSY = asyncio.Lock()
+MAX_GENERATIONS = 3
 SCENES = {'hit': 'wrath', 'punish': 'wrath', 'burn': 'wrath', 'slap': 'wrath', 'kill': 'wrath', 'kiss': 'lust'}
 
 
@@ -281,6 +281,11 @@ async def send_event(bot,chat_id,uid,key,**kwargs):
 
 
 def register(dp,owner):
+    slots=asyncio.BoundedSemaphore(MAX_GENERATIONS)
+    maintenance=asyncio.Lock()
+    encoder=asyncio.Lock()
+
+
     async def command_handler(message,command):
         if message.chat.id!=owner or message.from_user.id!=owner:
             return
@@ -316,10 +321,15 @@ def register(dp,owner):
             if save_only:
                 return await message.answer("Відповідай на фото командою /skinphoto hit")
             return await message.answer(f"Відповідай на фото: /{command.command} {key} <власний промпт>",parse_mode=None)
-        if BUSY.locked():
-            return await message.answer("Вже виконується запит HF. Дочекайся завершення.")
-        async with BUSY:
-            status=await message.answer("Зберігаю фото…" if preview else "Перевіряю HF…")
+        generating=preview and not save_only
+        gate=slots if generating else maintenance
+        if gate.locked():
+            if generating:
+                return await message.answer(f"Усі {MAX_GENERATIONS} слоти зайняті. Запит не надіслано. Повтори після завершення одного відео.")
+            return await message.answer("Попередня перевірка або запис фото ще триває.")
+        async with gate:
+            label=f"{key} · " if generating else ""
+            status=await message.answer(label+"Зберігаю фото…" if preview else "Перевіряю HF…")
             try:
                 if preview:
                     if (photo.file_size or 0)>6_000_000:
@@ -337,7 +347,7 @@ def register(dp,owner):
                         return await status.edit_text(await report(session),parse_mode=None)
                     url,headers=await asyncio.wait_for(endpoint(session,wan),60)
 
-                    video=await track(status,generate(session,url,headers,data,prompt),"1/3 · Очікування відео HF")
+                    video=await track(status,generate(session,url,headers,data,prompt),label+"1/3 · Очікування відео HF")
 
                 drafts=ROOT/"drafts"
                 drafts.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -348,22 +358,29 @@ def register(dp,owner):
                     src.write_bytes(video)
                     out=Path(tmp)/"out.mp4"
                     progress=[0]
-                    await track(status,convert(src,out,progress,5 if wan else 6),"2/3 · Обробка на VPS",progress)
+                    # The VPS has two vCPUs. Serialize only local interpolation/encoding.
+                    if encoder.locked():
+                        try:
+                            await status.edit_text(label+"2/3 · Очікую на вільний FFmpeg")
+                        except Exception:
+                            logging.info("Skipped HF encoder wait edit")
+                    async with encoder:
+                        await track(status,convert(src,out,progress,5 if wan else 6),label+"2/3 · Обробка на VPS",progress)
                     size=out.stat().st_size
                     os.link(source,draft.with_suffix(source.suffix))
                     out.replace(draft)
                 if not draft.is_file() or draft.stat().st_size!=size:
                     raise Problem("Запис MP4 не підтверджено.")
                 buttons=[InlineKeyboardButton(text=t,callback_data=f"hfskin:{op}:{ref}") for op,t in (("yes","✅ Затвердити"),("no","🗑 Відхилити"))]
-                await track(status,message.bot.send_animation(owner,FSInputFile(draft),caption=key,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons])),"3/3 · MP4 на VPS · Надсилання")
-                await status.edit_text("100% · Чернетку збережено на VPS. Натисни «Затвердити», щоб активувати відео.")
+                await track(status,message.bot.send_animation(owner,FSInputFile(draft),caption=key,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons])),label+"3/3 · MP4 на VPS · Надсилання")
+                await status.edit_text(label+"100% · Чернетку збережено на VPS. Натисни «Затвердити», щоб активувати відео.")
             except Problem as exc:
-                await status.edit_text(str(exc))
+                await status.edit_text(label+str(exc))
             except TimeoutError:
-                await status.edit_text("Час очікування минув. Перевір /hfcheck. Повторний запит не надсилався.")
+                await status.edit_text(label+"Час очікування минув. Перевір /hfcheck. Повторний запит не надсилався.")
             except Exception as exc:
                 logging.warning("HF preview failed: %s",type(exc).__name__)
-                await status.edit_text("Помилка HF або доставки: "+type(exc).__name__)
+                await status.edit_text(label+"Помилка HF або доставки: "+type(exc).__name__)
 
     async def decide(q):
         if q.from_user.id!=owner or not q.message or q.message.chat.id!=owner:
