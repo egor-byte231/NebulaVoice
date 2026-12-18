@@ -16,7 +16,7 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
-SPACE = "ShaundeOoO/ltx-2.3-fast"
+SPACE = "Lightricks/LTX-2-3"
 WAN = "zerogpu-aoti/wan2-2-fp8da-aoti-faster"
 ROOT = Path.home() / "nebulla_assets" / "events" / "seven_sins"
 MAX_GENERATIONS = 3
@@ -120,14 +120,20 @@ async def endpoint(session,wan=False,headers=None):
     host = meta.get("host") or meta.get("subdomain") or ""
     host = urlsplit(host).hostname if host.startswith("https://") else host
     host = (host or "").removesuffix(".hf.space")
-    expected = WAN.replace("/","-") if wan else "shaundeooo-ltx-2-*3-fast"
+    expected = WAN.replace("/","-") if wan else "lightricks-ltx-2-3"
     if not re.fullmatch(expected,host):
         raise Problem("Не вдалося підтвердити адресу Space.")
     api = f"https://{host}.hf.space/gradio_api"
+    if not wan:
+        headers={"X-HF-Authorization":headers["Authorization"]}
     info=await get_info(session,api+"/info","Gradio API",headers)
-    route="/generate_video" if wan else "/generate"
+    route="/generate_video"
     if route not in info.get("named_endpoints",{}):
         raise Problem("Space не оголошує "+route+".")
+    if not wan:
+        params=info["named_endpoints"][route].get("parameters",[])
+        if len(params)!=8:
+            raise Problem("Змінився API LTX-2.3. Фото не передано.")
     return api+"/call"+route,headers
 
 
@@ -142,12 +148,12 @@ async def report(session):
         except TimeoutError:
             return "Час перевірки вичерпано."
     ltx,wan=await asyncio.gather(probe(False),probe(True))
-    return (f"✅ Токен прийнято.\nLTX — {ltx}\nWan — {wan}\n"
+    return (f"✅ Токен прийнято.\nLTX-2.3 Lightricks — {ltx}\nWan — {wan}\n"
             "Квоту не перевірено. Команди у відповідь на фото передадуть його обраному Space.\n"
-            "LTX /animate hit <промпт> · Wan /animatewan hit <промпт>")
+            "LTX-2.3 /animate hit <промпт> · Wan /animatewan hit <промпт>")
 
 
-def decode_sse(raw,wan=False):
+def decode_sse(raw,file_output=False):
     for block in raw.replace(b"\r\n",b"\n").split(b"\n\n"):
         lines=block.splitlines()
         event=next((x[6:].strip() for x in lines if x.startswith(b"event:")),b"")
@@ -159,12 +165,15 @@ def decode_sse(raw,wan=False):
         if event==b"complete":
             if data.lstrip().startswith(b"{"):
                 raise service_error("Генерація · неочікувана відповідь HF",data)
-            result=json.loads(data)[0]
-            if wan:
+            outputs=json.loads(data)
+            if not isinstance(outputs,list) or not outputs or not isinstance(outputs[0],dict):
+                raise Problem("Space не повернув відео або опису помилки.")
+            result=outputs[0]
+            if file_output:
                 file=result.get("video",result)
-                path=file.get("path","")
-                if not re.fullmatch(r"/tmp/[a-zA-Z0-9_./-]+[.]mp4",path) or ".." in path:
-                    raise Problem("Некоректний шлях відео Wan.")
+                path=file.get("path","") if isinstance(file,dict) else ""
+                if not isinstance(path,str) or not re.fullmatch(r"/tmp/[a-zA-Z0-9_./-]+[.]mp4",path) or ".." in path:
+                    raise Problem("Некоректний шлях відео HF.")
                 return path
             uri=result["video"]["url"]
             prefix,_,payload=uri.partition(",")
@@ -180,20 +189,18 @@ def decode_sse(raw,wan=False):
 async def generate(session,url,headers,photo,prompt):
     ext="png" if photo.startswith(b"\x89PNG") else "jpg"
     mime="image/png" if ext=="png" else "image/jpeg"
-    uri="data:"+mime+";base64,"+base64.b64encode(photo).decode()
-    inputs=[uri,prompt,"","1080p",6,-1,"video/h264-mp4",False,True]
-    wan=url.endswith("/generate_video")
+    ltx=url.startswith("https://lightricks-ltx-2-3.hf.space/")
     api=url.split("/call/")[0]
-    if wan:
-        form=aiohttp.FormData()
-        form.add_field("files",photo,filename="image."+ext,content_type=mime)
-        async with session.post(api+"/upload",data=form,headers=headers,allow_redirects=False) as r:
-            await check_response(r,"Завантаження фото")
-            path=(await r.json())[0]
-        if not isinstance(path,str) or not path.startswith("/tmp/") or ".." in path:
-            raise Problem("Некоректна відповідь завантаження Wan.")
-        image={"path":path,"orig_name":"image."+ext,"meta":{"_type":"gradio.FileData"}}
-        inputs=[image,prompt,4,inputs[2],5,1,1,42,True]
+    form=aiohttp.FormData()
+    form.add_field("files",photo,filename="image."+ext,content_type=mime)
+    async with session.post(api+"/upload",data=form,headers=headers,allow_redirects=False) as r:
+        await check_response(r,"Завантаження фото")
+        path=(await r.json())[0]
+    if not isinstance(path,str) or not path.startswith("/tmp/") or ".." in path:
+        raise Problem("Некоректна відповідь завантаження HF.")
+    image={"path":path,"orig_name":"image."+ext,"meta":{"_type":"gradio.FileData"}}
+    inputs=([image,prompt,5,False,42,True,1024,1024] if ltx
+            else [image,prompt,4,"",5,1,1,42,True])
     async with session.post(url,json={"data":inputs},headers=headers,allow_redirects=False) as r:
         await check_response(r,"Запуск генерації")
         response=await r.json()
@@ -207,9 +214,7 @@ async def generate(session,url,headers,photo,prompt):
             raw.extend(part)
             if len(raw)>48*1024*1024:
                 raise Problem("Відповідь HF завелика.")
-    result=await asyncio.to_thread(decode_sse,bytes(raw),wan)
-    if not wan:
-        return result
+    result=await asyncio.to_thread(decode_sse,bytes(raw),True)
     async with session.get(api+"/file="+result,headers=headers,allow_redirects=False) as r:
         await check_response(r,"Завантаження MP4")
         video=bytearray()
@@ -218,7 +223,7 @@ async def generate(session,url,headers,photo,prompt):
             if len(video)>40*1024*1024:
                 raise Problem("MP4 Wan завеликий.")
         if video[4:8]!=b"ftyp":
-            raise Problem("Wan не повернув MP4.")
+            raise Problem("HF не повернув MP4.")
         return bytes(video)
 
 
@@ -387,7 +392,7 @@ def register(dp,owner):
                 return await message.answer(f"Усі {MAX_GENERATIONS} слоти зайняті. Запит не надіслано. Повтори після завершення одного відео.")
             return await message.answer("Попередня перевірка або запис фото ще триває.")
         async with gate:
-            label=f"{key} · " if generating else ""
+            label=(key+(" · Wan · " if wan else " · LTX-2.3 · ")) if generating else ""
             status=await message.answer(label+"Зберігаю фото…" if preview else "Перевіряю HF…")
             try:
                 if preview:
@@ -424,7 +429,7 @@ def register(dp,owner):
                         except Exception:
                             logging.info("Skipped HF encoder wait edit")
                     async with encoder:
-                        await track(status,convert(src,out,progress,5 if wan else 6),label+"2/3 · Обробка на VPS",progress)
+                        await track(status,convert(src,out,progress,5),label+"2/3 · Обробка на VPS",progress)
                     size=out.stat().st_size
                     os.link(source,draft.with_suffix(source.suffix))
                     out.replace(draft)

@@ -44,10 +44,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             return r
         from unittest.mock import Mock
         session=Mock()
-        session.get.side_effect=[reply({}),reply({'subdomain':'shaundeooo-ltx-2-3-fast'}),reply({'named_endpoints':{'/generate':{}}})]
+        session.get.side_effect=[reply({}),reply({'subdomain':'lightricks-ltx-2-3'}),reply({'named_endpoints':{'/generate_video':{'parameters':[{}]*8}}})]
         with patch.dict(hf.os.environ,HF_TOKEN='hf_fake'):
             url,_=await hf.endpoint(session)
-        self.assertTrue(url.endswith('/gradio_api/call/generate'))
+        self.assertTrue(url.endswith('/gradio_api/call/generate_video'))
+        self.assertEqual(session.get.call_args.kwargs['headers'],{'X-HF-Authorization':'Bearer hf_fake'})
         session.post.assert_not_called()
         self.assertNotIn('headers',session.get.call_args_list[1].kwargs)
 
@@ -86,6 +87,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         url='https://example.invalid/gradio_api/call/generate_video'
         self.assertEqual(await hf.generate(s,url,{},b'image','test'),b'0000ftypabcd')
         self.assertEqual(s.post.call_args.kwargs['json']['data'][4],5)
+        self.assertTrue(s.get.call_args.args[0].endswith('/gradio_api/file=/tmp/gradio/abc/out.mp4'))
+
+        s=Mock()
+        s.post.side_effect=[reply(['/tmp/gradio/abc/photo.jpg']),reply({'event_id':'xyz'})]
+        s.get.side_effect=[reply(body=b'event: complete\ndata: [{"video":{"path":"/tmp/gradio/abc/out.mp4"}},42]'),reply(body=b'0000ftypabcd')]
+        url='https://lightricks-ltx-2-3.hf.space/gradio_api/call/generate_video'
+        self.assertEqual(await hf.generate(s,url,{},b'image','test'),b'0000ftypabcd')
+        self.assertEqual(s.post.call_args.kwargs['json']['data'][1:],['test',5,False,42,True,1024,1024])
         self.assertTrue(s.get.call_args.args[0].endswith('/gradio_api/file=/tmp/gradio/abc/out.mp4'))
 
     async def test_video_priority(self):
@@ -215,3 +224,32 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await hf.check_response(r,'Wan')
         self.assertIn('Wan · HTTP 429',str(seen.exception))
         self.assertIn('Try again in 39s',str(seen.exception))
+
+    def test_only_session_videos_removed(self):
+        import cleanup_hf_session as clean
+        import os
+        with tempfile.TemporaryDirectory() as d,patch.object(hf,'ROOT',Path(d)):
+            src=hf.backup('hit',b'\xff\xd8\xffimage')
+            photo=hf.activate_photo('hit',src)
+            drafts=hf.ROOT/'drafts'
+            drafts.mkdir()
+            recent=photo.with_suffix('.mp4')
+            draft=drafts/('hit-'+'a'*16+'.mp4')
+            old=drafts/('hit-'+'b'*16+'.mp4')
+            later=drafts/('hit-'+'c'*16+'.mp4')
+            unrelated=drafts/('hit-'+'d'*16+'.mp4')
+            for path,mtime in [(recent,clean.START),(draft,clean.END-1),(old,clean.START-1),(later,clean.END),(unrelated,clean.START)]:
+                path.write_bytes(b'video')
+                os.utime(path,(mtime,mtime))
+                if path not in (recent,unrelated):
+                    os.link(src,path.with_suffix('.jpg'))
+            symlink=drafts/('hit-'+'e'*16+'.mp4')
+            symlink.symlink_to(unrelated)
+            with patch('builtins.print'):
+                clean.cleanup(hf.ROOT)
+                self.assertTrue(recent.exists() and draft.exists())
+                clean.cleanup(hf.ROOT,True)
+                clean.cleanup(hf.ROOT,True)
+            self.assertFalse(recent.exists() or draft.exists())
+            for path in (old,later,unrelated,symlink,src,photo,draft.with_suffix('.jpg')):
+                self.assertTrue(path.exists())
