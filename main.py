@@ -35,6 +35,8 @@ import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
 from nebulla_admin_levels import register as register_admin_levels, enabled as admin_levels_enabled, group_permission
 register_admin_levels(dp)
+from nebulla_hf import register as register_hf
+register_hf(dp, OWNER)
 
 dp.message.register(reply_select, F.chat.type=='private', F.from_user.id==OWNER, Command('reply'))
 dp.callback_query.register(reply_confirm, F.message.chat.type=='private', F.from_user.id==OWNER, F.data.startswith('channelreply:'))
