@@ -118,6 +118,20 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
         r=await maps.route(None,[50,19],[50.1,19.1],"bike")
         self.assertEqual(r["duration"],300)
 
+    async def test_train_access_and_leg_metadata(self):
+        maps=Maps(None)
+        async def request(session,provider,url,params,cost=1):
+            if provider=="HERE": raise ProviderUnavailable("not_configured")
+            self.assertEqual(params["maxPreTransitTime"],"3600")
+            self.assertEqual(params["maxPostTransitTime"],"3600")
+            self.assertIn("HIGHSPEED_RAIL",params["transitModes"])
+            return {"itineraries":[{"legs":[{"mode":"WALK","duration":120},
+                {"mode":"HIGHSPEED_RAIL","duration":7200,"from":{"lat":50,"lon":19}}]}]}
+        maps.request=request
+        r=await maps.route(None,[50,19],[52,21],"train")
+        self.assertEqual(r["legs"][0]["duration"],120)
+        self.assertEqual(r["legs"][1]["fromPoint"],[50,19])
+
     async def test_route_error_not_hidden_as_no_route(self):
         maps=Maps(None)
         errors=[]

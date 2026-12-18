@@ -69,6 +69,18 @@ input,select{accent-color:var(--purple);caret-color:var(--purple)}
 @keyframes appear{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @media(min-width:740px){.sheet.route-active{max-height:calc(100% - 160px);height:var(--route-sheet-size,49dvh)}.sheet.route-active.collapsed{max-height:calc(100% - 160px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+.top:focus-within{z-index:18}
+.route-fields .search-results{max-height:min(230px,30dvh);scrollbar-width:thin;margin:4px 0 7px}
+.search-results .place-row{min-height:48px}
+.leaflet-tooltip.nebulla-leg-hint{background:#1b2032;color:#fff;border:1px solid #8277b5;border-radius:10px;font-size:12px;font-weight:650;box-shadow:0 3px 12px #0006;padding:6px 9px;white-space:nowrap;pointer-events:none}
+.leaflet-tooltip.nebulla-leg-hint:before{border-top-color:#8277b5}
+.leaflet-popup.nebulla-leg-popup .leaflet-popup-content-wrapper,.leaflet-popup.nebulla-leg-popup .leaflet-popup-tip{background:#191d2c;color:#f3f4fc}
+.leaflet-popup.nebulla-leg-popup .leaflet-popup-content{margin:12px 15px;min-width:145px;font:13px/1.45 system-ui,sans-serif}
+.leg-popup-title{font-size:15px;font-weight:750;margin:0 0 4px;display:flex;align-items:center;gap:7px}.leg-dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.leg-popup-meta{font-size:12px;color:#b9bfd2;margin:4px 0}.leg-popup-info{font-size:13px;margin:4px 0}
+.transfer-pin{display:grid;place-items:center;background:#f2bd67;color:#302316;border:2px solid #fff;width:24px;height:24px;border-radius:50%;font-weight:900;font-size:15px;box-shadow:0 2px 6px #0007}
+.leg-title .leg-duration{margin-left:6px;font-size:11px;color:var(--muted);font-weight:600}
 </style>
 </head>
 <body>
@@ -183,11 +195,12 @@ input,select{accent-color:var(--purple);caret-color:var(--purple)}
 "use strict";
 const tg=window.Telegram?.WebApp, launch=new URLSearchParams(location.search).get("launch"), $=id=>document.getElementById(id);
 const modeNames={lightRail:"Трамвай",TRAM:"Трамвай",bus:"Автобус",busRapid:"Автобус",privateBus:"Автобус",BUS:"Автобус",COACH:"Автобус",subway:"Метро",SUBWAY:"Метро",cityTrain:"Потяг",regionalTrain:"Потяг",intercityTrain:"Потяг",interRegionalTrain:"Потяг",highSpeedTrain:"Потяг",SUBURBAN:"Потяг",REGIONAL_RAIL:"Потяг",REGIONAL_FAST_RAIL:"Потяг",HIGHSPEED_RAIL:"Потяг",LONG_DISTANCE:"Потяг",NIGHT_RAIL:"Потяг",pedestrian:"Пішки",WALK:"Пішки",BIKE:"Велосипед",CAR:"Авто",FERRY:"Пором",ferry:"Пором",transit:"Громадський транспорт"};
-const colorByMode={WALK:"#8198f1",pedestrian:"#8198f1",TRAM:"#b49cff",lightRail:"#b49cff",BUS:"#53d7bf",bus:"#53d7bf",SUBWAY:"#f1a964",subway:"#f1a964",CAR:"#9c7dfa",BIKE:"#64dfb7"};
+const colorByMode={WALK:"#91b8ff",pedestrian:"#91b8ff",TRAM:"#b49cff",lightRail:"#b49cff",BUS:"#48ddc4",COACH:"#48ddc4",bus:"#48ddc4",busRapid:"#48ddc4",privateBus:"#48ddc4",SUBWAY:"#fa7b9d",subway:"#fa7b9d",CAR:"#7297f7",BIKE:"#78e173",HIGHSPEED_RAIL:"#f1a35b",LONG_DISTANCE:"#f1a35b",NIGHT_RAIL:"#f1a35b",REGIONAL_RAIL:"#f1a35b",REGIONAL_FAST_RAIL:"#f1a35b",SUBURBAN:"#f1a35b",cityTrain:"#f1a35b",regionalTrain:"#f1a35b",intercityTrain:"#f1a35b",interRegionalTrain:"#f1a35b",highSpeedTrain:"#f1a35b",FERRY:"#69cbe9",ferry:"#69cbe9"};
+const transferColor="#f2bd67";
 const directionNames={LEFT:"Ліворуч",RIGHT:"Праворуч",SLIGHTLY_LEFT:"Трохи ліворуч",SLIGHTLY_RIGHT:"Трохи праворуч",SHARP_LEFT:"Різко ліворуч",SHARP_RIGHT:"Різко праворуч",CONTINUE:"Прямо",DEPART:"Початок руху",ARRIVE:"Прибуття",U_TURN:"Розворот"};
 const node=(tag,text,cls)=>{let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 let map=null,tiles=null,routeLayer=null,pinLayer=null,locMarker=null,accuracyCircle=null,loc=null,locationBusy=false,locationManager=null;
-let routeActive=false,sheetSnap="half",drag=null,ignoreHandleClick=false,lastRoutingCall=0,routeTimes={},revision=0,mode="transit", tab="explore", prevTab="explore", busy=false, activePlace=null, pick=null, routeList=[], currentRoute=0, chosen={from:null,to:null}, labels={from:"",to:""}, statusProviders=[];
+let suggestTimer=null,suggestVersion=0,automaticSearches=0,searchCache=new Map(),legHints=[],hintTimer=null,routeActive=false,sheetSnap="half",drag=null,ignoreHandleClick=false,lastRoutingCall=0,routeTimes={},revision=0,mode="transit", tab="explore", prevTab="explore", busy=false, activePlace=null, pick=null, routeList=[], currentRoute=0, chosen={from:null,to:null}, labels={from:"",to:""}, statusProviders=[];
 let userId=String(tg?.initDataUnsafe?.user?.id||"local"),prefix="nebulla-maps-v2-"+userId+"-";
 function load(k,fallback){try{let v=JSON.parse(localStorage.getItem(prefix+k));return v??fallback}catch{return fallback}}
 function store(k,v){try{localStorage.setItem(prefix+k,JSON.stringify(v))}catch{}}
@@ -208,7 +221,7 @@ function exitRouteStage(){routeActive=false;mode="transit";routeTimes={};syncRou
 function motionAllowed(){return !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches}
 
 function measure(){let h=$("sheet").getBoundingClientRect().height;$("app").style.setProperty("--sheet-height",h+"px")}
-function showTab(next){if(next!=="settings")prevTab=next;tab=next;for(const k of ["explore","routes","saved","settings"])$(k+"Panel").hidden=k!==next;document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===next));if(next==="saved")renderSaved();if(next==="settings")renderQuota(statusProviders);syncRouteUI();expand(true);globalStatus("")}
+function showTab(next){cancelSuggestions();if(next!=="settings")prevTab=next;tab=next;for(const k of ["explore","routes","saved","settings"])$(k+"Panel").hidden=k!==next;document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===next));if(next==="saved")renderSaved();if(next==="settings")renderQuota(statusProviders);syncRouteUI();expand(true);globalStatus("")}
 function hideChoices(id){$(id).replaceChildren();$(id).hidden=true}
 function setBusy(value){busy=value;for(const b of document.querySelectorAll("#exploreSearch,#route,[data-search],#stations,[data-mode]"))b.disabled=value}
 async function run(fn,route=false){if(busy)return;setBusy(true);try{await fn()}catch(e){(route?routeStatus:globalStatus)(e.message||"Сервіс недоступний",true)}finally{setBusy(false)}}
@@ -230,16 +243,16 @@ function drawPins(){
 }
 function fitPoints(points){if(map&&points.length){tileStart();if(points.length===1){moveTo(points[0]);return}const h=$("sheet").getBoundingClientRect().height;map.fitBounds(points,{paddingTopLeft:[25,routeActive?175:100],paddingBottomRight:[52,Math.min(h,window.innerHeight*.46)+25],maxZoom:16,animate:motionAllowed(),duration:.55})}}
 function fitCurrent(){const route=routeList[currentRoute];const all=route?route.legs.flatMap(l=>(l.geometry||[]).filter(validPoint)):[];fitPoints([...all,...Object.values(chosen).filter(validPoint),...(activePlace&&!route?[activePlace.point]:[])].filter(validPoint))}
-function clearRouteResult(){revision++;routeList=[];currentRoute=0;$("result").hidden=true;$("result").replaceChildren();routeLayer?.clearLayers()}
+function clearRouteResult(){clearLegHints();revision++;routeList=[];currentRoute=0;$("result").hidden=true;$("result").replaceChildren();routeLayer?.clearLayers()}
 function remember(place){if(!place||place.isCurrent)return;recent=[place,...recent.filter(x=>x.label!==place.label)].slice(0,8);store("recent",recent);renderRecent()}
 function placeRow(place,subtitle,fn){const b=node("button",null,"place-row");b.type="button";const txt=node("div",null,"place-text");txt.append(node("strong",place.label),node("small",subtitle||""));b.append(node("span","⌖","place-symbol"),txt);b.onclick=fn;return b}
 function renderRecent(){const box=$("recent");box.replaceChildren();if(!recent.length)return;box.append(node("div","Нещодавні","input-label"));for(const r of recent.slice(0,3))if(validPoint(r.point))box.append(placeRow(r,"Історія пошуку",()=>selectPlace(r)))}
 function renderSaved(){const box=$("savedList");box.replaceChildren();if(!saved.length){box.append(node("p","Поки немає збережених місць.","muted"));return}for(const [i,p] of saved.entries()){if(!validPoint(p.point))continue;const row=node("div",null,"save-row");row.append(placeRow(p,"Збережене місце",()=>selectPlace(p)));const del=node("button","×","square");del.setAttribute("aria-label","Видалити місце");del.onclick=()=>{saved.splice(i,1);store("saved",saved);renderSaved()};row.append(del);box.append(row)}}
-function selectPlace(p,rememberPlace=true){if(!validPoint(p.point))return;activePlace=p;showTab("explore");$("placeTitle").textContent=p.label;$("placeSubtitle").textContent=p.subtitle||coords(p.point);$("savePlace").hidden=Boolean(p.isCurrent);$("closePlace").hidden=false;if(rememberPlace)remember(p);drawPins();moveTo(p.point);hideChoices("exploreChoices")}
+function selectPlace(p,rememberPlace=true){if(!validPoint(p.point))return;cancelSuggestions();activePlace=p;showTab("explore");$("placeTitle").textContent=p.label;$("placeSubtitle").textContent=p.subtitle||coords(p.point);$("savePlace").hidden=Boolean(p.isCurrent);$("closePlace").hidden=false;if(rememberPlace)remember(p);drawPins();moveTo(p.point);hideChoices("exploreChoices")}
 function resetPlace(){activePlace=null;$("placeTitle").textContent="Nebulla Maps";$("placeSubtitle").textContent="Знайди місце або торкнися карти, щоб обрати пункт призначення.";$("savePlace").hidden=true;$("closePlace").hidden=true;drawPins()}
-function selectRoutePoint(key,p,label){if(!validPoint(p))return;chosen[key]=p;labels[key]=label;routeTimes={};updateModeHeader();$(key).value=label;hideChoices(key+"Choices");clearRouteResult();drawPins();if(validPoint(chosen.from)&&validPoint(chosen.to))fitPoints([chosen.from,chosen.to]);else moveTo(p)}
+function selectRoutePoint(key,p,label){if(!validPoint(p))return;cancelSuggestions();chosen[key]=p;labels[key]=label;routeTimes={};updateModeHeader();$(key).value=label;hideChoices(key+"Choices");clearRouteResult();drawPins();if(validPoint(chosen.from)&&validPoint(chosen.to))fitPoints([chosen.from,chosen.to]);else moveTo(p)}
 function openRoute(){showTab("routes");if(loc&&!chosen.from){chosen.from=loc.point;labels.from="Моє місце";$("from").value=labels.from;drawPins()}if(activePlace&&!chosen.to){chosen.to=activePlace.point;labels.to=activePlace.label;$("to").value=labels.to;drawPins()}}
-function clearRoute(){exitRouteStage();chosen={from:null,to:null};labels={from:"",to:""};$("from").value="";$("to").value="";hideChoices("fromChoices");hideChoices("toChoices");clearRouteResult();drawPins();routeStatus("");}
+function clearRoute(){cancelSuggestions();exitRouteStage();chosen={from:null,to:null};labels={from:"",to:""};$("from").value="";$("to").value="";hideChoices("fromChoices");hideChoices("toChoices");clearRouteResult();drawPins();routeStatus("");}
 function setPicking(key){pick=key;for(const k of ["from","to"])$("map"+(k==="from"?"From":"To")).classList.toggle("on",k===key);if(key==="from")$("mapFrom").textContent="Натисни точку A";if(key==="to")$("mapTo").textContent="Натисни точку B";expand(false);$("geoPrompt").hidden=true;globalStatus("");$("pickMap").classList.add("on");$("pickMap").textContent=key==="from"?"Натисни точку A":key==="to"?"Натисни точку B":"Натисни точку";tileStart()}
 function onMapClick(e){const p=[e.latlng.lat,e.latlng.lng];if(!validPoint(p))return;const key=pick;if(!key&&routeActive&&tab==="routes"){setSnap("peek");return}pick=null;$("mapFrom").textContent="На карті · A";$("mapTo").textContent="На карті · B";$("mapFrom").classList.remove("on");$("mapTo").classList.remove("on");$("pickMap").classList.remove("on");$("pickMap").textContent="♧ Точка на карті";if(key==="from"||key==="to"){showTab("routes");selectRoutePoint(key,p,coords(p))}else selectPlace({label:"Точка на карті",point:p},false)}
 function updateLocation(data){const p=[Number(data.latitude),Number(data.longitude)];if(!validPoint(p))throw Error("Не вдалося отримати координати.");const raw=data.horizontal_accuracy??data.accuracy;loc={point:p,accuracy:Number.isFinite(raw)&&raw>=0?raw:0};$("locate").classList.add("loc-on");if(map){if(locMarker)locMarker.setLatLng(p);else locMarker=L.marker(p,{icon:L.divIcon({className:"",html:'<div class="loc-dot"></div>',iconSize:[18,18],iconAnchor:[9,9]}),interactive:false,zIndexOffset:1000}).addTo(map);if(accuracyCircle)accuracyCircle.remove();if(loc.accuracy>0)accuracyCircle=L.circle(p,{radius:Math.min(loc.accuracy,5000),color:"#5b84ff",weight:1,fillOpacity:.14,interactive:false}).addTo(map)}$("geoPrompt").hidden=true;return loc}
@@ -253,15 +266,38 @@ async function locate({origin=false,initial=false}={}){if(locationBusy)return;lo
  finally{locationBusy=false;$("locate").classList.remove("locating")}
 }
 function requestLocationSettings(){if(locationManager?.isAccessRequested&&!locationManager?.isAccessGranted&&typeof locationManager.openSettings==="function"){try{locationManager.openSettings();return}catch{}}locate()}
-async function search(key,explicitQuery=null,stopOnly=false){
- const input=key==="explore"?$("exploreInput"):$(key), boxId=key==="explore"?"exploreChoices":key+"Choices", q=explicitQuery??input.value.trim(), coord=parsed(q);
- if(coord){if(key==="explore")selectPlace({label:coords(coord),point:coord});else selectRoutePoint(key,coord,coords(coord));return}
- if(q.length<3){(key==="explore"?globalStatus:routeStatus)("Введи адресу або координати.",true);return}
- const setStatus=key==="explore"?globalStatus:routeStatus;setStatus("Шукаємо…");
- const payload={query:q};if(stopOnly)payload.stops=true;if(loc)payload.near=loc.point;
- const out=await call("search",payload);if(explicitQuery==null&&input.value.trim()!==q){setStatus("");return}
- const box=$(boxId);box.replaceChildren();for(const r of out.results||[]){if(!validPoint(r.point))continue;box.append(placeRow(r,r.source,()=>{if(key==="explore")selectPlace(r);else{selectRoutePoint(key,r.point,r.label);remember(r)}setStatus("")}))}
+function searchInput(key){return key==="explore"?$("exploreInput"):$(key)}
+function cancelSuggestions(){if(suggestTimer!==null)clearTimeout(suggestTimer);suggestTimer=null;suggestVersion++}
+function scheduleSuggestions(key){
+ cancelSuggestions();const input=searchInput(key),q=input.value.trim(),v=suggestVersion;
+ if(q.length<3||parsed(q))return;
+ function ready(){if(v!==suggestVersion||input.value.trim()!==q||(document.activeElement&&document.activeElement!==input))return;
+  if(busy){suggestTimer=setTimeout(ready,350);return}
+  suggestTimer=null;run(()=>search(key,q,false,true,v),key!=="explore")
+ }
+ suggestTimer=setTimeout(ready,900)
+}
+async function search(key,explicitQuery=null,stopOnly=false,automatic=false,version=null){
+ if(!automatic)cancelSuggestions();
+ const input=searchInput(key),boxId=key==="explore"?"exploreChoices":key+"Choices",q=explicitQuery??input.value.trim(),coord=parsed(q);
+ if(coord){if(automatic)return;if(key==="explore")selectPlace({label:coords(coord),point:coord});else selectRoutePoint(key,coord,coords(coord));return}
+ if(q.length<3){if(!automatic)(key==="explore"?globalStatus:routeStatus)("Введи адресу або координати.",true);return}
+ const setStatus=key==="explore"?globalStatus:routeStatus,cacheKey=JSON.stringify([q.toLocaleLowerCase(),stopOnly,loc?loc.point.map(x=>Math.round(x*100)/100):null]);
+ const cache=searchCache.get(cacheKey);let out;
+ if(cache&&Date.now()-cache.at<120000){out=cache.data}
+ else{
+  // Typeahead is user-triggered, debounced and capped; manual search remains available.
+  if(automatic&&automaticSearches>=45){setStatus("Натисни пошук, щоб продовжити.");return}
+  if(automatic)automaticSearches++;
+  setStatus("Шукаємо…");
+  const payload={query:q};if(stopOnly)payload.stops=true;if(loc)payload.near=loc.point;
+  out=await call("search",payload);
+  if(out.results?.length){if(searchCache.size>=40)searchCache.delete(searchCache.keys().next().value);searchCache.set(cacheKey,{at:Date.now(),data:out})}
+ }
+ if(input.value.trim()!==q||(automatic&&version!==suggestVersion)){return}
+ const box=$(boxId);box.replaceChildren();for(const r of out.results||[]){if(!validPoint(r.point))continue;box.append(placeRow(r,r.source,()=>{cancelSuggestions();if(key==="explore")selectPlace(r);else{selectRoutePoint(key,r.point,r.label);remember(r)}input.blur?.();setStatus("")}))}
  box.hidden=!box.childElementCount;setStatus(box.childElementCount?"Вибери потрібне місце.":"Нічого не знайдено або сервіс недоступний.",!box.childElementCount);
+ if(box.childElementCount&&key!=="explore"&&document.activeElement===input)box.scrollIntoView?.({block:"nearest",behavior:motionAllowed()?"smooth":"auto"})
 }
 function renderQuota(q){statusProviders=q||[];const box=$("quota");box.replaceChildren();for(const p of statusProviders.filter(p=>p.configured)){const row=node("div",null,"quota"),top=node("div",null,"row");top.append(node("strong",p.name),node("small",p.used+" / "+p.limit+" за 24 год","muted"));const track=node("div",null,"bar"),progress=node("i");progress.style.width=Math.max(0,Math.min(100,p.used/p.limit*100))+"%";track.append(progress);row.append(top,track);if(p.paused)row.append(node("small","Тимчасова пауза","muted"));box.append(row)}if(!box.childElementCount)box.append(node("p","Маршрутний API ще не налаштовано.","error"))}
 function fmtDur(d){if(!Number.isFinite(d))return "Маршрут";const m=Math.ceil(d/60);return m>=60?Math.floor(m/60)+" год "+m%60+" хв":m+" хв"}
@@ -269,20 +305,64 @@ function displayTime(v){if(!v)return "";const m=String(v).match(/T(\d{2}:\d{2})(
 function dist(d){return !Number.isFinite(d)?"":d>=1000?(d/1000).toFixed(1)+" км":Math.round(d)+" м"}
 function routeText(r){return ["Nebulla Maps",labels.from+" → "+labels.to,fmtDur(r.duration),...r.legs.map(l=>[modeNames[l.mode]||l.mode,l.line,l.from&&l.to?l.from+" → "+l.to:null,displayTime(l.start)].filter(Boolean).join(" · "))].join("\n")}
 async function copyRoute(r){try{await navigator.clipboard.writeText(routeText(r));routeStatus("Маршрут скопійовано.")}catch{let t=document.createElement("textarea");t.value=routeText(r);t.style.position="fixed";t.style.opacity="0";document.body.append(t);t.select();let ok=false;try{ok=document.execCommand("copy")}catch{}t.remove();routeStatus(ok?"Маршрут скопійовано.":"Не вдалося скопіювати маршрут.",!ok)}}
+const walkingLeg=l=>l&&["WALK","pedestrian"].includes(l.mode);
+const transitLeg=l=>l&&!["WALK","pedestrian","BIKE","CAR","bicycle","car"].includes(l.mode);
+function legDuration(l){if(Number.isFinite(l.duration)&&l.duration>=0)return l.duration;const a=Date.parse(l.start),b=Date.parse(l.end);return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?(b-a)/1000:null}
+function isTransferWalk(legs,i){return walkingLeg(legs[i])&&legs.slice(0,i).some(transitLeg)&&legs.slice(i+1).some(transitLeg)}
+function legLabel(leg,transfer=false){return transfer?"Пішки до пересадки":([modeNames[leg.mode]||leg.mode||"Маршрут",leg.line].filter(Boolean).join(" · "))}
+function legPopup(leg,transfer,color){const box=node("div");const title=node("div",null,"leg-popup-title"),dot=node("span",null,"leg-dot");dot.style.background=color;title.append(dot,node("span",legLabel(leg,transfer)));box.append(title);
+ const d=legDuration(leg);if(d!==null)box.append(node("div",fmtDur(d),"leg-popup-info"));
+ if(Number.isFinite(leg.distance))box.append(node("div",dist(leg.distance),"leg-popup-meta"));
+ if(leg.from||leg.to)box.append(node("div",[leg.from,leg.to].filter(Boolean).join(" → "),"leg-popup-info"));
+ const times=[displayTime(leg.start),displayTime(leg.end)].filter(Boolean).join(" → ");if(times)box.append(node("div",times,"leg-popup-meta"));
+ if(leg.platform)box.append(node("div","Платформа: "+leg.platform,"leg-popup-meta"));return box}
+function clearLegHints(){if(hintTimer!==null)clearTimeout(hintTimer);hintTimer=null;for(const h of legHints)h.line.closeTooltip?.();legHints=[]}
+function showLegHints(){
+ if(!map||!routeActive||tab!=="routes"||(map.getZoom?.()??0)<13)return;
+ if(hintTimer!==null)clearTimeout(hintTimer);
+ const bounds=map.getBounds?.(),visible=legHints.filter(h=>!bounds||bounds.contains(h.point)).slice(0,5);
+ for(const h of legHints)h.line.closeTooltip?.();
+ for(const h of visible)h.line.openTooltip?.(h.point);
+ hintTimer=setTimeout(()=>{for(const h of visible)h.line.closeTooltip?.();hintTimer=null},2800)
+}
+function drawLeg(leg,pts,color,transfer){
+ if(!routeLayer||pts.length<2)return;
+ const walk=walkingLeg(leg),dash=walk?(transfer?"5 6":"4 8"):null;
+ const options={color,weight:7,opacity:.96,interactive:false,dashArray:dash,lineCap:"round"};
+ L.polyline(pts,{color:"#171424",weight:10,opacity:.85,interactive:false,dashArray:dash,lineCap:"round"}).addTo(routeLayer);
+ L.polyline(pts,options).addTo(routeLayer);
+ const hit=L.polyline(pts,{color,weight:22,opacity:.01,interactive:true,bubblingMouseEvents:false}).addTo(routeLayer);
+ const seconds=legDuration(leg),hint=node("span","! "+legLabel(leg,transfer)+(seconds!==null?" · "+fmtDur(seconds):""));
+ hit.bindTooltip?.(hint,{className:"nebulla-leg-hint",direction:"top",opacity:1,sticky:false});
+ hit.bindPopup?.(()=>legPopup(leg,transfer,color),{className:"nebulla-leg-popup",closeButton:true,autoPan:true});
+ hit.on?.("click",e=>{hit.closeTooltip?.();hit.openPopup?.(e.latlng)});
+ legHints.push({line:hit,point:pts[Math.floor(pts.length/2)]})
+}
+function drawTransfers(legs){
+ if(!routeLayer)return;let previous=null;
+ for(const leg of legs){if(!transitLeg(leg))continue;
+  if(previous&&!leg.interline){const first=validPoint(leg.fromPoint)?leg.fromPoint:(leg.geometry||[]).find(validPoint);
+   if(first){const wait=Date.parse(leg.start)-Date.parse(previous.end);const box=node("div");box.append(node("div","Пересадка","leg-popup-title"),node("div",legLabel(previous)+" → "+legLabel(leg),"leg-popup-info"));if(leg.from)box.append(node("div",leg.from,"leg-popup-meta"));if(Number.isFinite(wait)&&wait>=0)box.append(node("div","Інтервал пересадки: "+fmtDur(wait/1000),"leg-popup-meta"));
+    const marker=L.marker(first,{icon:L.divIcon({className:"",html:'<span class="transfer-pin">↔</span>',iconSize:[24,24],iconAnchor:[12,12]}),zIndexOffset:300,bubblingMouseEvents:false}).addTo(routeLayer);marker.bindPopup?.(box,{className:"nebulla-leg-popup"});marker.bindTooltip?.(node("span","! Пересадка"),{className:"nebulla-leg-hint",direction:"top",opacity:1});legHints.push({line:marker,point:first})
+   }
+  }previous=leg
+ }
+}
 function renderRoute(index=0){currentRoute=index;const r=routeList[index];if(!r)return;if(Number.isFinite(r.duration))routeTimes[mode]=fmtDur(r.duration);updateModeHeader();const box=$("result");box.replaceChildren();box.hidden=false;
  if(routeList.length>1){const list=node("div",null,"route-list");for(const [i,x] of routeList.entries()){const b=node("button",null,"alternative");b.setAttribute("aria-pressed",String(i===index));b.append(node("strong",fmtDur(x.duration)),node("small",[displayTime(x.start),displayTime(x.end)].filter(Boolean).join(" → ")),node("small",Number.isInteger(x.transfers)?x.transfers+" пересадок":"Варіант "+(i+1)));b.append(node("span",i===index?"✓":"›","route-choice-badge"));b.onclick=()=>renderRoute(i);list.append(b)}box.append(list)}
  const summary=node("div",null,"trip-summary");summary.append(node("strong",fmtDur(r.duration)),node("small",r.source));box.append(summary);
  const timing=[displayTime(r.start),displayTime(r.end)].filter(Boolean).join(" → ");if(timing)box.append(node("div",timing,"muted mini"));if(Number.isInteger(r.transfers)&&!["walk","bike","car"].includes(mode))box.append(node("div","Пересадки: "+r.transfers,"muted mini"));
- routeLayer?.clearLayers();let all=[];
+ clearLegHints();routeLayer?.clearLayers();let all=[];
  if(routeLayer)for(const [i,alternative] of routeList.entries()){if(i===index)continue;for(const leg of alternative.legs){const points=(leg.geometry||[]).filter(validPoint);if(points.length>1){const line=L.polyline(points,{color:"#7d8295",weight:5,opacity:.65,bubblingMouseEvents:false}).addTo(routeLayer);line.on?.("click",()=>renderRoute(i))}}}
 
- for(const leg of r.legs){const l=node("div",null,"leg");const c=colorByMode[leg.mode]||"#b49cff";l.style.borderLeftColor=c;l.append(node("div",[modeNames[leg.mode]||leg.mode||"Маршрут",leg.line].filter(Boolean).join(" · "),"leg-title"));if(leg.from||leg.to)l.append(node("div",[leg.from,leg.to].filter(Boolean).join(" → "),"leg-name"));
+ for(const [legIndex,leg] of r.legs.entries()){const l=node("div",null,"leg"),transfer=isTransferWalk(r.legs,legIndex);const c=transfer?transferColor:(colorByMode[leg.mode]||"#b49cff");l.style.borderLeftColor=c;const title=node("div",legLabel(leg,transfer),"leg-title");const seconds=legDuration(leg);if(seconds!==null)title.append(node("span",fmtDur(seconds),"leg-duration"));l.append(title);if(leg.from||leg.to)l.append(node("div",[leg.from,leg.to].filter(Boolean).join(" → "),"leg-name"));
  const meta=[displayTime(leg.start),displayTime(leg.end)].filter(Boolean).join(" → ");if(meta)l.append(node("div",meta,"leg-meta"));if(leg.headsign)l.append(node("div","Напрямок: "+leg.headsign,"leg-meta"));if(leg.platform)l.append(node("div","Платформа: "+leg.platform,"leg-meta"));if(leg.realtime===true)l.append(node("div","● Актуальні дані перевізника","leg-meta"));if(Number.isFinite(leg.distance))l.append(node("div",dist(leg.distance),"leg-meta"));
  for(const at of leg.attribution||[]){if(!at.text)continue;let n=node("small",at.text);if(typeof at.href==="string"&&/^https?:\/\//i.test(at.href)){n=node("a",at.text);n.href=at.href;n.target="_blank";n.rel="noopener"}const wrap=node("div");wrap.append(n);l.append(wrap)}
  if(leg.stops?.length){const d=node("details");d.append(node("summary",leg.stops.length+" проміжних зупинок"));for(const st of leg.stops){const line=node("div",[displayTime(st.time),st.name].filter(Boolean).join(" · "));if(validPoint(st.point)){line.style.cursor="pointer";line.onclick=()=>moveTo(st.point,17)}d.append(line)}l.append(d)}
  if(leg.steps?.length){const d=node("details");d.append(node("summary","Покрокові вказівки"));for(const st of leg.steps)d.append(node("div",[directionNames[st.direction]||st.direction,st.name,dist(st.distance)].filter(Boolean).join(" · ")));l.append(d)}box.append(l);
- const pts=(leg.geometry||[]).filter(validPoint);if(routeLayer&&pts.length>1){all.push(...pts);L.polyline(pts,{color:"#171424",weight:8,opacity:.8,interactive:false}).addTo(routeLayer);L.polyline(pts,{color:c,weight:5,opacity:.98,interactive:false,dashArray:leg.mode==="WALK"||leg.mode==="pedestrian"?"7 7":null}).addTo(routeLayer)}
+ const pts=(leg.geometry||[]).filter(validPoint);if(routeLayer&&pts.length>1){all.push(...pts);drawLeg(leg,pts,c,transfer)}
  }
+ drawTransfers(r.legs);
  if(routeLayer)for(const [i,alternative] of routeList.entries()){const pts=alternative.legs.flatMap(leg=>(leg.geometry||[]).filter(validPoint));if(pts.length>1&&Number.isFinite(alternative.duration)){const marker=L.marker(pts[Math.floor(pts.length/2)],{icon:L.divIcon({className:"",html:'<span class="route-time-label '+(i===index?'selected':'')+'">'+fmtDur(alternative.duration)+'</span>',iconSize:[1,1]}),zIndexOffset:i===index?600:100}).addTo(routeLayer);marker.on?.("click",()=>renderRoute(i))}}
  const actions=node("div",null,"route-actions"),copy=node("button","Копіювати"),fit=node("button","На карті");copy.onclick=()=>copyRoute(r);fit.onclick=()=>{expand(false);fitCurrent()};actions.append(fit,copy);box.append(actions);drawPins();fitPoints([...all,...Object.values(chosen).filter(validPoint)]);measure();
 }
@@ -290,6 +370,8 @@ function routeError(error){
  const messages={not_configured:"Маршрутний API ще не налаштовано.",quota:"Ліміт запитів вичерпано або сервіс тимчасово обмежив запити.",denied:"API відхилив доступ. Перевір налаштування сервісу.",bad_request:"Маршрутний API відхилив запит. Повідом власника бота.",upstream:"Маршрутний сервіс тимчасово недоступний.",timeout:"Маршрутний сервіс не відповів вчасно. Спробуй ще раз.",network:"Не вдалося з’єднатися з маршрутним сервісом.",bad_response:"Маршрутний сервіс повернув некоректну відповідь.",unavailable:"Маршрутний сервіс недоступний."};
  if(error?.code&&error.code!=="no_route"){return (error.provider?error.provider+": ":"")+(messages[error.code]||messages.unavailable)+(Number.isInteger(error.status)?" (HTTP "+error.status+")":"")}
  if(mode==="car")return "Автомобільний маршрут не знайдено. Можливе обмеження дальності або покриття.";
+ if(mode==="walk"||mode==="bike")return "Для цієї відстані "+(mode==="walk"?"пішохідний":"велосипедний")+" маршрут недоступний у Transitous. Спробуй коротший відрізок або інший транспорт.";
+ if(mode==="train"||mode==="metro")return "Маршрут лише "+(mode==="train"?"потягом":"метро")+" не знайдено. Спробуй вибрати станцію або режим «Увесь», якщо потрібен інший транспорт до станції.";
  return "Маршрут не знайдено для вибраного транспорту. Перевір точки, час або покриття.";
 }
 async function buildRoute(){const a=chosen.from||parsed($("from").value),b=chosen.to||parsed($("to").value);if(!a||!b){routeStatus("Вибери початкову й кінцеву точки.",true);return}chosen.from=a;chosen.to=b;labels.from=$("from").value;labels.to=$("to").value;if(coords(a)===coords(b)){routeStatus("Початкова й кінцева точки однакові.",true);return}
@@ -312,15 +394,15 @@ $("savePlace").onclick=()=>{if(!activePlace||activePlace.isCurrent)return;if(sav
 $("clearHistory").onclick=()=>{recent=[];store("recent",recent);renderRecent();globalStatus("Історію очищено.")};
 $("swap").onclick=()=>{[chosen.from,chosen.to]=[chosen.to,chosen.from];[labels.from,labels.to]=[$("to").value,$("from").value];$("from").value=labels.from;$("to").value=labels.to;routeTimes={};updateModeHeader();clearRouteResult();drawPins();routeStatus("")};
 $("closeActiveRoute").onclick=()=>{clearRoute();showTab("explore")};$("clearRoute").onclick=clearRoute;$("exploreSearch").onclick=()=>run(()=>search("explore"));$("stations").onclick=()=>{const q=$("exploreInput").value.trim();if(q.length>=3)run(()=>search("explore",null,true));else{$("exploreInput").placeholder="Назва зупинки або станції";$("exploreInput").focus();globalStatus("Введи назву зупинки, потім натисни «Зупинки».")}};
-$("exploreInput").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(()=>search("explore"))}});$("exploreInput").addEventListener("input",()=>hideChoices("exploreChoices"));
-for(const k of ["from","to"]){$(k).addEventListener("input",()=>{chosen[k]=null;labels[k]="";routeTimes={};updateModeHeader();clearRouteResult();drawPins();hideChoices(k+"Choices")});$(k).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(()=>search(k),true)}})}
+$("exploreInput").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(()=>search("explore"))}});$("exploreInput").addEventListener("input",()=>{hideChoices("exploreChoices");scheduleSuggestions("explore")});
+for(const k of ["from","to"]){$(k).addEventListener("input",()=>{chosen[k]=null;labels[k]="";routeTimes={};updateModeHeader();clearRouteResult();drawPins();hideChoices(k+"Choices");scheduleSuggestions(k)});$(k).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(()=>search(k),true)}})}
 document.querySelectorAll("[data-search]").forEach(b=>b.onclick=()=>run(()=>search(b.dataset.search),true));
 document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{if(!routeActive||tab!=="routes"||busy||mode===b.dataset.mode)return;mode=b.dataset.mode;updateModeHeader();$("transfers").disabled=["walk","bike","car"].includes(mode);clearRouteResult();routeStatus("");if(validPoint(chosen.from)&&validPoint(chosen.to)){if(sheetSnap==="peek")setSnap("half");return run(buildRoute,true)}});
 function routeSettingsChanged(){routeTimes={};updateModeHeader();clearRouteResult();routeStatus("Натисни «Оновити маршрут», щоб застосувати налаштування.")}
 $("departureType").onchange=()=>{$("dateBox").hidden=$("departureType").value==="now";routeSettingsChanged()};
 $("departure").onchange=routeSettingsChanged;$("transfers").onchange=routeSettingsChanged;
 $("route").onclick=()=>run(buildRoute,true);
-(async()=>{try{tg?.ready();tg?.expand();const d=await call("status");$("locked").hidden=true;$("app").hidden=false;renderQuota(d.providers);if(window.L){map=L.map("map",{zoomControl:false,worldCopyJump:true,minZoom:2,attributionControl:true}).setView([0,0],2);routeLayer=L.layerGroup().addTo(map);pinLayer=L.layerGroup().addTo(map);map.on("click",onMapClick);map.on("dragstart",()=>tileStart())}else{$("map").textContent="Карта не завантажилася. Пошук маршрутів доступний."}setTheme();renderRecent();syncRouteUI();measure();if(window.ResizeObserver)new ResizeObserver(measure).observe($("sheet"));window.addEventListener("resize",()=>{if(routeActive&&tab==="routes"&&!drag)setSnap(sheetSnap);else measure()});locate({initial:true})}catch(e){$("lockText").textContent=e.message||"Не вдалося відкрити застосунок."}})();
+(async()=>{try{tg?.ready();tg?.expand();const d=await call("status");$("locked").hidden=true;$("app").hidden=false;renderQuota(d.providers);if(window.L){map=L.map("map",{zoomControl:false,worldCopyJump:true,minZoom:2,attributionControl:true}).setView([0,0],2);routeLayer=L.layerGroup().addTo(map);pinLayer=L.layerGroup().addTo(map);map.on("click",onMapClick);map.on("dragstart",()=>tileStart());map.on("zoomend",showLegHints)}else{$("map").textContent="Карта не завантажилася. Пошук маршрутів доступний."}setTheme();renderRecent();syncRouteUI();measure();if(window.ResizeObserver)new ResizeObserver(measure).observe($("sheet"));window.addEventListener("resize",()=>{if(routeActive&&tab==="routes"&&!drag)setSnap(sheetSnap);else measure()});locate({initial:true})}catch(e){$("lockText").textContent=e.message||"Не вдалося відкрити застосунок."}})();
 </script>
 </body>
 </html>

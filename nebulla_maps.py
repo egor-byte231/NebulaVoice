@@ -238,6 +238,7 @@ def here_result(data, mode):
                          "from":departure.get("place",{}).get("name"),"to":arrival.get("place",{}).get("name"),
                          "start":departure.get("time"),"end":arrival.get("time"),
                          "geometry":geometry(flexible_decode,s.get("polyline")),
+                         "duration":s.get("travelSummary",{}).get("duration") or time_duration(departure.get("time"),arrival.get("time")),
                          "attribution":s.get("attributions",[])})
         return {"source":"HERE","legs":legs,"duration":time_duration(legs[0]["start"],legs[-1]["end"])}
     return None
@@ -313,7 +314,10 @@ def motis_results(data, mode, options=None):
                          "start":localized_time(s.get("startTime"),s.get("from",{}).get("tz")),
                          "end":localized_time(s.get("endTime"),s.get("to",{}).get("tz")),
                          "geometry":geometry(google_decode,(s.get("legGeometry") or {}).get("points")),
-                         "distance":s.get("distance"),"headsign":s.get("headsign"),"realtime":s.get("realTime"),
+                         "duration":s.get("duration"),"distance":s.get("distance"),"headsign":s.get("headsign"),"realtime":s.get("realTime"),
+                         "fromPoint":[s.get("from",{}).get("lat"),s.get("from",{}).get("lon")],
+                         "toPoint":[s.get("to",{}).get("lat"),s.get("to",{}).get("lon")],
+                         "interline":s.get("interlineWithPreviousLeg") is True,
                          "platform":s.get("from",{}).get("track") or s.get("from",{}).get("scheduledTrack"),
                          "stops":stops,"steps":steps})
         results.append({"source":"Transitous","legs":legs,"duration":journey.get("duration"),
@@ -344,7 +348,7 @@ class Maps:
         if not self.quota.reserve(provider,cost):
             raise ProviderUnavailable("quota")
         operation=url.rsplit("/",1)[-1]
-        headers={"User-Agent":f"NebullaMaps/0.3 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.4 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 status=response.status
@@ -409,9 +413,13 @@ class Maps:
                     params={"fromPlace":coordinates(a),"toPlace":coordinates(b),"directModes":"","detailedLegs":"true",
                             "numItineraries":"3","maxItineraries":"4"}
                     if mode in DIRECT_MODES:
-                        params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime="18000" if mode=="car" else "7200")
+                        params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime={"car":"18000","bike":"21600","walk":"10800"}[mode])
                     elif mode!="transit":
                         params["transitModes"]=",".join(MOTIS_MODES[mode])
+                        # Longer station access is essential for rail-only trips from a door address.
+                        # The provider enforces its own upper bounds; never add a different transit mode.
+                        access="3600" if mode=="train" else "1800"
+                        params.update(maxPreTransitTime=access,maxPostTransitTime=access)
                     for k,v in options.items():
                         params[k]=str(v).lower() if isinstance(v,bool) else str(v)
                     routes=motis_results(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params),mode,options)

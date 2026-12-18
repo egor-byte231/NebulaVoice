@@ -16,7 +16,7 @@ class Element {
  focus(){}
  remove(){}
 }
-const layer=()=>({addTo(){return this},clearLayers(){},remove(){},setLatLng(){return this}});
+const layer=()=>({events:{},addTo(){return this},clearLayers(){},remove(){},setLatLng(){return this},on(k,v){this.events[k]=v;return this},bindTooltip(v){this.tooltip=v;return this},bindPopup(v){this.popup=v;return this},openTooltip(){this.hintOpened=true},closeTooltip(){},openPopup(){this.popupOpened=true}});
 const pause=()=>new Promise(r=>setImmediate(r));
 async function exercise(denied){
  const ids={};for(const m of html.matchAll(/\bid="([^"]+)"/g))ids[m[1]]=new Element();
@@ -26,9 +26,9 @@ async function exercise(denied){
  ids.departureType.value="now";ids.transfers.value="";
  const document={getElementById:k=>ids[k],createElement:t=>new Element(t),querySelectorAll:s=>s==="[data-mode]"?allModes:s==="[data-tab]"?tabs:s==="[data-search]"?search:[],body:new Element("body")};
  let lastCenter,lastZoom,locationRequests=0;const apiCalls=[];
- const L={map:()=>({setView(p,z){lastCenter=[...p];lastZoom=z;return this},on(){},fitBounds(){},zoomIn(){},zoomOut(){}}),tileLayer:layer,layerGroup:layer,marker:layer,circle:layer,polyline:layer,divIcon:x=>x};
+ const mapEvents={},polylines=[];const L={map:()=>({setView(p,z){lastCenter=[...p];lastZoom=z;return this},on(k,v){mapEvents[k]=v},getZoom(){return 15},getBounds(){return {contains(){return true}}},fitBounds(){},zoomIn(){},zoomOut(){}}),tileLayer:layer,layerGroup:layer,marker:layer,circle:layer,polyline:(pts,opts)=>{const l=layer();l.opts=opts;polylines.push(l);return l},divIcon:x=>x};
  const providers=[{name:"Transitous",configured:true,used:1,limit:720}];
- const route={source:"Transitous",duration:1200,transfers:0,legs:[{mode:"TRAM",line:"8",geometry:[[50,19],[50.1,19.1]]}],alternatives:[{source:"Transitous",duration:1500,transfers:0,legs:[{mode:"TRAM",line:"10",geometry:[]}]}]};
+ const route={source:"Transitous",duration:1200,transfers:0,legs:[{mode:"TRAM",line:"8",duration:1200,geometry:[[50,19],[50.1,19.1]]}],alternatives:[{source:"Transitous",duration:1500,transfers:0,legs:[{mode:"TRAM",line:"10",geometry:[]}]}]};
  const window={L,innerHeight:850,addEventListener(){},Telegram:{WebApp:{initData:"mock",initDataUnsafe:{user:{id:123}},ready(){},expand(){},LocationManager:{init(cb){cb()},isInited:true,isLocationAvailable:true,isAccessRequested:denied,isAccessGranted:!denied,getLocation(cb){locationRequests++;cb(denied?null:{latitude:50,longitude:19,horizontal_accuracy:20})}}}}};
  const writes=[];const ctx=vm.createContext({window,L,document,URLSearchParams,location:{search:"?launch=mock"},navigator:{},localStorage:{getItem(){return null},setItem(k,v){writes.push([k,v])}},setTimeout,clearTimeout,console,fetch:async(url,opts)=>{const p=JSON.parse(opts.body);apiCalls.push(p);return {ok:true,json:async()=>p.action==="status"?{providers}:p.action==="search"?{results:[{label:"Destination",point:[50.1,19.1],source:"Transitous"}]}:{route,providers}}}});
  vm.runInContext(js,ctx);await pause();await pause();
@@ -37,7 +37,7 @@ async function exercise(denied){
  if(denied){assert.match(ids.geoText.textContent,/не надано/);assert.equal(ids.geoPrompt.hidden,false);return}
  assert.deepEqual(lastCenter,[50,19]);assert.equal(lastZoom,16);assert.equal(ids.from.value,"Моє місце");
  assert.equal(writes.some(([,v])=>v.includes("50,19")),false,"current location must not be persisted");
- ids.exploreInput.value="Destination";await ids.exploreSearch.onclick();assert.equal(ids.exploreChoices.children.length,1);ids.exploreChoices.children[0].onclick();
+ ids.exploreInput.value="Destination";ids.exploreInput.events.input();await new Promise(r=>setTimeout(r,1050));assert.equal(apiCalls.at(-1).action,"search");assert.equal(ids.exploreChoices.children.length,1);ids.exploreChoices.children[0].onclick();
  ids.placeRoute.onclick();
  assert.equal(ids.routeToolbar.hidden,true,"transport selection stays hidden until route confirmed");
  assert.equal(ids.routeTop.hidden,true);
@@ -48,6 +48,8 @@ async function exercise(denied){
  await allModes.find(x=>x.dataset.mode==="tram").onclick();
  assert.equal(apiCalls.at(-1).mode,"tram");assert.deepEqual(apiCalls.at(-1).from,[50,19]);assert.deepEqual(apiCalls.at(-1).to,[50.1,19.1]);assert.equal(ids.result.hidden,false);
  assert.equal(ids.result.children[0].children.length,2);
+ const hit=polylines.filter(l=>l.opts.interactive===true).at(-1);assert.ok(hit);assert.match(hit.tooltip.textContent,/20 хв/);
+ mapEvents.zoomend();assert.equal(hit.hintOpened,true);hit.events.click({latlng:[50,19]});assert.equal(hit.popupOpened,true);assert.match(hit.popup().children[1].textContent,/20 хв/);
  ids.result.children[0].children[1].onclick();assert.match(ids.result.children[1].children[0].textContent,/25 хв/);
  ids.handle.onclick();assert.equal(ids.handle.attrs["aria-expanded"],"true");
  ids.handle.onclick();assert.equal(ids.handle.attrs["aria-expanded"],"false");
@@ -64,4 +66,4 @@ async function exercise(denied){
  assert.equal(ids.routeTop.hidden,true);
  assert.equal(apiCalls.length,before,"closing route must not use quota");
 }
-(async()=>{await exercise(false);await exercise(true);console.log("Offline UI behavior: location granted/denied, privacy, search, staged transport selector, strict tram mode, alternatives, panel snap and close passed")})().catch(e=>{console.error(e);process.exit(1)});
+(async()=>{await exercise(false);await exercise(true);console.log("Offline UI behavior: location granted/denied, privacy, automatic suggestions, interactive line hints and popup, staged transport selector, strict tram mode, alternatives, panel snap and close passed")})().catch(e=>{console.error(e);process.exit(1)});
