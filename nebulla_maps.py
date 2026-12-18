@@ -339,7 +339,7 @@ def motis_results(data, mode, options=None):
                          "fromPoint":[s.get("from",{}).get("lat"),s.get("from",{}).get("lon")],
                          "toPoint":[s.get("to",{}).get("lat"),s.get("to",{}).get("lon")],
                          "interline":s.get("interlineWithPreviousLeg") is True,
-                         "tripId":s.get("tripId") if isinstance(s.get("tripId"),str) else None,"fromStopId":s.get("from",{}).get("stopId"),"toStopId":s.get("to",{}).get("stopId"),
+                         "routeId":s.get("routeId"),"directionId":s.get("directionId"),"tripId":s.get("tripId") if isinstance(s.get("tripId"),str) else None,"fromStopId":s.get("from",{}).get("stopId"),"toStopId":s.get("to",{}).get("stopId"),
                          "scheduledStart":s.get("scheduledStartTime"),"scheduledEnd":s.get("scheduledEndTime"),
                          "cancelled":s.get("cancelled") is True,"agency":s.get("agencyName"),
                          "wheelchair":s.get("wheelchairAccessible"),"bikes":s.get("bikesAllowed"),
@@ -385,16 +385,17 @@ def utc_epoch(value):
     return dt.timestamp()
 
 
-def normalize_live_segments(data, start, end):
+def normalize_live_segments(data, start, end, wanted=None):
     if not isinstance(data,list):
         raise ValueError("invalid trips response")
     segments=[]
-    for raw in data[:2000]:
+    for raw in data[:10000 if wanted is not None else 2000]:
         try:
             a,b=utc_epoch(raw["departure"]),utc_epoch(raw["arrival"])
             if b<=a or b<start or a>end: continue
             mode=raw.get("mode")
             if mode not in {*URBAN_FEEDERS,"FERRY","AIRPLANE","FUNICULAR","AERIAL_LIFT","CABLE_CAR"}: continue
+            if wanted is not None and not any(t.get("tripId") in wanted for t in (raw.get("trips") or [])): continue
             encoded=raw.get("polyline")
             if not isinstance(encoded,str) or not 0<len(encoded)<=60000: continue
             pts=geometry(lambda v:google_decode(v,5),encoded)
@@ -407,9 +408,9 @@ def normalize_live_segments(data, start, end):
                 try: delay=round((b-utc_epoch(raw["scheduledArrival"]))/60)
                 except (KeyError,ValueError,TypeError,AttributeError): pass
             trips=[]
-            for t in (raw.get("trips") or [])[:8]:
-                if isinstance(t.get("tripId"),str) and t["tripId"]:
-                    trips.append({"id":t["tripId"][:300],"line":str(t.get("displayName") or "")[:100]})
+            for t in (raw.get("trips") or [])[:100 if wanted is not None else 8]:
+                if isinstance(t.get("tripId"),str) and t["tripId"] and (wanted is None or t["tripId"] in wanted):
+                    trips.append({"id":t["tripId"][:300],"line":str(t.get("displayName") or "")[:100],**(wanted[t["tripId"]] if wanted is not None else {})})
             if not trips: continue
             segments.append({"mode":mode,"departure":a*1000,"arrival":b*1000,"geometry":pts,
                              "realtime":realtime,"delay":delay,"trips":trips,
@@ -417,7 +418,7 @@ def normalize_live_segments(data, start, end):
                              "to":str((raw.get("to") or {}).get("name") or "")[:200]})
         except (KeyError,ValueError,TypeError,AttributeError,OverflowError): continue
     segments.sort(key=lambda s:(s["departure"]>start*1000, abs(s["departure"]-start*1000)))
-    return segments[:180]
+    return segments[:600 if wanted is not None else 180]
 
 
 def trip_ids(payload):
@@ -425,6 +426,55 @@ def trip_ids(payload):
     if not isinstance(rows,list) or not 1<=len(rows)<=3 or any(not isinstance(x,str) or not 1<=len(x)<=300 or any(ord(c)<32 for c in x) for x in rows):
         raise ValueError("trip ids")
     return list(dict.fromkeys(rows))
+
+
+def fleet_targets(payload):
+    rows=payload.get("targets")
+    if not isinstance(rows,list) or not 1<=len(rows)<=12: raise ValueError("fleet targets")
+    result=[]
+    for row in rows:
+        def field(key,required=False):
+            v=row.get(key)
+            if v is None and not required: return None
+            if not isinstance(v,str) or not 1<=len(v)<=300 or any(ord(c)<32 for c in v): raise ValueError(key)
+            return v
+        mode=field("mode",True)
+        if mode not in {*URBAN_FEEDERS,"FERRY","AIRPLANE","FUNICULAR","AERIAL_LIFT","CABLE_CAR"}: raise ValueError("mode")
+        direction=row.get("directionId")
+        if direction is not None and not isinstance(direction,(str,int)): raise ValueError("direction")
+        start=field("start",True); end=field("end",True)
+        if utc_epoch(end)<utc_epoch(start): raise ValueError("time")
+        result.append(dict(tripId=field("tripId",True),routeId=field("routeId"),directionId=None if direction is None else str(direction),
+                           fromStopId=field("fromStopId"),toStopId=field("toStopId"),fromPoint=list(point(row["fromPoint"])),
+                           mode=mode,start=start,end=end,line=field("line"),headsign=field("headsign"),stop=field("stop")))
+    return result
+
+
+def fleet_board_matches(data,target,now):
+    """Only matching line, direction and verified exit stop; never match by number alone."""
+    rows={}
+    for item in (data.get("stopTimes") or [])[:1000]:
+        p=item.get("place") or {}
+        trip=item.get("tripId")
+        if not isinstance(trip,str) or not trip or len(trip)>300: continue
+        if any(x is True for x in (item.get("cancelled"),item.get("tripCancelled"),p.get("cancelled"))): continue
+        selected=trip==target["tripId"]
+        if not selected:
+            if not target["routeId"] or item.get("routeId")!=target["routeId"] or item.get("mode")!=target["mode"]: continue
+            if target["directionId"] is not None and str(item.get("directionId"))!=target["directionId"]: continue
+            if p.get("stopId")!=target["fromStopId"]: continue
+            if not target["toStopId"] or not any(st.get("stopId")==target["toStopId"] and not st.get("cancelled") and st.get("dropoffType")!="NOT_ALLOWED" for st in (item.get("nextStops") or [])): continue
+            if p.get("pickupType")=="NOT_ALLOWED": continue
+        try: departure=utc_epoch(p["departure"])
+        except (KeyError,ValueError,TypeError,AttributeError): continue
+        if not now-5400<=departure<=now+5400: continue
+        delay=None
+        if item.get("realTime") is True:
+            try: delay=round((departure-utc_epoch(p["scheduledDeparture"]))/60)
+            except (KeyError,ValueError,TypeError,AttributeError): pass
+        rows[trip]={"recommended":selected,"boardingTime":departure*1000,"boardingStop":p.get("name") or target["stop"],
+                    "boardingDelay":delay,"boardingRealtime":item.get("realTime") is True,"headsign":item.get("headsign") or target["headsign"]}
+    return rows
 
 
 def exact_trip_segments(data, trip_id, now, end):
@@ -493,14 +543,16 @@ class Maps:
         self.live_cache={}
         self.trip_cache={}
         self.trip_last={}
+        self.fleet_board_cache={}
+        self.fleet_last={}
 
     async def request(self, session, provider, url, params, cost=1):
         if not configured(provider):
             raise ProviderUnavailable("not_configured")
-        if not self.quota.reserve(provider,cost,live=url.endswith("/map/trips") or url.endswith("/v6/trip")):
+        if not self.quota.reserve(provider,cost,live=url.endswith("/map/trips") or url.endswith("/v6/trip") or (url.endswith("/stoptimes") and params.get("fetchStops")=="true")):
             raise ProviderUnavailable("quota")
         operation=url.rsplit("/",1)[-1]
-        headers={"User-Agent":f"NebullaMaps/0.9 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.10 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 status=response.status
@@ -575,6 +627,80 @@ class Maps:
             rows.append(row)
         return {"trips":rows,"segments":[s for row in rows for s in row["segments"]],
                 "fetchedAt":now*1000,"validUntil":(now+155)*1000,"positionKind":"estimated","refreshSeconds":120}
+
+    async def route_fleet(self,session,targets,uid):
+        now=time.time(); stamp=lambda t:datetime.fromtimestamp(t,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fleet_last={u:t for u,t in self.fleet_last.items() if now-t<3600}
+        if now-self.fleet_last.get(uid,-100)<45: raise ProviderUnavailable("live_cooldown")
+        self.fleet_last[uid]=now
+        wanted={}; boxes=[]; missing=0; cancelled=set()
+        for target in targets:
+            tid=target["tripId"]
+            if utc_epoch(target["end"])<now-60 or utc_epoch(target["start"])>now+5400: continue
+            wanted[tid]={"recommended":True,"boardingTime":utc_epoch(target["start"])*1000,"boardingStop":target["stop"],"headsign":target["headsign"]}
+            if target["fromStopId"] and target["routeId"]:
+                key=tuple(target[k] for k in ("fromStopId","toStopId","routeId","directionId","mode","tripId"))
+                cached=self.fleet_board_cache.get(key)
+                if cached and now-cached[0]<180:
+                    rows,removed=cached[1:]
+                else:
+                    try:
+                        data=await self.request(session,"Transitous","https://api.transitous.org/api/v6/stoptimes",
+                            {"stopId":target["fromStopId"],"mode":target["mode"],"time":stamp(now-5400),"window":"10800","n":"20","fetchStops":"true","withAlerts":"false"})
+                        rows=fleet_board_matches(data,target,now)
+                        removed={x.get("tripId") for x in data.get("stopTimes",[]) if x.get("tripCancelled") is True or x.get("cancelled") is True or (x.get("place") or {}).get("cancelled") is True}
+                        if len(self.fleet_board_cache)>=20: self.fleet_board_cache.pop(next(iter(self.fleet_board_cache)))
+                        self.fleet_board_cache[key]=(now,rows,removed)
+                    except ProviderUnavailable as error:
+                        if error.code=="quota": raise
+                        rows,removed={},set();missing+=1
+                cancelled.update(removed)
+                for trip,row in rows.items():
+                    old=wanted.get(trip)
+                    if old is None or row["recommended"] or (not old["recommended"] and row["boardingTime"]<old["boardingTime"]): wanted[trip]=row
+            else: missing+=1
+            lat,lon=target["fromPoint"]
+            # Fixed geographical search area, independent of the visible map or zoom.
+            # Nearby boarding stops share a box when there is room on all sides.
+            if not any(abs(lat-a)<.035 and abs(lon-b)<.05 for a,b in boxes): boxes.append((lat,lon))
+        for tid in cancelled: wanted.pop(tid,None)
+        segments=[]
+        for lat,lon in boxes:
+            if not wanted: break
+            sw=(max(-90,lat-.06),max(-180,lon-.09));ne=(min(90,lat+.06),min(180,lon+.09))
+            try:
+                raw=await self.request(session,"Transitous","https://api.transitous.org/api/v6/map/trips",
+                    {"min":coordinates(sw),"max":coordinates(ne),"zoom":"15","precision":"5",
+                     "startTime":stamp(now-20),"endTime":stamp(now+155)})
+                segments.extend(normalize_live_segments(raw,now-20,now+155,wanted))
+            except ProviderUnavailable as error:
+                if error.code=="quota": raise
+                missing+=1
+        # A recommended vehicle may be well outside the boarding-area box (e.g. a train).
+        # Preserve its exact-trip tracking without making per-vehicle requests for alternatives.
+        covered={t["id"] for segment in segments for t in segment["trips"]}
+        for target in targets:
+            tid=target["tripId"]
+            if tid not in wanted or tid in covered or utc_epoch(target["start"])>now+1800: continue
+            try:
+                raw=await self.request(session,"Transitous","https://api.transitous.org/api/v6/trip",
+                    {"tripId":tid,"detailedLegs":"true","joinInterlinedLegs":"false"})
+                row=exact_trip_segments(raw,tid,now,now+155)
+                if row["state"]=="cancelled":
+                    cancelled.add(tid); wanted.pop(tid,None); continue
+                for segment in row["segments"]:
+                    for t in segment["trips"]: t.update(wanted[tid])
+                    segments.append(segment)
+            except ProviderUnavailable as error:
+                if error.code=="quota": raise
+                missing+=1
+        unique={}
+        for segment in segments:
+            key=(segment["departure"],segment["arrival"],tuple(t["id"] for t in segment["trips"]))
+            unique[key]=segment
+        return {"segments":list(unique.values()),"trips":[{"id":tid,**row} for tid,row in wanted.items()],
+                "fetchedAt":now*1000,"validUntil":(now+155)*1000,"positionKind":"estimated","refreshSeconds":120,
+                "cancelled":len(cancelled & {t["tripId"] for t in targets}),"partial":bool(missing)}
 
     async def live_trips(self, session, sw, ne, zoom, uid):
         now=time.time()
@@ -707,6 +833,16 @@ class Maps:
                     stops=payload.get("stops",False)
                     if type(stops) is not bool: raise web.HTTPBadRequest()
                     return web.json_response({"results":await self.search(session,q.strip(),near,stops)})
+                if action=="route_fleet":
+                    try: targets=fleet_targets(payload)
+                    except (ValueError,TypeError,KeyError,AttributeError): raise web.HTTPBadRequest() from None
+                    try:
+                        live=await self.route_fleet(session,targets,uid)
+                        return web.json_response({"live":live,"providers":self.quota.status()})
+                    except ProviderUnavailable as error:
+                        return web.json_response({"error":{"provider":"Transitous","code":error.code,"status":error.status},"providers":self.quota.status()})
+                    except (KeyError,TypeError,AttributeError,ValueError): 
+                        return web.json_response({"error":{"provider":"Transitous","code":"bad_response"},"providers":self.quota.status()})
                 if action=="route_live":
                     try: ids=trip_ids(payload)
                     except (ValueError,TypeError): raise web.HTTPBadRequest() from None

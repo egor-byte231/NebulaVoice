@@ -228,6 +228,39 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trip_ids({"tripIds":["a","a","b"]}),["a","b"])
         with self.assertRaises(ValueError): trip_ids({"tripIds":["a","b","c","d"]})
 
+    async def test_route_fleet_matches_all_boarding_and_exit_services(self):
+        from nebulla_maps import fleet_targets, fleet_board_matches
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        now=1766059200.0
+        stamp=lambda n:datetime.fromtimestamp(n,timezone.utc).isoformat()
+        target=fleet_targets({"targets":[{"tripId":"recommended","routeId":"tram-route","directionId":"1","mode":"TRAM",
+            "fromStopId":"A","toStopId":"B","fromPoint":[50,19],"start":stamp(now+300),"end":stamp(now+1200),"line":"8","stop":"A"}]})[0]
+        def trip(tid,**kw):
+            return {"tripId":tid,"routeId":"tram-route","directionId":"1","mode":"TRAM","realTime":True,
+                    "place":{"stopId":"A","name":"Board","departure":stamp(now+300),"scheduledDeparture":stamp(now+180)},
+                    "nextStops":[{"stopId":"B"}],**kw}
+        rows=[trip("recommended"),*[trip("alt-"+str(i)) for i in range(12)],
+              trip("reverse",directionId="0"),trip("same-number-other-line",routeId="different"),
+              trip("short-turn",nextStops=[{"stopId":"C"}]),trip("cancelled",tripCancelled=True)]
+        board={"stopTimes":rows}
+        matched=fleet_board_matches(board,target,now)
+        self.assertEqual(len(matched),13)
+        self.assertTrue(matched["recommended"]["recommended"])
+        self.assertEqual(matched["alt-0"]["boardingDelay"],2)
+        raw={"mode":"TRAM","departure":stamp(now-10),"arrival":stamp(now+120),"polyline":"_p~iF~ps|U_ulLnnqC_mqNvxq`@"}
+        map_data=[{**raw,"trips":[{"tripId":t["tripId"],"displayName":"8"}]} for t in rows]
+        maps=Maps(None);calls=[]
+        async def request(session,provider,url,params,cost=1):
+            calls.append(url)
+            return board if url.endswith("/stoptimes") else map_data
+        maps.request=request
+        with patch("nebulla_maps.time.time",return_value=now):
+            out=await maps.route_fleet(None,[target],1)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(out["segments"]),13)
+        self.assertEqual({t["id"] for seg in out["segments"] for t in seg["trips"]},set(matched))
+
     async def test_selected_route_trip_cache(self):
         maps=Maps(None)
         calls=[]
