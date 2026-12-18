@@ -33,15 +33,69 @@ def check(status):
     if status in (402,429):
         raise Problem("Ліміт або квота HF. Зупинено без платного повтору.")
     if status != 200:
-        raise Problem(f"HF повернув HTTP {status}. Перевір /hfcheck пізніше.")
+        raise Problem("Запит HF завершився помилкою.")
+
+
+def error_detail(raw):
+    """Extract only the public message, never dump response objects or HTML."""
+    def message(value, depth=0):
+        if depth>5:
+            return ""
+        if isinstance(value,str):
+            return value.strip()
+        if isinstance(value,dict):
+            for field in ("message","error","detail","msg","description","reason","errors"):
+                item=message(value.get(field),depth+1)
+                if item:
+                    return item
+        if isinstance(value,list):
+            return " ".join(message(v,depth+1) for v in value[:3]).strip()
+        return ""
+
+    text=raw[:8192].decode("utf-8","replace").strip()
+    try:
+        text=message(json.loads(text))
+    except (ValueError,RecursionError):
+        if text.startswith(("{","[",'"')):
+            return ""
+    if not text or text.startswith("<"):
+        return ""
+    for name in ("HF_TOKEN","BOT_TOKEN"):
+        secret=os.getenv(name,"").strip()
+        if secret:
+            text=text.replace(secret,"[приховано]")
+    text=re.sub(r"(?i)(?:https?://|www\.|data:)[^\s]+","[посилання]",text)
+    text=re.sub(r"(?i)\b(?:bearer\s+|hf_|\d{6,}:)[\w.~-]+","[приховано]",text)
+    text=re.sub(r"(?i)\b(?:authorization|token|api[_-]?key|cookie|password)\s*[:=].*","[приховано]",text)
+    return " ".join(text.split())[:600]
+
+
+def service_error(stage,raw):
+    detail=error_detail(raw)
+    return Problem(stage+("\nHF: "+detail if detail else "\nHF не надав опису помилки."))
+
+
+async def check_response(r,stage):
+    if r.status==200:
+        return
+    try:
+        async with asyncio.timeout(4):
+            body=await r.content.readexactly(8192)
+    except asyncio.IncompleteReadError as exc:
+        body=exc.partial
+    except (aiohttp.ClientError,TimeoutError):
+        body=b""
+    try:
+        check(r.status)
+    except Problem as exc:
+        raise service_error(f"{stage} · HTTP {r.status} · {exc}",body) from None
 
 
 async def get_info(session,url,label,headers=None):
     try:
         kwargs={"headers":headers} if headers else {}
         async with session.get(url,allow_redirects=False,**kwargs) as r:
-            if r.status!=200:
-                raise Problem(f"{label} — HTTP {r.status}." + (" Сервіс тимчасово недоступний." if r.status==503 else ""))
+            await check_response(r,label)
             return await r.json()
     except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
         raise Problem(f"{label} — {type(exc).__name__}.") from None
@@ -95,12 +149,16 @@ async def report(session):
 
 def decode_sse(raw,wan=False):
     for block in raw.replace(b"\r\n",b"\n").split(b"\n\n"):
-        if b"event: error" in block:
-            if b"quota" in block.lower():
-                raise Problem("Квота ZeroGPU вичерпана. Спробуй після її відновлення.")
-            raise Problem("Space не завершив генерацію. Перевір квоту та стан сервісу.")
-        if b"event: complete" in block:
-            data = next((x[5:] for x in block.splitlines() if x.startswith(b"data:")),b"")
+        lines=block.splitlines()
+        event=next((x[6:].strip() for x in lines if x.startswith(b"event:")),b"")
+        if event not in (b"error",b"complete"):
+            continue
+        data=b"\n".join(x[5:].lstrip() for x in lines if x.startswith(b"data:"))
+        if event==b"error":
+            raise service_error("Генерація · Gradio event: error",data)
+        if event==b"complete":
+            if data.lstrip().startswith(b"{"):
+                raise service_error("Генерація · неочікувана відповідь HF",data)
             result=json.loads(data)[0]
             if wan:
                 file=result.get("video",result)
@@ -130,19 +188,20 @@ async def generate(session,url,headers,photo,prompt):
         form=aiohttp.FormData()
         form.add_field("files",photo,filename="image."+ext,content_type=mime)
         async with session.post(api+"/upload",data=form,headers=headers,allow_redirects=False) as r:
-            check(r.status)
+            await check_response(r,"Завантаження фото")
             path=(await r.json())[0]
         if not isinstance(path,str) or not path.startswith("/tmp/") or ".." in path:
             raise Problem("Некоректна відповідь завантаження Wan.")
         image={"path":path,"orig_name":"image."+ext,"meta":{"_type":"gradio.FileData"}}
         inputs=[image,prompt,4,inputs[2],5,1,1,42,True]
     async with session.post(url,json={"data":inputs},headers=headers,allow_redirects=False) as r:
-        check(r.status)
-        job=(await r.json()).get("event_id","")
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",job):
-            raise Problem("HF не підтвердив запуск.")
+        await check_response(r,"Запуск генерації")
+        response=await r.json()
+        job=response.get("event_id","") if isinstance(response,dict) else ""
+        if not isinstance(job,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",job):
+            raise service_error("HF не підтвердив запуск.",json.dumps(response,ensure_ascii=False).encode())
     async with session.get(url+"/"+job,headers=headers,allow_redirects=False) as r:
-        check(r.status)
+        await check_response(r,"Очікування відео")
         raw=bytearray()
         async for part in r.content.iter_chunked(65536):
             raw.extend(part)
@@ -152,7 +211,7 @@ async def generate(session,url,headers,photo,prompt):
     if not wan:
         return result
     async with session.get(api+"/file="+result,headers=headers,allow_redirects=False) as r:
-        check(r.status)
+        await check_response(r,"Завантаження MP4")
         video=bytearray()
         async for part in r.content.iter_chunked(65536):
             video.extend(part)
@@ -375,7 +434,7 @@ def register(dp,owner):
                 await track(status,message.bot.send_animation(owner,FSInputFile(draft),caption=key,reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons])),label+"3/3 · MP4 на VPS · Надсилання")
                 await status.edit_text(label+"100% · Чернетку збережено на VPS. Натисни «Затвердити», щоб активувати відео.")
             except Problem as exc:
-                await status.edit_text(label+str(exc))
+                await status.edit_text(label+str(exc),parse_mode=None,disable_web_page_preview=True)
             except TimeoutError:
                 await status.edit_text(label+"Час очікування минув. Перевір /hfcheck. Повторний запит не надсилався.")
             except Exception as exc:

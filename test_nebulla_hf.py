@@ -192,3 +192,26 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             for draft in drafts:
                 self.assertEqual(draft.read_bytes(),draft.stem.split('-')[0].encode()+b'\x01')
                 self.assertTrue(draft.with_suffix('.jpg').exists())
+
+    def test_space_details(self):
+        for value in ('GPU quota exceeded. Retry in 02:15',{'error':{'message':'Retry in 02:15'}}):
+            raw=b'event:error\r\ndata: '+json.dumps(value).encode()+b'\r\n\r\n'
+            with self.assertRaisesRegex(hf.Problem,'Retry in 02:15'):
+                hf.decode_sse(raw,True)
+        with self.assertRaisesRegex(hf.Problem,'не надав опису'):
+            hf.decode_sse(b'event: error\ndata: null\n\n',True)
+
+    def test_hide_secrets(self):
+        raw=b'{"error":"GPU busy hf_secret https://example.com/private?sig=abc Bearer privateKey token=hidden","trace":"stack"}'
+        self.assertEqual(hf.error_detail(raw),'GPU busy [приховано] [посилання] [приховано] [приховано]')
+        self.assertEqual(hf.error_detail(b'<html>502</html>'),'')
+        self.assertLessEqual(len(hf.error_detail(b'x'*9000)),600)
+
+    async def test_http_details(self):
+        r=AsyncMock()
+        r.status=429
+        r.content.readexactly.side_effect=asyncio.IncompleteReadError(b'{"detail":"Try again in 39s"}',8192)
+        with self.assertRaises(hf.Problem) as seen:
+            await hf.check_response(r,'Wan')
+        self.assertIn('Wan · HTTP 429',str(seen.exception))
+        self.assertIn('Try again in 39s',str(seen.exception))
