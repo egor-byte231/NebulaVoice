@@ -1,6 +1,7 @@
 """Owner-only Nebulla Maps prototype: external routing, no local transit engine."""
 import asyncio
 import hmac
+import logging
 import os
 import re
 import sqlite3
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import aiohttp
 from aiohttp import web
 
+LOG = logging.getLogger(__name__)
 LIMITS = {"HERE": 1000, "Transitous": 720}
 HERE_MODES = {"tram": ("lightRail",), "bus": ("bus", "busRapid", "privateBus"),
               "metro": ("subway",), "train": ("highSpeedTrain", "intercityTrain",
@@ -139,7 +141,10 @@ class Quotas:
 
 
 class ProviderUnavailable(Exception):
-    pass
+    def __init__(self, code="unavailable", status=None):
+        super().__init__(code)
+        self.code = code
+        self.status = status
 
 
 def point(value):
@@ -335,24 +340,38 @@ class Maps:
 
     async def request(self, session, provider, url, params, cost=1):
         if not configured(provider):
-            raise ProviderUnavailable()
+            raise ProviderUnavailable("not_configured")
         if not self.quota.reserve(provider,cost):
-            raise ProviderUnavailable()
-        headers={"User-Agent":f"NebullaMaps/0.2 ({contact()})"} if provider=="Transitous" else {}
+            raise ProviderUnavailable("quota")
+        operation=url.rsplit("/",1)[-1]
+        headers={"User-Agent":f"NebullaMaps/0.3 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
-                if response.status==429:
-                    try: delay=max(60,min(WINDOW,int(response.headers.get("Retry-After",WINDOW))))
-                    except ValueError: delay=WINDOW
-                    self.quota.block(provider,delay)
-                    raise ProviderUnavailable()
-                if response.status in (401,403):
-                    self.quota.block(provider,3600)
-                if response.status!=200:
-                    raise ProviderUnavailable()
+                status=response.status
+                if status!=200:
+                    # Do not log addresses, coordinates, keys, or upstream response bodies.
+                    LOG.warning("Nebulla Maps upstream provider=%s operation=%s HTTP=%s",provider,operation,status)
+                    if status==429:
+                        try: delay=max(60,min(WINDOW,int(response.headers.get("Retry-After",WINDOW))))
+                        except ValueError: delay=WINDOW
+                        self.quota.block(provider,delay)
+                        raise ProviderUnavailable("quota",status)
+                    if status in (401,403):
+                        self.quota.block(provider,3600)
+                        raise ProviderUnavailable("denied",status)
+                    if status in (400,422):
+                        raise ProviderUnavailable("bad_request",status)
+                    raise ProviderUnavailable("upstream",status)
                 return await response.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            raise ProviderUnavailable() from None
+        except asyncio.TimeoutError:
+            LOG.warning("Nebulla Maps upstream timeout provider=%s operation=%s",provider,operation)
+            raise ProviderUnavailable("timeout") from None
+        except (aiohttp.ContentTypeError, ValueError):
+            LOG.warning("Nebulla Maps invalid response provider=%s operation=%s",provider,operation)
+            raise ProviderUnavailable("bad_response") from None
+        except aiohttp.ClientError:
+            LOG.warning("Nebulla Maps upstream network error provider=%s operation=%s",provider,operation)
+            raise ProviderUnavailable("network") from None
 
     async def search(self, session, text, near=None, stops=False):
         # No autocomplete polling. Only explicit search requests.
@@ -374,7 +393,7 @@ class Maps:
                 continue
         return []
 
-    async def route(self, session, a, b, mode, options=None):
+    async def route(self, session, a, b, mode, options=None, diagnostics=None):
         options=options or {}
         for provider in ("HERE","Transitous"):
             try:
@@ -388,9 +407,9 @@ class Maps:
                     result=here_result(await self.request(session,provider,"https://transit.router.hereapi.com/v8/routes",params),mode)
                 elif provider=="Transitous":
                     params={"fromPlace":coordinates(a),"toPlace":coordinates(b),"directModes":"","detailedLegs":"true",
-                            "maxItineraries":"4"}
+                            "numItineraries":"3","maxItineraries":"4"}
                     if mode in DIRECT_MODES:
-                        params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime="7200")
+                        params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime="18000" if mode=="car" else "7200")
                     elif mode!="transit":
                         params["transitModes"]=",".join(MOTIS_MODES[mode])
                     for k,v in options.items():
@@ -398,7 +417,16 @@ class Maps:
                     routes=motis_results(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params),mode,options)
                     result={**routes[0],"alternatives":routes[1:]} if routes else None
                 if result: return result
-            except (ProviderUnavailable, KeyError, TypeError, ValueError, IndexError, AttributeError):
+                if diagnostics is not None:
+                    diagnostics.append({"provider":provider,"code":"no_route"})
+            except ProviderUnavailable as error:
+                if diagnostics is not None:
+                    diagnostics.append({"provider":provider,"code":error.code,"status":error.status})
+                continue
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+                LOG.warning("Nebulla Maps response parsing failed provider=%s type=%s",provider,type(error).__name__)
+                if diagnostics is not None:
+                    diagnostics.append({"provider":provider,"code":"bad_response"})
                 continue
         return None
 
@@ -428,7 +456,7 @@ class Maps:
         self.last={u:t for u,t in self.last.items() if now-t<3600}
         self.last[uid]=now
         async with self.lock:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25 if action=="route" else 12)) as session:
                 if action=="search":
                     q=payload.get("query")
                     if not isinstance(q,str) or not 3<=len(q.strip())<=200: raise web.HTTPBadRequest()
@@ -445,7 +473,14 @@ class Maps:
                         if mode not in MODES: raise ValueError()
                         options=route_options(payload)
                     except (ValueError,TypeError): raise web.HTTPBadRequest() from None
-                    return web.json_response({"route":await self.route(session,a,b,mode,options),"providers":self.quota.status()})
+                    diagnostics=[]
+                    route=await self.route(session,a,b,mode,options,diagnostics)
+                    # Prefer the actually configured provider's error over an intentionally disabled fallback.
+                    relevant=[d for d in diagnostics if d["code"]!="not_configured"]
+                    error=next((d for d in relevant if d["code"]!="no_route"),None)
+                    if not error and relevant: error=relevant[-1]
+                    if not error and diagnostics: error=diagnostics[-1]
+                    return web.json_response({"route":route,"providers":self.quota.status(),"error":error if not route else None})
                 raise web.HTTPBadRequest()
 
 

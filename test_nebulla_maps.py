@@ -92,6 +92,8 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
             if provider=="HERE": raise ProviderUnavailable()
             if provider=="Transitous":
                 self.assertEqual(params["transitModes"],"TRAM")
+                self.assertEqual(params["numItineraries"],"3")
+                self.assertLessEqual(int(params["numItineraries"]),int(params["maxItineraries"]))
                 return {"itineraries":[{"legs":[{"mode":"TRAM"}]}]}
             self.fail("unfiltered routing")
         maps.request=request
@@ -110,10 +112,41 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provider,"Transitous")
             self.assertEqual(params["transitModes"],"")
             self.assertEqual(params["directModes"],"BIKE")
+            self.assertLessEqual(int(params["numItineraries"]),int(params["maxItineraries"]))
             return {"direct":[{"legs":[{"mode":"BIKE"}],"duration":300}]}
         maps.request=request
         r=await maps.route(None,[50,19],[50.1,19.1],"bike")
         self.assertEqual(r["duration"],300)
+
+    async def test_route_error_not_hidden_as_no_route(self):
+        maps=Maps(None)
+        errors=[]
+        async def request(session,provider,url,params,cost=1):
+            if provider=="HERE": raise ProviderUnavailable("not_configured")
+            raise ProviderUnavailable("bad_request",400)
+        maps.request=request
+        self.assertIsNone(await maps.route(None,[50,19],[50.1,19.1],"tram",diagnostics=errors))
+        self.assertIn({"provider":"Transitous","code":"bad_request","status":400},errors)
+        errors=[]
+        async def empty(session,provider,url,params,cost=1):
+            if provider=="HERE": raise ProviderUnavailable("not_configured")
+            return {"itineraries":[]}
+        maps.request=empty
+        self.assertIsNone(await maps.route(None,[50,19],[50.1,19.1],"tram",diagnostics=errors))
+        self.assertIn({"provider":"Transitous","code":"no_route"},errors)
+
+    async def test_intercity_car_request(self):
+        maps=Maps(None)
+        async def request(session,provider,url,params,cost=1):
+            self.assertEqual(provider,"Transitous")
+            self.assertEqual(params["directModes"],"CAR")
+            self.assertEqual(params["transitModes"],"")
+            self.assertGreaterEqual(int(params["maxDirectTime"]),14400)
+            self.assertLessEqual(int(params["numItineraries"]),int(params["maxItineraries"]))
+            return {"direct":[{"legs":[{"mode":"CAR"}],"duration":9500}]}
+        maps.request=request
+        r=await maps.route(None,[50,19],[52,21],"car")
+        self.assertEqual(r["duration"],9500)
 
     async def test_stop_search(self):
         maps=Maps(None)
