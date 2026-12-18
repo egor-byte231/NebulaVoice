@@ -21,9 +21,9 @@ HERE_MODES = {"tram": ("lightRail",), "bus": ("bus", "busRapid", "privateBus"),
               "interRegionalTrain", "regionalTrain", "cityTrain")}
 MOTIS_MODES = {"tram": ("TRAM",), "bus": ("BUS", "COACH"), "metro": ("SUBWAY",),
                "train": ("HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL",
-                         "REGIONAL_RAIL", "SUBURBAN")}
+                         "REGIONAL_RAIL", "REGIONAL_FAST_RAIL", "SUBURBAN")}
 DIRECT_MODES = {"walk": "WALK", "bike": "BIKE", "car": "CAR"}
-MODES = {"transit", *HERE_MODES, *DIRECT_MODES}
+MODES = {"overview", "transit", *HERE_MODES, *DIRECT_MODES}
 WINDOW = 86400
 TOKEN_RE = re.compile(r"maps_([1-9][0-9]{0,15})_([1-9][0-9]{0,15})_([0-9]{10})_([0-9a-f]{16})")
 
@@ -247,6 +247,16 @@ def here_result(data, mode):
 def route_options(payload):
     options = {}
     value = payload.get("time")
+    local = payload.get("localTime")
+    if local is not None:
+        if value is not None or not isinstance(local,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}",local):
+            raise ValueError("invalid Kyiv time")
+        naive=datetime.fromisoformat(local)
+        kyiv=ZoneInfo("Europe/Kyiv")
+        dt=naive.replace(tzinfo=kyiv)
+        if dt.astimezone(timezone.utc).astimezone(kyiv).replace(tzinfo=None)!=naive:
+            raise ValueError("nonexistent Kyiv time")
+        value=dt.isoformat()
     if value is not None:
         if not isinstance(value, str) or len(value) > 40:
             raise ValueError("invalid trip time")
@@ -294,7 +304,8 @@ def motis_results(data, mode, options=None):
                 s.get("mode") not in (target,"WALK") for s in source
             ):
                 continue
-        elif not actual or (mode!="transit" and not all(m in MOTIS_MODES[mode] for m in actual)):
+        elif not actual or (mode=="train" and not any(m in MOTIS_MODES["train"] for m in actual)) or (
+                mode not in ("transit","train") and not all(m in MOTIS_MODES[mode] for m in actual)):
             continue
         transfers=journey.get("transfers")
         if (options or {}).get("maxTransfers") is not None and not direct:
@@ -324,7 +335,7 @@ def motis_results(data, mode, options=None):
                         "start":legs[0]["start"] or journey.get("startTime"),
                         "end":legs[-1]["end"] or journey.get("endTime"),
                         "transfers":transfers})
-        if len(results)>=4:
+        if len(results)>=6:
             break
     return results
 
@@ -348,7 +359,7 @@ class Maps:
         if not self.quota.reserve(provider,cost):
             raise ProviderUnavailable("quota")
         operation=url.rsplit("/",1)[-1]
-        headers={"User-Agent":f"NebullaMaps/0.4 ({contact()})"} if provider=="Transitous" else {}
+        headers={"User-Agent":f"NebullaMaps/0.5 ({contact()})"} if provider=="Transitous" else {}
         try:
             async with session.get(url,params=params,headers=headers,allow_redirects=False) as response:
                 status=response.status
@@ -403,7 +414,7 @@ class Maps:
             try:
                 if provider=="HERE":
                     # Preserve strict options: never silently ignore a scheduled trip or switch mode.
-                    if mode in DIRECT_MODES or options:
+                    if mode in DIRECT_MODES or mode in ("overview","train") or options:
                         continue
                     params={"origin":coordinates(a),"destination":coordinates(b),"return":"polyline,travelSummary",
                             "alternatives":2,"apiKey":os.getenv("NEBULLA_MAPS_HERE_KEY")}
@@ -412,17 +423,32 @@ class Maps:
                 elif provider=="Transitous":
                     params={"fromPlace":coordinates(a),"toPlace":coordinates(b),"directModes":"","detailedLegs":"true",
                             "numItineraries":"3","maxItineraries":"4"}
-                    if mode in DIRECT_MODES:
+                    if mode=="overview":
+                        params.update(directModes="WALK,BIKE,CAR",maxDirectTime="18000",maxPreTransitTime="900",maxPostTransitTime="900",numItineraries="4",maxItineraries="6",detailedTransfers="true")
+                    elif mode in DIRECT_MODES:
                         params.update(transitModes="",directModes=DIRECT_MODES[mode],maxDirectTime={"car":"18000","bike":"21600","walk":"10800"}[mode])
                     elif mode!="transit":
-                        params["transitModes"]=",".join(MOTIS_MODES[mode])
-                        # Longer station access is essential for rail-only trips from a door address.
-                        # The provider enforces its own upper bounds; never add a different transit mode.
-                        access="3600" if mode=="train" else "1800"
-                        params.update(maxPreTransitTime=access,maxPostTransitTime=access)
+                        # For rail, allow urban feeders but require a rail leg in the normalized result.
+                        allowed=tuple(dict.fromkeys(m for modes in MOTIS_MODES.values() for m in modes)) if mode=="train" else MOTIS_MODES[mode]
+                        params["transitModes"]=",".join(allowed)
+                        access="900" if mode=="train" else "1800"
+                        params.update(maxPreTransitTime=access,maxPostTransitTime=access,detailedTransfers="true")
+                    else:
+                        params.update(maxPreTransitTime="900",maxPostTransitTime="900",detailedTransfers="true")
                     for k,v in options.items():
                         params[k]=str(v).lower() if isinstance(v,bool) else str(v)
-                    routes=motis_results(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params),mode,options)
+                    data=await self.request(session,provider,"https://api.transitous.org/api/v6/plan",params)
+                    if mode=="overview":
+                        routes=motis_results(data,"transit",options)
+                        for direct_mode in DIRECT_MODES:
+                            routes.extend(motis_results(data,direct_mode,options))
+                    else:
+                        routes=motis_results(data,mode,options)
+                        if mode=="train" and not routes:
+                            # If faster non-rail results hide train alternatives, try nearby rail stations
+                            # without silently extending walking access beyond fifteen minutes.
+                            rail_params={**params,"transitModes":",".join(MOTIS_MODES["train"])}
+                            routes=motis_results(await self.request(session,provider,"https://api.transitous.org/api/v6/plan",rail_params),mode,options)
                     result={**routes[0],"alternatives":routes[1:]} if routes else None
                 if result: return result
                 if diagnostics is not None:

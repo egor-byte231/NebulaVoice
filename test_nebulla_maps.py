@@ -122,15 +122,46 @@ class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
         maps=Maps(None)
         async def request(session,provider,url,params,cost=1):
             if provider=="HERE": raise ProviderUnavailable("not_configured")
-            self.assertEqual(params["maxPreTransitTime"],"3600")
-            self.assertEqual(params["maxPostTransitTime"],"3600")
+            self.assertEqual(params["maxPreTransitTime"],"900")
+            self.assertEqual(params["maxPostTransitTime"],"900")
             self.assertIn("HIGHSPEED_RAIL",params["transitModes"])
+            self.assertIn("TRAM",params["transitModes"])
+            self.assertIn("BUS",params["transitModes"])
             return {"itineraries":[{"legs":[{"mode":"WALK","duration":120},
-                {"mode":"HIGHSPEED_RAIL","duration":7200,"from":{"lat":50,"lon":19}}]}]}
+                {"mode":"TRAM","duration":600},{"mode":"HIGHSPEED_RAIL","duration":7200,"from":{"lat":50,"lon":19}}]}]}
         maps.request=request
         r=await maps.route(None,[50,19],[52,21],"train")
         self.assertEqual(r["legs"][0]["duration"],120)
-        self.assertEqual(r["legs"][1]["fromPoint"],[50,19])
+        self.assertEqual(r["legs"][2]["fromPoint"],[50,19])
+
+    async def test_overview_mixed_and_direct_one_request(self):
+        maps=Maps(None)
+        calls=[]
+        async def request(session,provider,url,params,cost=1):
+            calls.append(provider)
+            self.assertEqual(params["directModes"],"WALK,BIKE,CAR")
+            self.assertEqual(params["maxPreTransitTime"],"900")
+            return {"itineraries":[{"duration":400,"legs":[{"mode":"BUS"},{"mode":"HIGHSPEED_RAIL"}]}],
+                    "direct":[{"duration":100,"legs":[{"mode":"CAR"}]},
+                              {"duration":800,"legs":[{"mode":"WALK"}]}]}
+        maps.request=request
+        r=await maps.route(None,[50,19],[52,21],"overview")
+        self.assertEqual(calls,["Transitous"])
+        self.assertEqual([x["mode"] for x in r["legs"]],["BUS","HIGHSPEED_RAIL"])
+        self.assertEqual({x["legs"][0]["mode"] for x in r["alternatives"]},{"CAR","WALK"})
+
+    def test_train_requires_rail_and_allows_feeders(self):
+        data={"itineraries":[{"legs":[{"mode":"BUS"}]},
+              {"legs":[{"mode":"TRAM"},{"mode":"WALK"},{"mode":"HIGHSPEED_RAIL"},{"mode":"BUS"}]}]}
+        self.assertEqual(len(motis_results(data,"train")),1)
+        self.assertEqual(len(motis_results(data,"tram")),0)
+
+    def test_kyiv_departure_input(self):
+        from datetime import datetime, timezone, timedelta
+        from zoneinfo import ZoneInfo
+        dt=(datetime.now(timezone.utc)+timedelta(days=1)).replace(second=0,microsecond=0)
+        local=dt.astimezone(ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%dT%H:%M")
+        self.assertEqual(route_options({"localTime":local,"arriveBy":True})["time"],dt.isoformat())
 
     async def test_route_error_not_hidden_as_no_route(self):
         maps=Maps(None)
