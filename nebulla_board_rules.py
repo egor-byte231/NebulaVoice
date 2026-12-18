@@ -212,15 +212,18 @@ def act(s,aid):
         while bj_total(s['hands'][1])<17:s['hands'][1].append(s['deck'].pop())
         x,y=map(bj_total,s['hands']);done(s,0 if y>21 or x>y else 1 if x<y else 2,'Підрахунок очок');return
     if g=='poker':
+        # Public action events never include hole cards or the shuffled deck.
+        event={'seq':s['moves'],'actor':p,'kind':aid,'board_before':len(s['board'])}
+        trail=s.setdefault('poker_events',[]);trail.append(event);del trail[:-24]
         if aid=='fold':done(s,o,'Пас');return
         due=max(s['bets'])-s['bets'][p]; inc=due+(4 if s['street']<2 else 8) if aid=='raise' else due if aid=='call' else 0
-        s['bets'][p]+=inc;s['paid'][p]+=inc;s['pot']+=inc
+        event['chips']=inc;s['bets'][p]+=inc;s['paid'][p]+=inc;s['pot']+=inc
         if aid=='raise':s['raises']+=1;s['acted']=1
         else:s['acted']+=1
         if s['acted']>=2 and s['bets'][0]==s['bets'][1]:
             if s['street']==3:
                 x,y=[poker_hand(h+s['board']) for h in s['hands']];done(s,0 if x>y else 1 if x<y else 2,'Розкриття карт');return
-            s['street']+=1;s['deck'].pop();s['board'].extend(s['deck'].pop() for _ in range(3 if s['street']==1 else 1));s.update(bets=[0,0],acted=0,raises=0,turn=1)
+            s['street']+=1;s['deck'].pop();s['board'].extend(s['deck'].pop() for _ in range(3 if s['street']==1 else 1));event['board_after']=len(s['board']);s.update(bets=[0,0],acted=0,raises=0,turn=1)
         else:s['turn']=o
         return
     if g=='durak':
@@ -313,7 +316,7 @@ def public(s,p):
     if g in ('poker','blackjack','durak','domino'):
         v.update(hand=s['hands'][p],opponent_count=len(s['hands'][o]),deck_count=len(s['deck']))
         if g=='blackjack':v['opponent']=s['hands'][o] if s['winner'] is not None else s['hands'][o][:1];v['total']=bj_total(v['hand']);v['opponent_total']=bj_total(v['opponent'])
-        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [])
+        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [],events=s.get('poker_events',[]))
         if g=='durak':v.update(table=s['table'],trump=s['trump'],attacker=s['attacker'],phase=s['phase'],taken=s['taken'])
         if g=='domino':v['chain']=s['chain']
     elif g=='chess':

@@ -92,5 +92,15 @@ def install_board_routes(app,mini):
             elif r['mode']=='bot' and s['winner'] is None and s['turn']==1:
                 run_bot(s);r=await save(q,r,s,now)
             return reply(await result(q,r,uid))
+    async def poker_asset(request):
+        name=request.match_info['name']
+        if name=='nebulla_poker3d.js':
+            path=Path(__file__).with_name(name)
+        elif name in {'three.module.min.js','three.core.min.js','GLTFLoader.js','BufferGeometryUtils.js','SkeletonUtils.js','daniel.glb','NOTICE.txt'}:
+            path=Path(__file__).with_name('nebulla_3d_assets')/name
+        else:raise web.HTTPNotFound()
+        if not path.is_file():raise web.HTTPNotFound()
+        return web.FileResponse(path,headers={'Cache-Control':'public, max-age=86400' if name!='nebulla_poker3d.js' else 'no-cache','X-Content-Type-Options':'nosniff'})
+    app.router.add_get('/social/board/3d/{name}',poker_asset)
     app.router.add_get('/social/board',page)
     app.router.add_post('/social/board/api',api)
