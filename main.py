@@ -5363,8 +5363,37 @@ def music_stats_view(period):
     return '\n'.join(lines), keyboard
 
 
+import owner_vosk
+
+
+async def owner_vosk_action(c):
+    value = c.data.split(':')[2] if c.data.count(':') == 2 else None
+    warning = ''
+    try:
+        lang = owner_vosk.preference(db, OWNER, value)
+    except ValueError as exc:
+        warning = str(exc) + '\n\n'
+        lang = owner_vosk.preference(db, OWNER)
+    rows = []
+    for code, (name, _, _) in owner_vosk.PACKS.items():
+        label = ('✓ ' if lang == code else '') + name
+        if not owner_vosk.ready(code):
+            label += ' · не встановлено'
+        rows.append([InlineKeyboardButton(text=label, callback_data='owner:vosk:' + code)])
+    rows.append([InlineKeyboardButton(text=('✓ ' if lang == 'off' else '') + 'Вимкнути Vosk', callback_data='owner:vosk:off')])
+    rows.append([InlineKeyboardButton(text='Назад', callback_data='owner:back')])
+    current = owner_vosk.PACKS[lang][0] if lang in owner_vosk.PACKS else 'вимкнено'
+    body = (warning + '🎙 Vosk · ' + current + '\n\nВибери мову, щоб увімкнути Vosk для голосових і кружечків у твоєму приватному чаті з ботом. '
+            'У групах діє звичайний режим. Якщо Vosk не спрацює, аудіо не піде до іншого розпізнавача.')
+    try:
+        await c.message.edit_text(body, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            raise
+
+
 def owner_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='🛡 SmartMod / Inferway',callback_data='owner:smartmod')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🗣 Статистика озвучок',callback_data='owner:tts')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')], [InlineKeyboardButton(text='🌙 Графік запитань',callback_data='owner:questions')],[InlineKeyboardButton(text='⏸ Вимкнути' if enabled() else '▶️ Увімкнути',callback_data='owner:toggle')],[InlineKeyboardButton(text='🖥 Стан серверів',callback_data='owner:server')],[InlineKeyboardButton(text='📊 Статистика',callback_data='owner:stats')],[InlineKeyboardButton(text='🤖 Статистика текстового ШІ',callback_data='owner:ai')],[InlineKeyboardButton(text='🛡 SmartMod / Inferway',callback_data='owner:smartmod')],[InlineKeyboardButton(text='📝 Якість чернеток',callback_data='owner:drafts:0')],[InlineKeyboardButton(text='⚙️ Слоти тексту VPS',callback_data='owner:slots')],[InlineKeyboardButton(text='🎙 Vosk · лише для мене',callback_data='owner:vosk')],[InlineKeyboardButton(text='🎙 Слоти аудіо VPS',callback_data='owner:audiohost')],[InlineKeyboardButton(text='📈 Загальна статистика',callback_data='owner:overview')],[InlineKeyboardButton(text='🎵 Статистика музики',callback_data='owner:music:today')],[InlineKeyboardButton(text='🗣 Статистика озвучок',callback_data='owner:tts')],[InlineKeyboardButton(text='🟢 Режим розробки: ON' if development_enabled() else '🔴 Режим розробки: OFF',callback_data='owner:development')],[InlineKeyboardButton(text='🧪 Режим тестування: ON' if testing_enabled() else '🧪 Режим тестування: OFF',callback_data='owner:testing')],[InlineKeyboardButton(text='🔄 Обнулити мій ліміт',callback_data='owner:reset_limit')]]+([[InlineKeyboardButton(text='🎙 Тест аудіо',callback_data='owner:testmenu:audio')],[InlineKeyboardButton(text='💬 Тест тексту',callback_data='owner:testmenu:text')],[InlineKeyboardButton(text='⚡ Тест навантаження',callback_data='owner:load')]] if testing_enabled() else []))
 error_alert_times={}
 def error_message_source(m):
     chat=m.chat
@@ -5472,6 +5501,7 @@ async def owner_action(c:CallbackQuery):
         broadcast_draft={'nonce':secrets.token_hex(8),'stage':'writing'}
         return await c.message.answer('📢 Надішли текст, фото, відео, GIF або аудіо з підписом.\n\nКлікабельний текст: [link=https://example.com, tekst=Назва]',reply_markup=broadcast_keyboard('writing',broadcast_draft['nonce']))
     if c.data=='owner:questions' or c.data.startswith('owner:questions:'): return await question_settings_action(c)
+    if c.data=='owner:vosk' or c.data.startswith('owner:vosk:'): return await owner_vosk_action(c)
     if c.data=='owner:audiohost' or c.data.startswith('owner:audiohost:'): return await audio_settings_action(c)
     if c.data=='owner:slots' or c.data.startswith('owner:slots:'): return await azure_slots_action(c,'text')
     if c.data.startswith('owner:music:'):
@@ -5747,6 +5777,15 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
         else:
             p=local_media
         original=p
+        vosk_lang = owner_vosk.route(db, OWNER, m) if local_media is None else None
+        if vosk_lang:
+            try:
+                result = await owner_vosk.transcribe(vosk_lang, p)
+            except Exception as exc:
+                failures.append(('Vosk', exc))
+                return await status.edit_text('⚠️ Vosk не спрацював. Перевір модель у /owner. Аудіо не передано іншому розпізнавачу.')
+            selected.append('Vosk · ' + vosk_lang)
+            return await deliver_transcript(m, status, result or UNRECOGNIZABLE_AUDIO, voice_question=result)
         if await audio_has_speech(p) is False:
             return await deliver_transcript(m,status,UNRECOGNIZABLE_AUDIO)
         audio_seconds=item.duration.total_seconds() if hasattr(item.duration,'total_seconds') else item.duration
@@ -6644,7 +6683,7 @@ def owner_launch_menu():
     from aiogram.types import WebAppInfo
     if not miniapp.url: return owner_menu()
     if not miniapp.url: return owner_menu()
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))],[InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/channel-posts'))],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌌 Відкрити Owner Panel',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-panel'))],[InlineKeyboardButton(text='👥 Чати — перегляд',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/owner-chats'))],[InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url.rstrip('/')+'/channel-posts'))],[InlineKeyboardButton(text='🎙 Vosk · лише для мене',callback_data='owner:vosk')],[InlineKeyboardButton(text='Резервна панель',callback_data='owner:back')]])
 
 owner_web_load_status=''
 owner_web_load_report=[]
@@ -6671,8 +6710,8 @@ async def owner_panel_action(action, payload=None):
         data['overview']={'testing':testing_enabled(),'development':development_enabled(),'transcription':enabled(),'date':text_day()}
         return data
     if action=='owner:maps':
-        from nebulla_maps import Quotas, enabled
-        if not enabled(): return view('Nebulla Maps вимкнено.')
+        from nebulla_maps import Quotas, enabled as maps_enabled
+        if not maps_enabled(): return view('Nebulla Maps вимкнено.')
         stats=Quotas().status()
         lines=['Nebulla Maps · квоти за 24 години']
         for p in stats:
@@ -6902,7 +6941,7 @@ async def owner_panel_action(action, payload=None):
         async def ack(*args,**kwargs): return None
         await owner_action(SimpleNamespace(data=action,from_user=SimpleNamespace(id=OWNER),message=PanelMessage(),answer=ack))
         return await owner_panel_action('home')
-    if action=='owner:tts' or re.fullmatch(r'owner:(?:slots|audiohost)(?::[0-9]{1,3})?',action) or re.fullmatch(r'owner:drafts:[0-9]{1,6}',action) or (testing_enabled() and re.fullmatch(r'owner:test(?:menu:(?:audio|text)|pick:(?:audio|text):[^\n]{0,60})',action)):
+    if re.fullmatch(r'owner:vosk(?::(?:uk|ru|pl|off))?',action) or action=='owner:tts' or re.fullmatch(r'owner:(?:slots|audiohost)(?::[0-9]{1,3})?',action) or re.fullmatch(r'owner:drafts:[0-9]{1,6}',action) or (testing_enabled() and re.fullmatch(r'owner:test(?:menu:(?:audio|text)|pick:(?:audio|text):[^\n]{0,60})',action)):
         from types import SimpleNamespace
         captured={}
         class PanelCapture:

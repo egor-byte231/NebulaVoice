@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 nebulla_maps.sqlite3*
 nebulla_3d_assets/
+.vosk-models/
