@@ -9715,7 +9715,10 @@ def ai_followup_get(chat,mid):
         return (time.monotonic()+max(0,row[2]-time.time()),row[0],row[1])
     return None
 
+from transcription_intent import transcription_toggle
+
 _AI_FAMILIES={
+    'transcription':('voice','circle'),
     'punishment_defaults':('mute_seconds','ban_seconds'),
     'antiraid':('antiraid','raid_count','raid_seconds','raid_ban'),
     'captcha':('captcha','captcha_seconds'),
@@ -9805,8 +9808,7 @@ async def ai_settings_actor_allowed(bot,chat,user):
     return await is_chat_owner(bot,chat,user)
 
 def ai_settings_denied(chat):
-    from nebulla_admin_levels import enabled
-    return 'Змінювати налаштування через ШІ можуть лише адміністратори Nebulla 5 рівня.' if enabled(chat) else 'Змінювати налаштування може лише власник групи.'
+    return 'Змінювати налаштування через ШІ може лише власник групи.'
 
 async def ai_settings_batch(m,question,follow):
     from nebulla_call import is_chat_owner
@@ -9819,7 +9821,7 @@ async def ai_settings_batch(m,question,follow):
     prompt=('Extract explicit requested configuration changes from a reply to a settings report. '
             'Return JSON object {"changes": {"key": value}}. Multiple changes are allowed. '
             'Only these keys and their types/ranges are allowed: '+json.dumps({k:_AI_OPTIONS.get(k,_AI_SETTINGS_LABELS[k]) for k in keys},ensure_ascii=False)+
-            '. For mute_seconds and ban_seconds convert duration to seconds (month=30 days, year=365 days). Integer toggles use 1 or 0. Never infer unspecified settings. No moderation actions, code, or changes outside this family. '
+            '. For mute_seconds and ban_seconds convert duration to seconds (month=30 days, year=365 days). Keys voice and circle use string on or off, not integers. Integer toggles use 1 or 0. Never infer unspecified settings. No moderation actions, code, or changes outside this family. '
             'For unclear or unrelated requests return {"changes":{}}.')
     try:
         result=await ai_settings_completion(chat,[{'role':'system','content':prompt},{'role':'user','content':question[:1000]}],'classify',0,10,json_mode=True)
@@ -9827,8 +9829,17 @@ async def ai_settings_batch(m,question,follow):
     except Exception:
         changes={}
     if not isinstance(changes,dict) or not changes or any(k not in keys or not ai_settings_valid(k,v) for k,v in changes.items()):
+        if family=='transcription':
+            await m.reply('Уточни, наприклад «Вимкни транскрипцію голосових» або «Увімкни транскрипцію кружечків».')
+            return True
         await m.reply('Не вдалося розібрати параметри. Напиши конкретні значення, наприклад: поріг 7, період 10 секунд, бан увімкнено.')
         return True
+    return await ai_settings_preview_batch(m,question,follow,changes)
+
+
+async def ai_settings_preview_batch(m,question,follow,changes):
+    chat=m.chat.id
+    audio=ai_settings_family(follow)=='transcription'
     for k,v in changes.items():
         if not await ai_settings_rights(m.bot,chat,k,v):
             from smart_moderation import smartmod_rights_error
@@ -9847,7 +9858,8 @@ async def ai_settings_batch(m,question,follow):
         await m.reply('Забагато запитів. Спробуй пізніше.')
         return True
     token=secrets.token_hex(12)
-    lines=[await ai_settings_natural_intro('preview',chat,question,m.from_user.first_name),'Поки що нічого не змінено.','']
+    intro='🎙 Транскрипція в цій групі' if audio else await ai_settings_natural_intro('preview',chat,question,m.from_user.first_name)
+    lines=[intro,'Поки що нічого не змінено.','']
     lines.extend(_AI_SETTINGS_LABELS[k]+': '+ai_settings_display(k,old[k])+' → '+ai_settings_display(k,v) for k,v in changes.items())
     sent=await m.reply('\n'.join(lines),parse_mode=None,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text='✅ Підтвердити',callback_data='aiset:yes:'+token),
@@ -10040,9 +10052,20 @@ async def ai_settings_request(m,question):
     # Only explicit requests about settings are considered, never history or quoted replies.
     if m.chat.type not in ('group','supergroup','private'):
         return False
+    changes=transcription_toggle(question)
+    if changes:
+        if m.chat.type=='private':
+            await m.reply('Напиши цю команду в групі, для якої потрібно змінити транскрипцію.')
+        elif m.sender_chat or not m.from_user or m.from_user.is_bot:
+            await m.reply('Напиши від особистого профілю, щоб я міг перевірити права.')
+        elif not await ai_settings_actor_allowed(m.bot,m.chat.id,m.from_user):
+            await m.reply(ai_settings_denied(m.chat.id))
+        else:
+            return await ai_settings_preview_batch(m,question,next(iter(changes)),changes)
+        return True
     # Recognize explicit control requests even if the feature is not in the supported registry.
     subject=bool(re.search(r'мут|бан|mute|ban|заклик|призыв|калл|call|питан|вопрос|question|мафі|мафи|mafia|правд|dare|слов|words|ранков|утрен|morning|привітан|приветств|welcome|топ|top|\bрп\b|\brp\b|голос|voice|аудіо|audio|кружеч|кружок|circle|транскрип|reply|репла|відповід|ответ|налашту|настро|setting|\bші\b|\bаи\b|\bai\b|бот|bot|антиспам|антифлуд|антирайд|антирейд|captcha|капч|заявк|схваленн|одобрен|реклам|преміум|premium|ліміт|лимит|токен|модерац|адмін|админ|запрошен|приглашен|invite|фільтр|фильтр|мову|мова|язык|аватар|профіл|команд|категор|ігри|игры|гру|группа|групу|чат',question,re.I))
-    change=bool(re.search(r'вимк|увімк|включ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли|скинь|скинути|сброс|обери|вибери|выбери',question,re.I))
+    change=bool(re.search(r'вимк|увімк|ввімк|включ|виключ|выключ|відключ|отключ|дозвол|разреш|заборон|запрет|змін|измен|зроб|сдел|налашту|настро|встанов|установ|нехай|хочу|enable|disable|allow|set|change|додай|добавь|прибери|убери|видали|удали|збільш|увелич|зменш|уменьш|перестань|перенес|надсилай|присылай|тегай|закріп|закреп|скорот|скороти|продовж|продли|скинь|скинути|сброс|обери|вибери|выбери',question,re.I))
     moderation=bool(re.match(r'^\s*(?:забан\w*|бань|банити|замуть|замут\w*|заблокуй|заблокируй|кикни|кікни|вигна\w*|выгна\w*|видались|удались|вийди|выйди|покин\w*|leave|kick|ban\b|mute|перезапус\w*|restart|видай|выдай|признач|назнач|видали\s+повідомлення|удали\s+сообщение)(?:\s|[.!?]|$)',question,re.I))
     follow=None
     if m.reply_to_message and m.from_user and not m.sender_chat:
@@ -10162,8 +10185,11 @@ async def ai_settings_confirm(q:CallbackQuery):
         return await q.answer(ai_settings_denied(chat),show_alert=True)
     if _ai_settings_pending.pop(parts[2],None) is None:
         return await q.answer('Дію вже оброблено.',show_alert=True)
+    audio_batch=key=='__batch__' and ai_settings_family(question)=='transcription'
     if parts[1]=='no':
         await q.answer()
+        if audio_batch:
+            return await q.message.edit_text('Зміну транскрипції скасовано.',reply_markup=None)
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
     if key=='__command_permissions__':
         from nebulla_admin_levels import enabled, command_levels, set_command_levels, minimum_level, chat_lock
@@ -10191,6 +10217,8 @@ async def ai_settings_confirm(q:CallbackQuery):
                 return await q.answer((await smartmod_rights_error(q.bot,chat) if k.startswith('smartmod_') else None) or 'Недостатньо прав бота або цей параметр не підтримується в групі.',show_alert=True)
         if not await ai_settings_actor_allowed(q.bot,chat,q.from_user):
             return await q.answer(ai_settings_denied(chat),show_alert=True)
+        if any(ai_settings_current(chat,k)!=old[k] for k in value):
+            return await q.answer('Налаштування змінилися. Повтори запит.',show_alert=True)
         try:
             with db:
                 db.execute('CREATE TABLE IF NOT EXISTS ai_settings_audit (chat INTEGER, actor INTEGER, setting TEXT, old TEXT, new TEXT, changed REAL)')
@@ -10202,7 +10230,8 @@ async def ai_settings_confirm(q:CallbackQuery):
             logging.exception('AI settings batch failed')
             return await q.answer('Не вдалося зберегти зміни.',show_alert=True)
         await q.answer()
-        await q.message.edit_text(html.escape(await ai_settings_natural_intro('done',chat,question,q.from_user.first_name))+'\n\n<blockquote>'+html.escape(ai_settings_report(chat,question))+'</blockquote>\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode='HTML',reply_markup=None)
+        intro='✅ Налаштування транскрипції збережено.' if audio_batch else await ai_settings_natural_intro('done',chat,question,q.from_user.first_name)
+        await q.message.edit_text(html.escape(intro)+'\n\n<blockquote>'+html.escape(ai_settings_report(chat,question))+'</blockquote>\n\nЩоб змінити параметри, відповідай на це повідомлення.',parse_mode='HTML',reply_markup=None)
         ai_followup_save(chat,q.message.message_id,uid,question)
         return
     if not await ai_settings_rights(q.bot,chat,key,value):
