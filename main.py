@@ -1066,68 +1066,7 @@ async def silent_add_toggle(c:CallbackQuery):
     if previous!=active:
         await c.message.edit_reply_markup(reply_markup=silent_add_keyboard(user_id))
 
-HELP_PAGES={
-'root':('📚 Допомога Nebulla','Обери розділ нижче.'),
-'audio':('🎙 Транскрипція','Надішли голосове або відеокружечок у ЛС чи групу. Бот автоматично перетворює мовлення на текст, зберігаючи мову, сленг і суржик. Можливі помилки через шум.'),
-'text':('💬 Текстовий ШІ','Згадай @Nebulavcbot або відповідай на повідомлення бота. ШІ підтримує діалог, розуміє сленг та може використовувати до 50 повідомлень історії. Контекст може передаватися зовнішнім API.'),
-'music':('🎵 Пошук музики','Напиши «найти назва пісні» у ЛС або групі. Можна додати виконавця, наприклад «найти Miyagi I Got Love». Поки бот шукає аудіо, він показує «Завантажую...». Коли файл доступний, бот надішле його в чат.'),
-'activity':('🎲 Активність груп','Бот автоматично ставить випадкові запитання активним учасникам групи та підтримує діалог через Reply. Функція вмикається при додаванні бота. Адміністратори можуть вимкнути або знову увімкнути запитання кнопкою нижче. Діє нічний режим за Києвом.'),
-'limits':('📊 Ліміти та статистика','/limit — використані та доступні токени. У ЛС /ai_stats — особиста статистика. Free: 10 000 у ЛС, 40 000 у групі. Premium: 40 000 у ЛС, 100 000 у групі. Скидання о 00:00 UTC. Переданий контекст враховується в обліку.'),
-'premium':('⭐ Premium','/premium — придбати Premium у ЛС. Груповий Premium оформлює адміністратор. Ціна за 30 днів: 150 ⭐ у ЛС, 200 ⭐ у групі. Без автоматичного продовження. /paysupport — підтримка платежів у ЛС.'),
-'mini':('📱 Mini App','Відкривай Mini App кнопкою нижче або під повідомленнями бота. Там можна переглядати статистику, ліміти, доступні налаштування та бонуси.'),
-'privacy':('🔒 Приватність','Для роботи ШІ контекст може передаватися зовнішнім API. Не публікуй конфіденційні дані. Бот може обліковувати активність, вступ і вихід учасників групи та зберігати контекст діалогів.'),
-'commands':('📋 Основні команди','/start — початок роботи.\n/help — це меню.\n/detect — перевірка контенту на ШІ через SynthID.\nнайти назва пісні — пошук аудіофайлу.\n/limit — ліміти.\n/ai_stats — особиста статистика у ЛС.\n/premium — особистий Premium.\n/paysupport — підтримка платежів у ЛС.'),
-'mafia':('🎭 Nebulla Mafia',"Місто засинає. Мафія виходить на полювання. Знайди ворогів або перехитри місто!\n\n🎮 ЯК ПОЧАТИ ГРУ\n/mafiagame — відкрити реєстрацію в групі.\nНатисни кнопку вступу та відкрий бота в ЛС, щоб отримати роль і робити нічні ходи.\n/extend — додати 30 секунд до реєстрації. Доступно всім.\n\n🌙 ЯК ПРОХОДИТЬ ПАРТІЯ\nНіч — таємні дії персонажів.\nДень — обговорення підозрюваних.\nГолосування — вибір кандидата на суд.\nСуд Лінча — рішення міста щодо кандидата.\n\n👤 ПРОФІЛЬ ГРАВЦЯ\n/mafiaprofile — статистика та досягнення.\n/lastword текст — останнє слово в ЛС після вибуття, якщо функцію увімкнено.\n\n🛡 КЕРУВАННЯ ГРОЮ\n/mafiasettings — налаштування таймерів, AFK, рейтингу та інших параметрів (адміністратори).\n/stop — зупинити гру (адміністратор); організатор може скасувати реєстрацію.\n\n🐛 ЗНАЙШОВ ПОМИЛКУ?\n/mafiabug текст помилки — надіслати звіт власнику. Гра перебуває на стадії розробки."),
-'admin':('🛡 Адміністрація групи','Команди діють у поточній групі. Обери підрозділ.'),
-'admin_ai':('🤖 Керування ШІ','/ai_on — увімкнути текстовий ШІ.\n/ai_off — вимкнути ШІ та очистити історію.\n/ai_stats — статистика ШІ групи.'),
-'admin_activity':('🎲 Активність групи','/questions_on — увімкнути автоматичні запитання.\n/questions_off — вимкнути їх. Глобальний графік задає власник бота.'),
-'admin_pay':('⭐ Груповий Premium','/premium — оформити Premium групи за 200 ⭐ на 30 днів. /limit — перевірити ліміт.'),
-'owner':('🔐 Власник Nebulla','Закритий розділ. /start відкриває чинну панель керування.'),
-'owner_servers':('🖥 Сервери та моделі','/server — стан серверів.\n/ai_status — статистика провайдерів.\n/ai_diagnose — діагностика API.\n/diag — діагностика аудіо та тексту. У панелі /start: сервери, слоти VPS аудіо й тексту, локальний Qwen, статистика моделей.'),
-'owner_control':('⚙️ Керування ботом','У /start: увімкнення та вимкнення бота, режим розробки, скидання особистого ліміту, загальна статистика, статистика транскрипцій і текстового ШІ.'),
-'owner_tests':('🧪 Тестування','У /start увімкни режим тестування. Доступні вибір аудіо/текстової моделі та тест навантаження 1–1000 завдань: автоматичний маршрут, вибрані API або всі API. Тести використовують реальні квоти.\n/mafiatest або /mafia — меню тестування Мафії з ботами (лише власник).'),
-'owner_questions':('🌙 Графік запитань','/questions_settings — поточний графік.\n/questions_night 00:00 07:00 — нічні години за Києвом. Однакові години вимикають нічний режим.\n/questions_night_limit 2 — ліміт на групу за ніч (0 — тиша).\n/questions_interval 30 90 — інтервал у хвилинах.'),
-'owner_reports':('📈 Звіти','/daily_now — сформувати звіт.\n/daily_recover — відновити звіт. Публікація в групах через кнопки підтвердження. У /start доступна загальна статистика.'),
-'quiet':('🤫 Тихе додавання','Для дозволених акаунтів: перемикач привітання бота при додаванні до групи.')
-}
-HELP_CHILDREN={'root':[('🎙 Транскрипція','audio'),('💬 Текстовий ШІ','text'),('🎵 Пошук музики','music'),('🎲 Активність груп','activity'),('📊 Ліміти та статистика','limits'),('⭐ Premium','premium'),('📱 Mini App','mini'),('📋 Команди','commands'),('🎭 Мафія','mafia')],
-'admin':[('🤖 Керування ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('⭐ Premium групи','admin_pay')],
-'owner':[('🖥 Сервери та моделі','owner_servers'),('⚙️ Керування','owner_control'),('🧪 Тестування','owner_tests'),('🌙 Графік запитань','owner_questions'),('📈 Звіти','owner_reports')]}
-
-HELP_PAGES.update({
-'root':('🌌 Nebulla — головне меню','Обери функцію, щоб дізнатися, як нею користуватися. Адміністратори можуть керувати функціями групи в налаштуваннях.'),
-'rp':('💞 РП-команди','Напиши РП-команду у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, дякую, послати. Фотографії та нагороди доступні в Nebulla Social.'),
-'social':('🌌 Nebulla Social','/social — відкриття застосунку в ЛС.\nзп — випадкова зарплата 1–15 N-Coins раз на 3 години.\nбаланс — глобальний баланс.\nЩоденні та щотижневі завдання, інвентар, магазин і досягнення доступні в застосунку.'),
-'top':('🏆 Рейтинг','топ — рейтинг повідомлень цієї групи за добу за Києвом. 20 учасників на сторінку. Адміністратори можуть налаштувати автовидалення та доступність команди.'),
-'admin':('⚙️ Налаштування групи','Обери функцію. Зміни застосовуються лише до цієї групи.'),
-'admin_top':('🏆 Налаштування топу','Керуй доступністю команди та часом автоматичного видалення.'),
-'admin_rp':('💞 Налаштування РП','Увімкни або вимкни РП-команди в цій групі.'),
-'admin_mafia':('🎭 Налаштування Мафії','Повна панель гри доступна через /mafiasettings у групі.'),
-})
-HELP_CHILDREN['root']=[('🎙 Транскрипція','audio'),('🤖 ШІ','text'),('🎵 Музика','music'),('🎭 Мафія','mafia'),('💞 РП-команди','rp'),('🌌 Social','social'),('🏆 Топ','top'),('🎲 Активність','activity'),('📊 Ліміти','limits'),('⭐ Premium','premium'),('📱 Mini App','mini'),('📋 Команди','commands'),('🔒 Приватність','privacy')]
-HELP_CHILDREN['admin']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('💞 РП','admin_rp'),('🏆 Топ','admin_top'),('🎭 Мафія','admin_mafia'),('⭐ Premium','admin_pay')]
-
-HELP_PAGES.update({
-'commands':('📋 Команди Nebulla','Обери категорію команд.'),
-'cmd_ai':('🤖 ШІ та транскрипція','Голосове повідомлення або відеокружечок — транскрипція.\n@Nebulavcbot або Reply — запит до ШІ.\n/detect — перевірка контенту на ШІ.\n/ai_stats — статистика.'),
-'cmd_music':('🎵 Музика','найти назва пісні — пошук аудіо.\n/webapp — музичний застосунок.'),
-'cmd_mafia':('🎭 Мафія','/mafiagame — почати реєстрацію.\n/mafiaprofile — профіль гравця.\n/lastword текст — останнє слово.\n/extend — продовжити реєстрацію.\n/mafiabug текст — повідомити про помилку.'),
-'cmd_rp':('💞 РП-команди','Напиши РП-дію у відповідь на повідомлення або з @username. Наприклад: обійняти, цьом, послати.'),
-'cmd_social':('🌌 Social','/social — застосунок.\nзп — зарплата.\nбаланс — баланс N-Coins.'),
-'cmd_activity':('🏆 Активність','топ — добовий рейтинг поточної групи.'),
-'cmd_premium':('⭐ Premium','/premium — Premium.\n/limit — ліміти.\n/paysupport — підтримка платежів у ЛС.'),
-'cmd_basic':('⚙️ Основні команди','/start — початок роботи.\n/help — довідка.'),
-'admin_commands':('🛡 Адміністративні команди','Обери категорію адміністративних команд.'),
-'admin_cmd_mafia':('🎭 Мафія','/mafiasettings — налаштування гри.\n/stop — зупинити гру.'),
-'admin_cmd_top':('🏆 Топ','/top_settings — налаштування.\n/top_settings 60 — час видалення.\n/top_settings off — без видалення.\n/top_settings disable — вимкнути топ.\n/top_settings enable — увімкнути топ.'),
-'admin_cmd_rp':('💞 РП','!вимкнути рп — вимкнути РП.\n!увімкнути рп — увімкнути РП.'),
-'owner_commands':('🔐 Команди власника','/mafiatest або /mafia — тестові партії. Інші команди доступні в панелі власника.'),
-})
-HELP_CHILDREN['commands']=[('🤖 ШІ та транскрипція','cmd_ai'),('🎵 Музика','cmd_music'),('🎭 Мафія','cmd_mafia'),('💞 РП-команди','cmd_rp'),('🌌 Social','cmd_social'),('🏆 Активність','cmd_activity'),('⭐ Premium','cmd_premium'),('⚙️ Основні','cmd_basic')]
-HELP_CHILDREN['admin_commands']=[('🤖 ШІ','admin_ai'),('🎲 Запитання','admin_activity'),('🎭 Мафія','admin_cmd_mafia'),('💞 РП','admin_cmd_rp'),('🏆 Топ','admin_cmd_top')]
-
-HELP_PAGES['admin_cmd_guard']=('🛡 Захист групи', join_protection.COMMAND_HELP)
-HELP_CHILDREN['admin_commands'].append(('🛡 Захист групи','admin_cmd_guard'))
+from nebulla_help import HELP_PAGES, HELP_CHILDREN
 
 async def help_access(chat,user,admin_chat=None):
     owner=chat.type=='private' and user.id==OWNER and chat.id==user.id
@@ -1149,7 +1088,14 @@ def ai_trigger_enabled(chat,kind):
 
 def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     title,body=HELP_PAGES[page]
-    if page=='mafia' and user_id==OWNER: body+='\n\n🔐 ТЕСТУВАННЯ ВЛАСНИКА\n/mafiatest або /mafia — тестові партії з ботами.'
+    if page=='limits':
+        def count(n):
+            return f'{n:,}'.replace(',', ' ')
+        body=body.format(personal=count(PRIVATE_TOKENS[0]), personal_plus=count(PRIVATE_TOKENS[1]),
+                         group=count(GROUP_TOKENS[0]), group_plus=count(GROUP_TOKENS[1]))
+    elif page in ('premium','admin_pay'):
+        body=body.format(private_price=premium_price(1),group_price=premium_price(-1))
+    if page=='mafia' and access[0]: body+='\n\n🔐 ТЕСТУВАННЯ ВЛАСНИКА\n/mafiatest або /mafia — тестові партії з ботами.'
     children=list(HELP_CHILDREN.get(page,[]))
     owner,admin,quiet=access
     if page=='root':
@@ -1163,6 +1109,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     compact_labels={'text':'🤖 Текстовий ШІ','music':'🎵 Музика','activity':'🎲 Активність','limits':'📊 Ліміти','premium':'💎 Premium','admin_ai':'🤖 ШІ','admin_activity':'🎲 Запитання','admin_pay':'⭐ Premium'}
     pending=[]
     for label,key in children:
+        if not help_allowed(key,access): continue
         button=InlineKeyboardButton(text=compact_labels.get(key,label),callback_data='helpnav:'+key+(':'+str(admin_chat) if admin_chat is not None else ''))
         if key in {'personal_display','admin','owner','quiet','admin_display'}:
             if pending: rows.append(pending); pending=[]
@@ -1171,15 +1118,16 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
             pending.append(button)
             if len(pending)==2: rows.append(pending); pending=[]
     if pending: rows.append(pending)
-    if page=='root' and chat_id is not None and chat_id<0:
-        rows.append([InlineKeyboardButton(text='📢 Заклики',callback_data='ncall:menu')])
+    if page in ('root','calls') and chat_id is not None and chat_id<0:
+        rows.append([InlineKeyboardButton(text='⚙️ Налаштувати заклики',callback_data='ncall:menu')])
     if owner and page in ('root','owner'):
         rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
         if chat_id==OWNER and miniapp.url:
             from aiogram.types import WebAppInfo
             rows.append([InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url+'/channel-posts'))])
-    if page in ('root','mafia'):
-        rows.append([InlineKeyboardButton(text='📖 Документація',url='https://nebulla-mafia.duckdns.org/'+('games/mafia.html' if page=='mafia' else ''))])
+    if page in ('root','games') or page in GAMES:
+        url = GAME_DOCS + GAMES[page][1] if page in GAMES else GAME_DOCS if page=='games' else 'https://nebulla-mafia.duckdns.org/'
+        rows.append([InlineKeyboardButton(text='📖 Документація',url=url)])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
@@ -1222,7 +1170,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         active=silent_add_enabled(user_id)
         rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
     if page!='root':
-        parent='commands' if page.startswith('cmd_') or page in ('admin_commands','owner_commands') else 'admin_commands' if page.startswith('admin_cmd_') else 'admin' if page.startswith('admin_') else 'owner' if page.startswith('owner_') else 'root'
+        parent='games' if page in GAMES else 'commands' if page.startswith('cmd_') or page in ('admin_commands','owner_commands') else 'admin_commands' if page.startswith('admin_cmd_') else 'admin' if page.startswith('admin_') else 'owner' if page.startswith('owner_') else 'root'
         rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='helpnav:'+parent+(':'+str(admin_chat) if admin_chat is not None else ''))])
     return title+'\n\n'+body,InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -6681,10 +6629,13 @@ def group_enabled(chat):
 def premium_until(chat):
     row=db.execute('SELECT until FROM text_premium WHERE chat=?',(chat,)).fetchone()
     return row[0] if row else 0
+PRIVATE_TOKENS = (15000, 40000)
+GROUP_TOKENS = (60000, 100000)
+
 def private_limit(chat):
-    return 40000 if premium_until(chat)>time.time() else 15000
+    return PRIVATE_TOKENS[1] if premium_until(chat)>time.time() else PRIVATE_TOKENS[0]
 def group_limit(chat):
-    return 100000 if premium_until(chat)>time.time() else 60000
+    return GROUP_TOKENS[1] if premium_until(chat)>time.time() else GROUP_TOKENS[0]
 def group_used(chat,day=None):
     row=db.execute('SELECT tokens FROM text_group_usage WHERE day=? AND chat=?',(day or text_day(),chat)).fetchone()
     return row[0] if row else 0
