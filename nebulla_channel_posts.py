@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from aiohttp import web
+from nebulla_post_upload import handle_upload, references, file_kind
 from aiogram.types import (BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
     InputMediaPhoto, InputMediaVideo, InputMediaDocument, MessageEntity)
 
@@ -149,16 +150,24 @@ async def send_post(bot,chat,draft):
         sent=1
     elif len(files)==1 and units(pin_footer(body,entities,expires)[0] if expires else body)<=1024:
         kind,name,data=files[0]
-        target=await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name),caption=body or None,
-            caption_entities=entities or None,parse_mode=None,reply_markup=kb)
+        if isinstance(data,dict):
+            target=await bot.copy_message(chat_id=chat,from_chat_id=data['chat'],message_id=data['mid'],caption=body or '',caption_entities=entities or None,parse_mode=None,reply_markup=kb)
+        else:
+            target=await getattr(bot,'send_'+kind)(chat,BufferedInputFile(data,filename=name),caption=body or None,
+                caption_entities=entities or None,parse_mode=None,reply_markup=kb)
         media_caption=True
         sent=1
     else:
         index=0
         while index<len(files):
+            if isinstance(files[index][2],dict):
+                _,_,ref=files[index]; index+=1
+                target=await bot.copy_message(chat_id=chat,from_chat_id=ref['chat'],message_id=ref['mid'])
+                sent+=1
+                continue
             group=[]
             is_doc=files[index][0]=='document'
-            while index<len(files) and (files[index][0]=='document')==is_doc and len(group)<10:
+            while index<len(files) and not isinstance(files[index][2],dict) and (files[index][0]=='document')==is_doc and len(group)<10:
                 group.append(files[index]);index+=1
             if len(group)==1:
                 kind,name,data=group[0]
@@ -307,6 +316,8 @@ async def handle(app,request):
         return err('Не вдалося підтвердити особу.',401)
     if user['id']!=app.owner_id: return err('Лише для власника бота.',403)
     action=payload.get('action')
+    if isinstance(action,str) and action.startswith('upload:'):
+        return await handle_upload(app,user['id'],payload,reader if request.content_type=='multipart/form-data' else None)
     if action=='reply:start':
         enabled=payload.get('button_enabled') is True
         label=payload.get('button_text','')
@@ -323,7 +334,7 @@ async def handle(app,request):
             REPLY_PENDING[user['id']]=(time.monotonic()+900,button)
         return web.json_response({'ok':True})
     if action=='preview':
-        if request.content_type!='multipart/form-data': return err('Некоректний формат.')
+        if request.content_type!='multipart/form-data' and not payload.get('uploads'): return err('Некоректний формат.')
         try:
             minutes=pin_minutes(payload)
             raw=payload.get('body','')
@@ -333,8 +344,10 @@ async def handle(app,request):
             label=payload.get('button_text','').strip() if enabled else ''; url=payload.get('button_url','').strip() if enabled else ''
             if (label or url) and (not label or len(label)>64 or not valid_url(url)): raise ValueError('Вкажи назву кнопки до 64 символів та правильне HTTPS/HTTP посилання.')
             button=(label,url) if label else None
+            if payload.get('uploads'):
+                files=references(user['id'],payload['uploads'])
             total=0
-            while True:
+            while request.content_type=='multipart/form-data' and not payload.get('uploads'):
                 part=await reader.next()
                 if part is None: break
                 if part.name!='media' or len(files)>=10: raise ValueError('До 10 файлів.')
@@ -346,8 +359,7 @@ async def handle(app,request):
                     if len(data)>MAX_FILE or total>MAX_TOTAL: raise ValueError('До 20 МБ на файл та 60 МБ загалом.')
                 if not data: raise ValueError('Порожній файл.')
                 name=Path(part.filename or 'file').name[:120]
-                suffix=Path(name).suffix.lower()
-                kind='photo' if suffix in ('.jpg','.jpeg','.png','.webp') else 'video' if suffix in ('.mp4','.mov','.m4v') else 'document'
+                kind=file_kind(name,len(data))
                 files.append((kind,name,bytes(data)))
             source=payload.get('source','').strip()
             if source:
