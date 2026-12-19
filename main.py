@@ -1066,21 +1066,23 @@ async def silent_add_toggle(c:CallbackQuery):
     if previous!=active:
         await c.message.edit_reply_markup(reply_markup=silent_add_keyboard(user_id))
 
-from nebulla_help import HELP_PAGES, HELP_CHILDREN
+@dp.message(Command('quiet_add'), F.chat.type=='private', lambda m: m.from_user and silent_add_allowed(m.from_user.id))
+async def private_silent_add_settings(m:Message):
+    if m.chat.id==m.from_user.id:
+        await m.answer('Тихе додавання',reply_markup=silent_add_keyboard(m.from_user.id))
+
+from nebulla_help import HELP_PAGES, HELP_CHILDREN, HELP_LINKS
 
 async def help_access(chat,user,admin_chat=None):
-    owner=chat.type=='private' and user.id==OWNER and chat.id==user.id
     admin=False
     if chat.type in ('group','supergroup') or admin_chat is not None:
         try:
             admin=await group_permission(bot,admin_chat if admin_chat is not None else chat.id,user.id)
         except Exception: pass
-    quiet=chat.type=='private' and chat.id==user.id and silent_add_allowed(user.id)
-    return owner,admin,quiet
+    return admin
 
-def help_allowed(page,access):
-    owner,admin,quiet=access
-    return page in HELP_PAGES and (not page.startswith('owner') or owner) and (not page.startswith('admin') or admin) and (page!='quiet' or quiet)
+def help_allowed(page,admin):
+    return page in HELP_PAGES and (not page.startswith('admin') or admin)
 
 def ai_trigger_enabled(chat,kind):
     db.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(chat,kind))')
@@ -1095,23 +1097,19 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
                          group=count(GROUP_TOKENS[0]), group_plus=count(GROUP_TOKENS[1]))
     elif page in ('premium','admin_pay'):
         body=body.format(private_price=premium_price(1),group_price=premium_price(-1))
-    if page=='mafia' and access[0]: body+='\n\n🔐 ТЕСТУВАННЯ ВЛАСНИКА\n/mafiatest або /mafia — тестові партії з ботами.'
     children=list(HELP_CHILDREN.get(page,[]))
-    owner,admin,quiet=access
+    admin=access
     if page=='root':
         if admin: children.append(('⚙️ Налаштування групи','admin'))
-        if owner: children.append(('🔐 Власник бота','owner'))
-        if quiet: children.append(('🤫 Тихе додавання','quiet'))
     if page=='commands':
         if admin: children.append(('🛡 Адміністративні команди','admin_commands'))
-        if owner: children.append(('🔐 Команди власника','owner_commands'))
     rows=[]
     compact_labels={'text':'🤖 Текстовий ШІ','music':'🎵 Музика','activity':'🎲 Активність','limits':'📊 Ліміти','premium':'💎 Premium','admin_ai':'🤖 ШІ','admin_activity':'🎲 Запитання','admin_pay':'⭐ Premium'}
     pending=[]
     for label,key in children:
         if not help_allowed(key,access): continue
         button=InlineKeyboardButton(text=compact_labels.get(key,label),callback_data='helpnav:'+key+(':'+str(admin_chat) if admin_chat is not None else ''))
-        if key in {'personal_display','admin','owner','quiet','admin_display'}:
+        if key in {'personal_display','admin','admin_display'}:
             if pending: rows.append(pending); pending=[]
             rows.append([button])
         else:
@@ -1120,13 +1118,14 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     if pending: rows.append(pending)
     if page in ('root','calls') and chat_id is not None and chat_id<0:
         rows.append([InlineKeyboardButton(text='⚙️ Налаштувати заклики',callback_data='ncall:menu')])
-    if owner and page in ('root','owner'):
-        rows.append([InlineKeyboardButton(text='📢 Оповіщення',callback_data='owner:broadcast')])
-        if chat_id==OWNER and miniapp.url:
-            from aiogram.types import WebAppInfo
-            rows.append([InlineKeyboardButton(text='📝 Оголошення в каналі',web_app=WebAppInfo(url=miniapp.url+'/channel-posts'))])
-    if page in ('root','games') or page in GAMES:
-        url = GAME_DOCS + GAMES[page][1] if page in GAMES else GAME_DOCS if page=='games' else 'https://nebulla-mafia.duckdns.org/'
+    if page in GAMES:
+        url=GAME_DOCS + GAMES[page][1]
+    elif page=='games':
+        url=GAME_DOCS
+    else:
+        section=HELP_LINKS.get(page)
+        url='https://nebulla-mafia.duckdns.org/' + ('#'+section if section else '')
+    if page=='root' or page=='games' or page in GAMES or page in HELP_LINKS:
         rows.append([InlineKeyboardButton(text='📖 Документація',url=url)])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
@@ -1166,11 +1165,8 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
                 rows.append([InlineKeyboardButton(text='Вимкнути топ' if active else 'Увімкнути топ',callback_data='helpnav:cfg_top_'+('off' if active else 'on')+suffix)])
                 for values in ((20,30,60),(120,300,0)):
                     rows.append([InlineKeyboardButton(text=('Без видалення' if v==0 else str(v)+' сек.')+(' ✓' if ttl==v else ''),callback_data='helpnav:cfg_ttl_'+str(v)+suffix) for v in values])
-    if page=='quiet':
-        active=silent_add_enabled(user_id)
-        rows.append([InlineKeyboardButton(text='Вимкнути' if active else 'Увімкнути',callback_data='helpnav:quiet_toggle')])
     if page!='root':
-        parent='games' if page in GAMES else 'commands' if page.startswith('cmd_') or page in ('admin_commands','owner_commands') else 'admin_commands' if page.startswith('admin_cmd_') else 'admin' if page.startswith('admin_') else 'owner' if page.startswith('owner_') else 'root'
+        parent='games' if page in GAMES else 'commands' if page.startswith('cmd_') or page=='admin_commands' else 'admin_commands' if page.startswith('admin_cmd_') else 'admin' if page.startswith('admin_') else 'root'
         rows.append([InlineKeyboardButton(text='⬅️ Назад',callback_data='helpnav:'+parent+(':'+str(admin_chat) if admin_chat is not None else ''))])
     return title+'\n\n'+body,InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1178,7 +1174,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
 async def help_command(m:Message):
     overview_user(m)
     if group_chat_sender(m):
-        access=(False,True,False)
+        access=True
         body,keyboard=help_view('root',access,0,chat_id=m.chat.id)
     else:
         if not m.from_user: return
@@ -1203,13 +1199,13 @@ async def help_navigation(c:CallbackQuery):
         access=await help_access(c.message.chat,c.from_user,admin_chat)
     if page in ('questions_on_activity','questions_off_activity','questions_on_admin_activity','questions_off_admin_activity'):
         target=admin_chat if admin_chat is not None else c.message.chat.id
-        if not access[1] or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
+        if not access or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
         on=int(page.startswith('questions_on_'))
         icebreaker_set_enabled(target,on)
         page=page.split('_',2)[2]
     if page.startswith('cfg_'):
         target=admin_chat if admin_chat is not None else c.message.chat.id
-        if not access[1] or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
+        if not access or target>=0: return await c.answer('Недостатньо прав.',show_alert=True)
         _,kind,value=page.split('_',2)
         if kind=='trigger' and value in ('reply','voice'):
             enabled=ai_trigger_enabled(target,value)
@@ -1250,13 +1246,6 @@ async def help_navigation(c:CallbackQuery):
                 db.execute('INSERT INTO social_top_settings VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET ttl=excluded.ttl',(target,int(value)))
             page='admin_top'
         else: return await c.answer('Невідома дія.',show_alert=True)
-    if page=='quiet_toggle':
-        if not access[2]: return await c.answer('Недоступно',show_alert=True)
-        active=silent_add_enabled(c.from_user.id)
-        with db:
-            if active: db.execute('DELETE FROM silent_add_users WHERE user_id=?',(c.from_user.id,))
-            else: db.execute('INSERT OR IGNORE INTO silent_add_users VALUES (?)',(c.from_user.id,))
-        page='quiet'
     if page=='personal_display' and (c.message.chat.type!='private' or c.message.chat.id!=c.from_user.id): return await c.answer('Недоступно',show_alert=True)
     if not help_allowed(page,access): return await c.answer('Недостатньо прав.',show_alert=True)
     if False and c.message.chat.type in ('group','supergroup') and page.startswith('admin'):
