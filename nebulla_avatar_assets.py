@@ -1,0 +1,141 @@
+"""Pinned Rocketbox / Avatar Studio models for the Nebulla board game."""
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+AVATAR_SOURCE = 'https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/'
+# Original assets are validated before packing. No face or clothing texture is
+# altered. Only unused animation data and unreferenced buffers are removed.
+AVATARS = {
+    'daniel': ('daniel_formal.glb', '11cd9aba59f694ddd09e32e838b61df70c408c5a8ddf69faa038efeeeebee869'),
+    'aisha': ('aisha_formal.glb', '523b302d8278f41eec63931763cd7fee98ad566bce498761d4f2cdae041897a6'),
+    'andre': ('andre_casual.glb', '65c2dd49191505efe01546ff73dd98a0eada760059628612f1aa5e07785b2953'),
+    'arjun': ('arjun_smart.glb', '1112221255e1da4da05b5200f314694c98e37988f00937048a5cea1327debd32'),
+    'emma': ('emma_casual.glb', 'dc825893bdb47fa25fe3017ab0c923018b57003a7d734a5206366fb95036769a'),
+    'kenji': ('kenji_formal.glb', '7246b4e2c7d1579fce6b53f223d133109a98c0243fda619a983f069460ecfe53'),
+    'marcus': ('marcus_formal.glb', '0c8f874406273ca34df4c246ffc609ebf35b4d424911316ecf0154f7f07135d5'),
+    'mia': ('mia_smart.glb', '3abfa3aa9916171b711fcef9012ecf849e9ee93e7cfa030eb669492f8a5cf674'),
+    'priya': ('priya_casual.glb', 'c56dc61a98d803e9cd30885f77fc05a2285494c0634642084d00b232e99fdb51'),
+}
+AVATAR_FILES = frozenset('avatar-' + name + '.glb' for name in AVATARS)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_glb(data: bytes):
+    if len(data) < 20:
+        raise ValueError('Truncated GLB')
+    magic, version, length = struct.unpack_from('<4sII', data)
+    if magic != b'glTF' or version != 2 or length != len(data):
+        raise ValueError('Invalid GLB header')
+    chunks = {}
+    offset = 12
+    while offset < length:
+        size, kind = struct.unpack_from('<II', data, offset)
+        offset += 8
+        if offset + size > length:
+            raise ValueError('Invalid GLB chunk')
+        chunks[kind] = data[offset:offset + size]
+        offset += size
+    return json.loads(chunks[0x4E4F534A]), chunks[0x004E4942]
+
+
+def pack_glb(data: bytes) -> bytes:
+    doc, binary = read_glb(data)
+    if len(doc['buffers']) != 1 or doc['buffers'][0].get('uri'):
+        raise ValueError('Expected one embedded buffer')
+    # The pinned source models use only the WebP texture extension. Refuse
+    # unknown extensions so no hidden buffer/accessor references are lost.
+    if set(doc.get('extensionsUsed', ())) - {'EXT_texture_webp'}:
+        raise ValueError('Unexpected GLB extensions')
+    doc['animations'] = [a for a in doc.get('animations', []) if a.get('name') == 'Idle']
+    if not doc['animations']:
+        raise ValueError('Idle animation missing')
+
+    refs = []
+    for mesh in doc['meshes']:
+        for primitive in mesh['primitives']:
+            refs.extend((primitive['attributes'], key) for key in primitive['attributes'])
+            if 'indices' in primitive:
+                refs.append((primitive, 'indices'))
+            for target in primitive.get('targets', []):
+                refs.extend((target, key) for key in target)
+    for skin in doc['skins']:
+        if 'inverseBindMatrices' in skin:
+            refs.append((skin, 'inverseBindMatrices'))
+    for animation in doc['animations']:
+        for sampler in animation['samplers']:
+            refs.extend((sampler, key) for key in ('input', 'output'))
+
+    old_accessors = doc['accessors']
+    used_accessors = sorted({parent[key] for parent, key in refs})
+    remap = {old: new for new, old in enumerate(used_accessors)}
+    doc['accessors'] = [old_accessors[i] for i in used_accessors]
+    for parent, key in refs:
+        parent[key] = remap[parent[key]]
+
+    view_refs = []
+    for accessor in doc['accessors']:
+        if 'bufferView' in accessor:
+            view_refs.append((accessor, 'bufferView'))
+        if 'sparse' in accessor:
+            for key in ('indices', 'values'):
+                view_refs.append((accessor['sparse'][key], 'bufferView'))
+    for image in doc.get('images', []):
+        if 'bufferView' in image:
+            view_refs.append((image, 'bufferView'))
+
+    old_views = doc['bufferViews']
+    used_views = sorted({parent[key] for parent, key in view_refs})
+    view_map = {old: new for new, old in enumerate(used_views)}
+    new_binary = bytearray()
+    doc['bufferViews'] = []
+    for index in used_views:
+        view = dict(old_views[index])
+        if view.get('buffer', 0) != 0:
+            raise ValueError('Unexpected external buffer')
+        start = view.get('byteOffset', 0)
+        end = start + view['byteLength']
+        if end > len(binary):
+            raise ValueError('Invalid buffer view')
+        new_binary.extend(b'\0' * (-len(new_binary) % 4))
+        view['byteOffset'] = len(new_binary)
+        new_binary.extend(binary[start:end])
+        doc['bufferViews'].append(view)
+    for parent, key in view_refs:
+        parent[key] = view_map[parent[key]]
+    doc['buffers'][0]['byteLength'] = len(new_binary)
+
+    encoded = json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode()
+    encoded += b' ' * (-len(encoded) % 4)
+    new_binary.extend(b'\0' * (-len(new_binary) % 4))
+    return (struct.pack('<4sII', b'glTF', 2, 12 + 8 + len(encoded) + 8 + len(new_binary))
+            + struct.pack('<II', len(encoded), 0x4E4F534A) + encoded
+            + struct.pack('<II', len(new_binary), 0x004E4942) + new_binary)
+
+
+def install_one(name: str, dest: Path, fetch) -> str:
+    source, expected = AVATARS[name]
+    out = dest / ('avatar-' + name + '.glb')
+    stamp = out.with_suffix('.sha256')
+    # Source hash + packed hash identify the exact local, versioned asset.
+    if stamp.is_file() and out.is_file():
+        fields = stamp.read_text().split()
+        if len(fields) == 3 and fields[0] == 'v1' and fields[1] == expected and fields[2] == sha256(out.read_bytes()):
+            return name + ' already installed'
+    data = (dest / 'daniel.glb').read_bytes() if name == 'daniel' and (dest / 'daniel.glb').is_file() else fetch(AVATAR_SOURCE + 'models/' + source)
+    if sha256(data) != expected:
+        raise ValueError('Avatar checksum mismatch: ' + name)
+    packed = pack_glb(data)
+    tmp = out.with_suffix('.tmp')
+    tmp.write_bytes(packed)
+    tmp.replace(out)
+    stamp_tmp = stamp.with_suffix('.tmp')
+    stamp_tmp.write_text('v1 ' + expected + ' ' + sha256(packed) + '\n')
+    stamp_tmp.replace(stamp)
+    return name + f' installed ({len(packed) / 1024**2:.1f} MB)'

@@ -13,8 +13,46 @@ function material(color, roughness=.65, metalness=0, map=null,bumpMap=null,bumpS
  if(!mats.has(key))mats.set(key,new T.MeshStandardMaterial({color,roughness,metalness,map,bumpMap,bumpScale}));
  return mats.get(key);
 }
-let modelPromise;
-function model(){return modelPromise??=new GLTFLoader().loadAsync(new URL('./daniel.glb',import.meta.url).href).catch(e=>{modelPromise=null;throw e;});}
+// Two distinct, stable characters per room. The roster includes the original
+// formal, smart and casual outfits, plus shirt and tee variants from each rig.
+const CHARACTERS=[
+ {id:'daniel',styles:['original','shirt','tee']},
+ {id:'aisha',styles:['original','shirt','tee']},
+ {id:'andre',styles:['original','formal','shirt','tee']},
+ {id:'arjun',styles:['original','formal','shirt','tee']},
+ {id:'emma',styles:['original','formal','shirt','tee']},
+ {id:'kenji',styles:['original','shirt','tee']},
+ {id:'marcus',styles:['original','shirt','tee']},
+ {id:'mia',styles:['original','formal','shirt','tee']},
+ {id:'priya',styles:['original','formal','shirt','tee']}
+];
+function roomHash(text){let n=2166136261;for(let ch of String(text)){n=Math.imul(n^ch.charCodeAt(0),16777619)>>>0}return n}
+export function characterForSeat(code,seat){
+ let first=roomHash(code+'-first')%CHARACTERS.length,second=(first+1+roomHash(code+'-second')%(CHARACTERS.length-1))%CHARACTERS.length;
+ let character=CHARACTERS[seat===0?first:second],style=character.styles[roomHash(code+'-outfit-'+seat)%character.styles.length];return {id:character.id,style}
+}
+const modelCache=new Map();
+function model(id){
+ const file=id==='legacy-daniel'?'daniel.glb':'avatar-'+id+'.glb';let cached=modelCache.get(id);
+ if(cached){modelCache.delete(id);modelCache.set(id,cached);return cached}
+ let loaded=new GLTFLoader().loadAsync(new URL('./'+file,import.meta.url).href).catch(e=>{if(modelCache.get(id)===loaded)modelCache.delete(id);throw e});
+ modelCache.set(id,loaded);while(modelCache.size>2)modelCache.delete(modelCache.keys().next().value);return loaded
+}
+async function loadCharacter(profile){
+ try{return {gltf:await model(profile.id),profile}}
+ catch(error){console.warn('Avatar unavailable: '+profile.id,error);let gltf;try{gltf=await model('daniel')}catch{gltf=await model('legacy-daniel')}return {gltf,profile:{id:'daniel',style:'original'}}}
+}
+const WARDROBES={
+ original:['Outfit_original','Skin_original'],
+ formal:['Outfit_formal','Skin_formal'],
+ shirt:['Top_shirt','Skin_shirt','Trousers'],
+ tee:['Top_tee','Skin_tee','Trousers']
+};
+export function outfitMeshes(names,style){
+ let clothes=WARDROBES[style]||WARDROBES.original;
+ if(!clothes.every(n=>names.includes(n)))clothes=WARDROBES.original;
+ return new Set(['Body','Hair','Shoes',...clothes])
+}
 const surfaceMaps={};let surfacePromise;
 function loadSurfaces(){
  return surfacePromise??=Promise.all(['wood','floor','wall'].map(async name=>{
@@ -202,7 +240,25 @@ function limb(a,b,c,target,pole){
  let u=pole.clone().sub(st);u.addScaledVector(d,-u.dot(d)).normalize();let along=(l1*l1+len*len-l2*l2)/(2*len),height=Math.sqrt(Math.max(0,l1*l1-along*along));aim(a,b,st.clone().addScaledVector(d,along).addScaledVector(u,height));aim(b,c,st.clone().addScaledVector(d,len));
 }
 function selfBody(o){let geometry=o.geometry;if(!o.isSkinnedMesh||!geometry?.attributes.skinIndex||!geometry.attributes.skinWeight||!geometry.index){o.visible=false;return}const si=geometry.attributes.skinIndex,sw=geometry.attributes.skinWeight,allowed=o.skeleton.bones.map(b=>/mixamorig:?(?:(Left|Right)(ForeArm|Hand|UpLeg|Leg|Foot|ToeBase)|Hips)$/.test(b.name)||/mixamorig:?(Left|Right)Hand/.test(b.name));let keep=new Uint8Array(si.count);for(let i=0;i<si.count;i++){let weight=0;for(let j=0;j<4;j++)if(allowed[si.array[i*4+j]])weight+=sw.array[i*4+j];keep[i]=weight>=.65?1:0}let indices=[],original=geometry.index.array;for(let i=0;i<original.length;i+=3)if(keep[original[i]]&&keep[original[i+1]]&&keep[original[i+2]])indices.push(original[i],original[i+1],original[i+2]);if(!indices.length){o.visible=false;return}o.geometry=geometry.clone();o.geometry.setIndex(indices);o.geometry.clearGroups();o.userData.ownArms=true}
-function avatar(scene,gltf,z,angle,self){let g=clone(gltf.scene),holder=group(scene,0,-.39,z);holder.rotation.y=angle;holder.add(g);let bones=[],byName={};g.traverse(o=>{if(o.isBone){bones.push([o,o.quaternion.clone()]);byName[o.name.replace(/^mixamorig:?/,'')]=o}if(o.isMesh){o.castShadow=!self;o.receiveShadow=true;o.frustumCulled=false;if(['Skin_shirt','Skin_tee','Top_shirt','Top_tee','Trousers'].includes(o.name))o.visible=false;if(self){if(['Body','Hair'].includes(o.name))o.visible=false;else if(o.visible&&o.name!=='Shoes')selfBody(o);}}});holder.updateMatrixWorld(true);let idle=null;const clip=gltf.animations.find(c=>c.name==='Idle');if(clip){let tracks=clip.tracks.filter(t=>/(?:Neck|Head|Spine1|Spine2|Shoulder)\.quaternion$/.test(t.name));if(tracks.length){idle=new T.AnimationMixer(g);let a=idle.clipAction(new T.AnimationClip('seated idle',clip.duration,tracks));a.setEffectiveWeight(self?.16:.36);a.play()}}return {g,holder,bones,byName,self,z,front:angle===0?1:-1,idle}}
+function avatar(scene,gltf,z,angle,self,profile){
+ const g=clone(gltf.scene),holder=group(scene,0,0,z);holder.rotation.y=angle;holder.add(g);
+ let bones=[],byName={},names=[];g.traverse(o=>{if(o.isMesh)names.push(o.name)});
+ const visible=outfitMeshes(names,profile.style);
+ g.traverse(o=>{
+  if(o.isBone){bones.push([o,o.quaternion.clone()]);byName[o.name.replace(/^mixamorig:?/,'')]=o}
+  if(o.isMesh){
+   o.castShadow=!self;o.receiveShadow=true;o.frustumCulled=false;o.visible=visible.has(o.name);
+   if(self){if(['Body','Hair'].includes(o.name))o.visible=false;else if(o.visible&&o.name!=='Shoes')selfBody(o)}
+  }
+ });
+ holder.updateMatrixWorld(true);
+ // Different rigs have slightly different hip heights. Keep their pelvis on
+ // the same real chair while the IK adapts to their actual limb proportions.
+ const baseY=byName.Hips?.isBone? .505-pos(byName.Hips).y:-.39;holder.position.y=baseY;holder.updateMatrixWorld(true);
+ let idle=null,clip=gltf.animations.find(c=>c.name==='Idle');
+ if(clip){let tracks=clip.tracks.filter(t=>/(?:Neck|Head|Spine1|Spine2|Shoulder)\.quaternion$/.test(t.name));if(tracks.length){idle=new T.AnimationMixer(g);let a=idle.clipAction(new T.AnimationClip('seated idle',clip.duration,tracks));a.setEffectiveWeight(self?.16:.36);a.play()}}
+ return {g,holder,bones,byName,self,z,front:angle===0?1:-1,idle,baseY,profile}
+}
 // Small independent, time-driven idle behaviors. Their timings differ per
 // character. A server-authoritative game action always takes precedence.
 function idleBehavior(a,t,active,dt){
@@ -240,7 +296,7 @@ function handPose(a,side,hand,grip,sign,desired=null){
 function pose(a,time,target,grip=0,dt=1/60){
  const {holder,bones,byName:b,front,z,self}=a;
  for(let [bone,rest] of bones)bone.quaternion.copy(rest);a.idle?.setTime(time);
- const idle=idleBehavior(a,time,!!target,dt);let reach=target?Math.min(.25,Math.max(0,Math.abs(z-target.z)-.23)*.50):0;holder.position.y=-.39+Math.sin(time*1.35+(self?0:1))*.0025;holder.position.x=idle.lean[0]*.15+(target?target.x*.04:0);holder.position.z=z+front*(reach*.13+idle.lean[1]*.3);holder.updateMatrixWorld(true);
+ const idle=idleBehavior(a,time,!!target,dt);let reach=target?Math.min(.25,Math.max(0,Math.abs(z-target.z)-.23)*.50):0;holder.position.y=a.baseY+Math.sin(time*1.35+(self?0:1))*.0025;holder.position.x=idle.lean[0]*.15+(target?target.x*.04:0);holder.position.z=z+front*(reach*.13+idle.lean[1]*.3);holder.updateMatrixWorld(true);
  // Lean forward from the hips only while reaching. The feet stay planted.
  const spine=b.Spine,spine1=b.Spine1;if(spine&&spine1){let lean=.025+reach+idle.lean[1];aim(spine,spine1,pos(spine).add(V(idle.lean[0]+(target?target.x*.16:0),1,front*lean)))}
  for(let side of ['Left','Right']){let sign=(side==='Left'?1:-1)*front;
@@ -390,7 +446,7 @@ class TableView{
  mount(host,cb,onVisualState){this.onVisualState=onVisualState;if(this.host!==host)this.seatCamera.clearPointers();this.host=host;this.cb=cb;this.seatCamera.syncHost();host.replaceChildren(this.renderer.domElement);this.resize.disconnect();this.resize.observe(host);this.status();this.size();this.reportChips()}
  size(){let w=this.host.clientWidth,h=this.host.clientHeight;if(!w||!h)return;this.seatCamera.resize(w,h);this.renderer.setSize(w,h,false)}
  status(){if(this.ready)this.host.dataset.ready='true';if(this.active||this.queue.length)this.host.dataset.animating='true';else delete this.host.dataset.animating}
- async init(){let gltf=await model();if(this.dead)return;this.op=avatar(this.scene,gltf,-SEAT,0,false);this.me=avatar(this.scene,gltf,SEAT,Math.PI,true);this.ready=true;this.status()}
+ async init(){let [op,me]=await Promise.all([loadCharacter(characterForSeat(this.code,1-this.shown.you)),loadCharacter(characterForSeat(this.code,this.shown.you))]);if(this.dead)return;this.op=avatar(this.scene,op.gltf,-SEAT,0,false,op.profile);this.me=avatar(this.scene,me.gltf,SEAT,Math.PI,true,me.profile);this.ready=true;this.status()}
  click(e){if(!this.ready||this.active||this.queue.length)return;let r=this.renderer.domElement.getBoundingClientRect();this.ray.setFromCamera(new T.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),this.camera);for(let hit of this.ray.intersectObjects([this.objects,this.board],true)){let o=hit.object;while(o&&o!==this.scene){if(o.userData.pick){this.cb?.(o.userData.pick);return}o=o.parent}}}
  draw(s){this.shown=s;let all=descriptors(s);this.chips?.draw(all.filter(d=>d.type==='chip'));let ds=all.filter(d=>d.type!=='chip'),keys=new Set(ds.map(d=>d.id));for(let [id,o] of this.items){if(!keys.has(id)){disposeGroup(o);this.items.delete(id)}}for(let d of ds){let o=this.items.get(d.id);if(o&&!same(o.userData.spec,d)){disposeGroup(o);this.items.delete(d.id);o=null}if(!o){o=makeObject(this.objects,d);this.items.set(d.id,o)}o.position.copy(d.pos);o.rotation.y=d.rot;o.userData.spec=d;o.userData.pick=d.pick;o.visible=true}
  this.mark(s);this.reportChips()
