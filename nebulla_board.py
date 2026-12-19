@@ -99,6 +99,10 @@ def install_board_routes(app,mini):
         name=request.match_info['name']
         if name=='nebulla_poker3d.js':
             path=Path(__file__).with_name(name)
+        elif name in {'table-wood.jpg','table-floor.jpg','table-wall.jpg'}:
+            path=Path(__file__).with_name('nebulla_table_textures')/name.removeprefix('table-')
+        elif name == 'table-textures.txt':
+            path=Path(__file__).with_name('nebulla_table_textures')/'NOTICE.txt'
         elif name in {'three.module.min.js','three.core.min.js','GLTFLoader.js','BufferGeometryUtils.js','SkeletonUtils.js','daniel.glb','NOTICE.txt'}:
             path=Path(__file__).with_name('nebulla_3d_assets')/name
         else:raise web.HTTPNotFound()

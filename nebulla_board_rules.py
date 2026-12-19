@@ -1,5 +1,5 @@
 """Server-authoritative original Nebulla table games; no balance wagering."""
-import itertools, random
+import copy, itertools, random
 from collections import Counter
 import chess
 
@@ -200,7 +200,7 @@ def finish_durak(s):
     if not s['taken']:a=d
     s.update(attacker=a,turn=a,table=[],phase='attack',limit=min(6,len(s['hands'][1-a])),taken=False)
 
-def act(s,aid):
+def _act(s,aid):
     valid={a['id']:a for a in legal(s)}
     if aid not in valid:raise ValueError('Хід недоступний')
     a=valid[aid];g=s['game'];p=s['turn'];o=1-p;s['moves']+=1
@@ -270,6 +270,34 @@ def act(s,aid):
         if cells<=hits:done(s,p,'Флот знищено');return
         if i not in cells:s['turn']=o
 
+def act(s, aid):
+    """Record each public visual step, with a separate view for each player."""
+    actor = s['turn']
+    # Action identifiers are used only for visible board movement. Never
+    # include opponent draw cards, undealt cards or hidden fleet locations.
+    src = dst = None
+    if s['game'] == 'chess':
+        try:
+            m = chess.Move.from_uci(aid)
+            src, dst = m.from_square, m.to_square
+        except ValueError:
+            pass
+    elif s['game'] == 'backgammon' and aid.startswith('bg:'):
+        try:
+            _, a, b, _ = aid.split(':')
+            src, dst = int(a), int(b)
+        except ValueError:
+            pass
+    _act(s, aid)
+    event = {'seq': s['moves'], 'actor': actor}
+    if src is not None:
+        event.update(src=src, dst=dst)
+    event['views'] = [copy.deepcopy(_view(s, p, include_legal=False)) for p in (0, 1)]
+    trail = s.setdefault('visual_events', [])
+    trail.append(event)
+    del trail[:-24]
+
+
 def bot(s):
     a=legal(s);g=s['game'];p=s['turn']
     if not a:return
@@ -311,12 +339,12 @@ def bot(s):
     else:chosen=R.choice(a)
     act(s,chosen['id'])
 
-def public(s,p):
-    g=s['game'];o=1-p;v={k:s[k] for k in ('game','turn','winner','reason','moves','variant')};v['legal']=legal(s) if s['turn']==p else [];v['you']=p
+def _view(s,p,include_legal=True):
+    g=s['game'];o=1-p;v={k:s[k] for k in ('game','turn','winner','reason','moves','variant')};v['legal']=legal(s) if include_legal and s['turn']==p else [];v['you']=p
     if g in ('poker','blackjack','durak','domino'):
         v.update(hand=s['hands'][p],opponent_count=len(s['hands'][o]),deck_count=len(s['deck']))
         if g=='blackjack':v['opponent']=s['hands'][o] if s['winner'] is not None else s['hands'][o][:1];v['total']=bj_total(v['hand']);v['opponent_total']=bj_total(v['opponent'])
-        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [],events=s.get('poker_events',[]))
+        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [],events=s.get('poker_events',[]) if include_legal else [])
         if g=='durak':v.update(table=s['table'],trump=s['trump'],attacker=s['attacker'],phase=s['phase'],taken=s['taken'])
         if g=='domino':v['chain']=s['chain']
     elif g=='chess':
@@ -324,4 +352,13 @@ def public(s,p):
     elif g=='backgammon':v.update(points=s['points'],bar=s['bar'],off=s['off'],dice=s['dice'])
     elif g=='battleship':
         own=set(itertools.chain.from_iterable(s['fleets'][p]));enemy=set(itertools.chain.from_iterable(s['fleets'][o]));myshots=set(s['shots'][p]);theirshots=set(s['shots'][o]);sunk={i for ship in s['fleets'][o] if set(ship)<=myshots for i in ship};v.update(own=['hit' if i in own and i in theirshots else 'ship' if i in own else 'miss' if i in theirshots else '' for i in range(100)],enemy=['sunk' if i in sunk else 'hit' if i in myshots and i in enemy else 'miss' if i in myshots else '' for i in range(100)],sunk=len([ship for ship in s['fleets'][o] if set(ship)<=myshots]))
+    return v
+
+def public(s, p):
+    v = _view(s, p)
+    v['visual_events'] = [
+        {**{k: e[k] for k in ('seq', 'actor', 'src', 'dst') if k in e},
+         'state': e['views'][p]}
+        for e in s.get('visual_events', [])
+    ]
     return v
