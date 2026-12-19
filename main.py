@@ -33,7 +33,7 @@ NAMES={k:f"{ {'assemblyai':'AssemblyAI','groq':'Groq','cf':'Cloudflare','gemini'
 OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatcher(); lock=asyncio.Lock()
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
-from nebulla_admin_levels import register as register_admin_levels, enabled as admin_levels_enabled, group_permission
+from nebulla_admin_levels import register as register_admin_levels, enabled as admin_levels_enabled, group_permission, quiet_social_text
 register_admin_levels(dp)
 from nebulla_hf import register as register_hf
 register_hf(dp, OWNER)
@@ -968,6 +968,8 @@ async def group_feature_gate(handler,event,data):
             missing=notice.split('</b>\n',1)[1].split('</blockquote>',1)[0]
             return await event.answer('Nebulla бракує прав:\n'+missing,show_alert=True)
         return await event.answer(notice,show_alert=True)
+    if quiet_social_text(msg.text):
+        return  # Still denied, including when only some Telegram rights are missing.
     await msg.reply(notice,parse_mode='HTML')
 
 WELCOME = """🇺🇦 Привіт! Я Nebulla — український бот для автоматичної транскрипції!
@@ -1365,6 +1367,12 @@ async def joined(event:ChatMemberUpdated):
     if event.chat.type in ('group','supergroup'):
         publication_membership(event.chat.id,publication_present(event.new_chat_member))
         _group_rights_cache.pop(event.chat.id,None)
+        if event.old_chat_member.status in ('administrator','creator') and event.new_chat_member.status=='member':
+            try:
+                await event.bot.send_message(event.chat.id,
+                    '⚠️ Nebulla втратила права адміністратора. Функції, яким потрібні ці права, призупинено до їх повернення.')
+            except TelegramAPIError:
+                logging.info('Cannot deliver demotion notice in chat %s',event.chat.id)
         if event.new_chat_member.status in ('administrator','creator') and event.old_chat_member.status not in ('administrator','creator'):
             from nebulla_mtproto_members import initial_roster_sync
             group_roster_schema()

@@ -336,6 +336,13 @@ def command_key(raw):
 
 # Preserve public functions that do not need Telegram administrator rights.
 NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я'}
+def quiet_social_text(text):
+    """Bare RP phrases can be ordinary conversation, even in a reply."""
+    from nebulla_rp import ALIASES
+    raw=' '.join((text or '').casefold().split())
+    return raw in ALIASES or any(raw in words for words in FAMILY_ALIASES.values())
+
+
 async def bot_rights_error(bot,chat,key):
     try:
         member=await bot.get_chat_member(chat,bot.id)
@@ -343,6 +350,10 @@ async def bot_rights_error(bot,chat,key):
         return '⚠️ Не вдалося перевірити права Nebulla в Telegram.'
     if member.status=='creator': return None
     if member.status!='administrator':
+        if key=='panel':
+            return ('⚠️ Для налаштувань призначте Nebulla адміністратором групи. '
+                    'Потрібні дозволи видаляти повідомлення та обмежувати учасників. '
+                    'Для закріплення повідомлень потрібен окремий дозвіл.')
         return '⚠️ Nebulla не має прав адміністратора. Спочатку призначте бота адміністратором групи.'
     rights={'!бан':'can_restrict_members','!розбан':'can_restrict_members','!мут':'can_restrict_members','!розмут':'can_restrict_members','!кік':'can_restrict_members','!видалити':'can_delete_messages','!закріпити':'can_pin_messages','!відкріпити':'can_pin_messages'}
     right=rights.get(key)
@@ -362,15 +373,20 @@ async def command_gate(handler,event,data):
         from nebulla_test_moderation import handle
         return await handle(event)
     if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
+    quiet=quiet_social_text(event.text)
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
         if required and (event.sender_chat or not event.from_user or await user_level(event.bot,event.chat.id,event.from_user.id)<required):
+            if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception:
+        if quiet: return
         return await event.reply('Не вдалося перевірити права.')
     if key not in NO_BOT_ADMIN:
         error=await bot_rights_error(event.bot,event.chat.id,key)
-        if error: return await event.reply(error)
+        if error:
+            if quiet: return
+            return await event.reply(error)
     if key in MOD_LEVELS:
         from nebulla_test_moderation import handle
         return await handle(event)

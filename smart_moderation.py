@@ -74,7 +74,6 @@ class SmartModeration:
         self.slots = asyncio.Semaphore(2)
         self.inflight = set()
         self.checked = OrderedDict()
-        self.rights_notices = OrderedDict()
         self.db.execute("CREATE TABLE IF NOT EXISTS smart_mod_pilot (chat INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS smartmod_transcript (chat INTEGER, source INTEGER, data TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(chat,source))")
         self.db.execute("CREATE TABLE IF NOT EXISTS smartmod_transcript_post (chat INTEGER, post INTEGER, source INTEGER NOT NULL, PRIMARY KEY(chat,post))")
@@ -439,13 +438,8 @@ class SmartModeration:
         if error:
             if reporter:
                 await reporter.reply(error)
-            elif time.monotonic()-self.rights_notices.get(chat,-1000000)>=3600:
-                self.rights_notices[chat]=time.monotonic()
-                self.rights_notices.move_to_end(chat)
-                while len(self.rights_notices)>5000: self.rights_notices.popitem(last=False)
-                await m.reply(error)
+            # Background triggers stay silent. Recheck on the next trigger.
             return bool(reporter)
-        self.rights_notices.pop(chat,None)
         # Rights lookup yields control; reserve only after rechecking concurrent work.
         if mid in self.inflight:
             if reporter:
