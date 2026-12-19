@@ -4,6 +4,7 @@ from collections import Counter
 import chess
 
 R=random.SystemRandom()
+POKER_START_CHIPS=100
 GAMES={'poker':'Покер','blackjack':'Блекджек','durak':'Дурень','domino':'Доміно','backgammon':'Нарди','chess':'Шахи','battleship':'Морський бій'}
 SUITS='SHDC'
 RANKS='23456789TJQKA'
@@ -339,12 +340,27 @@ def bot(s):
     else:chosen=R.choice(a)
     act(s,chosen['id'])
 
+def poker_chips(s):
+    """The per-hand play chips are separate from Social's N-Coins."""
+    paid = s['paid']
+    pot = s['pot']
+    payouts = [0, 0]
+    winner = s['winner']
+    if winner in (0, 1):
+        payouts[winner] = pot
+    elif winner == 2:
+        payouts = [(pot + 1) // 2, pot // 2]
+    return dict(initial_chips=POKER_START_CHIPS,
+                stacks=[POKER_START_CHIPS - paid[i] + payouts[i] for i in (0, 1)],
+                bank=pot - sum(payouts), payout=payouts)
+
+
 def _view(s,p,include_legal=True):
     g=s['game'];o=1-p;v={k:s[k] for k in ('game','turn','winner','reason','moves','variant')};v['legal']=legal(s) if include_legal and s['turn']==p else [];v['you']=p
     if g in ('poker','blackjack','durak','domino'):
         v.update(hand=s['hands'][p],opponent_count=len(s['hands'][o]),deck_count=len(s['deck']))
         if g=='blackjack':v['opponent']=s['hands'][o] if s['winner'] is not None else s['hands'][o][:1];v['total']=bj_total(v['hand']);v['opponent_total']=bj_total(v['opponent'])
-        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [],events=s.get('poker_events',[]) if include_legal else [])
+        if g=='poker':v.update(board=s['board'],pot=s['pot'],paid=s['paid'],street=s['street'],opponent=s['hands'][o] if s['winner'] is not None and s['reason']!='Пас' else [],events=s.get('poker_events',[]) if include_legal else [],**poker_chips(s))
         if g=='durak':v.update(table=s['table'],trump=s['trump'],attacker=s['attacker'],phase=s['phase'],taken=s['taken'])
         if g=='domino':v['chain']=s['chain']
     elif g=='chess':
@@ -355,7 +371,7 @@ def _view(s,p,include_legal=True):
     return v
 
 def public(s, p):
-    v = _view(s, p)
+    v = copy.deepcopy(_view(s, p))
     v['visual_events'] = [
         {**{k: e[k] for k in ('seq', 'actor', 'src', 'dst') if k in e},
          'state': e['views'][p]}
