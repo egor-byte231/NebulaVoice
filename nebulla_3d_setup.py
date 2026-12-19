@@ -1,7 +1,7 @@
 """Install pinned, verified 3D assets locally; no runtime third-party requests."""
 import base64, hashlib, io, os, tarfile, tempfile, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from nebulla_avatar_assets import AVATARS, AVATAR_SOURCE, install_one
+from nebulla_avatar_assets import AVATARS, AVATAR_SOURCE, install_one, install_club_motion
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 DEST=ROOT/'nebulla_3d_assets'
@@ -51,6 +51,7 @@ def main():
     if failures:
         for name,err in failures:print(f'Avatar {name}: {err}',flush=True)
         raise SystemExit('Some avatars could not be installed; rerun setup to retry.')
+    print(install_club_motion(DEST))
     print(f'All {len(AVATARS)} character models are ready.')
 
 if __name__=='__main__':main()

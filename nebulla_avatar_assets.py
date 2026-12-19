@@ -45,7 +45,11 @@ def read_glb(data: bytes):
     return json.loads(chunks[0x4E4F534A]), chunks[0x004E4942]
 
 
-def pack_glb(data: bytes) -> bytes:
+CLUB_CLIPS = frozenset({'Idle', 'Walk', 'Talk', 'Laugh', 'Cheer', 'Clap', 'Wave', 'Think', 'Shrug'})
+CLUB_ANIMATIONS_FILE = 'club-motion-v1.glb'
+
+
+def pack_glb(data: bytes, *, animations_only: bool = False) -> bytes:
     doc, binary = read_glb(data)
     if len(doc['buffers']) != 1 or doc['buffers'][0].get('uri'):
         raise ValueError('Expected one embedded buffer')
@@ -53,19 +57,39 @@ def pack_glb(data: bytes) -> bytes:
     # unknown extensions so no hidden buffer/accessor references are lost.
     if set(doc.get('extensionsUsed', ())) - {'EXT_texture_webp'}:
         raise ValueError('Unexpected GLB extensions')
-    doc['animations'] = [a for a in doc.get('animations', []) if a.get('name') == 'Idle']
+    doc['animations'] = [a for a in doc.get('animations', []) if a.get('name') in (CLUB_CLIPS if animations_only else {'Idle'})]
     if not doc['animations']:
         raise ValueError('Idle animation missing')
 
+    if animations_only:
+        # Reuse the same named rig across the roster. A stand-alone motion
+        # library carries no textures, meshes, skin matrices or face morphs.
+        for node in doc['nodes']:
+            node.pop('mesh', None)
+            node.pop('skin', None)
+            node.pop('weights', None)
+        for animation in doc['animations']:
+            channels = [ch for ch in animation['channels']
+                        if ch['target']['path'] == 'rotation']
+            used = sorted({ch['sampler'] for ch in channels})
+            remap = {old: new for new, old in enumerate(used)}
+            animation['samplers'] = [animation['samplers'][i] for i in used]
+            for ch in channels:
+                ch['sampler'] = remap[ch['sampler']]
+            animation['channels'] = channels
+        for key in ('meshes', 'skins', 'materials', 'textures', 'images', 'samplers',
+                    'extensionsUsed', 'extensionsRequired'):
+            doc.pop(key, None)
+
     refs = []
-    for mesh in doc['meshes']:
+    for mesh in doc.get('meshes', []):
         for primitive in mesh['primitives']:
             refs.extend((primitive['attributes'], key) for key in primitive['attributes'])
             if 'indices' in primitive:
                 refs.append((primitive, 'indices'))
             for target in primitive.get('targets', []):
                 refs.extend((target, key) for key in target)
-    for skin in doc['skins']:
+    for skin in doc.get('skins', []):
         if 'inverseBindMatrices' in skin:
             refs.append((skin, 'inverseBindMatrices'))
     for animation in doc['animations']:
@@ -139,3 +163,17 @@ def install_one(name: str, dest: Path, fetch) -> str:
     stamp_tmp.write_text('v1 ' + expected + ' ' + sha256(packed) + '\n')
     stamp_tmp.replace(stamp)
     return name + f' installed ({len(packed) / 1024**2:.1f} MB)'
+
+
+def install_club_motion(dest: Path) -> str:
+    source = (dest / 'daniel.glb').read_bytes()
+    if sha256(source) != AVATARS['daniel'][1]:
+        raise ValueError('Club motion source checksum mismatch')
+    out = dest / CLUB_ANIMATIONS_FILE
+    packed = pack_glb(source, animations_only=True)
+    if out.is_file() and sha256(out.read_bytes()) == sha256(packed):
+        return 'Club motion library already installed'
+    tmp = out.with_suffix('.tmp')
+    tmp.write_bytes(packed)
+    tmp.replace(out)
+    return f'Club motion library installed ({len(packed) / 1024**2:.1f} MB)'

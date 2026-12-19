@@ -3,7 +3,7 @@ import asyncio, json, secrets, time
 from pathlib import Path
 from aiohttp import web
 from nebulla_board_rules import GAMES,new,act,bot,public
-from nebulla_avatar_assets import AVATAR_FILES
+from nebulla_avatar_assets import AVATAR_FILES, CLUB_ANIMATIONS_FILE
 
 CAP=30
 WIN_REWARD=3
@@ -98,17 +98,17 @@ def install_board_routes(app,mini):
             return reply(await result(q,r,uid))
     async def poker_asset(request):
         name=request.match_info['name']
-        if name=='nebulla_poker3d.js':
+        if name in {'nebulla_poker3d.js','nebulla_club.js'}:
             path=Path(__file__).with_name(name)
         elif name in {'table-wood.jpg','table-floor.jpg','table-wall.jpg'}:
             path=Path(__file__).with_name('nebulla_table_textures')/name.removeprefix('table-')
         elif name == 'table-textures.txt':
             path=Path(__file__).with_name('nebulla_table_textures')/'NOTICE.txt'
-        elif name in AVATAR_FILES or name in {'three.module.min.js','three.core.min.js','GLTFLoader.js','BufferGeometryUtils.js','SkeletonUtils.js','daniel.glb','NOTICE.txt'}:
+        elif name in AVATAR_FILES or name in {CLUB_ANIMATIONS_FILE,'three.module.min.js','three.core.min.js','GLTFLoader.js','BufferGeometryUtils.js','SkeletonUtils.js','daniel.glb','NOTICE.txt'}:
             path=Path(__file__).with_name('nebulla_3d_assets')/name
         else:raise web.HTTPNotFound()
         if not path.is_file():raise web.HTTPNotFound()
-        return web.FileResponse(path,headers={'Cache-Control':'public, max-age=86400' if name!='nebulla_poker3d.js' else 'no-cache','X-Content-Type-Options':'nosniff'})
+        return web.FileResponse(path,headers={'Cache-Control':'public, max-age=86400' if name not in {'nebulla_poker3d.js','nebulla_club.js'} else 'no-cache','X-Content-Type-Options':'nosniff'})
     app.router.add_get('/social/board/3d/{name}',poker_asset)
     app.router.add_get('/social/board',page)
     app.router.add_post('/social/board/api',api)
