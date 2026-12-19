@@ -10,6 +10,8 @@ from pathlib import Path
 
 from aiohttp import web
 from aiogram.types import FSInputFile
+from nebulla_post_video import prepare_video
+import math
 
 MAX_SIZE = 2000 * 1024 * 1024
 CHUNK = 4 * 1024 * 1024
@@ -48,10 +50,18 @@ def cleanup(token):
 async def stage(app, entry):
     try:
         path, owner, kind = entry['path'], entry['owner'], entry['kind']
-        if entry['size'] <= 50 * 1024 * 1024:
+        meta = None
+        if kind == 'video':
+            entry['phase'] = 'processing'
+            path, meta = await prepare_video(path, entry.get('optimize', True))
+        size = path.stat().st_size
+        if size > MAX_SIZE:
+            raise ValueError('Prepared file exceeds Telegram limit')
+        entry.update(phase='sending', send_size=size, progress=0)
+        if size <= 50 * 1024 * 1024:
             message = await getattr(app.bot, 'send_' + kind)(
-                owner, FSInputFile(path, filename=entry['name']),
-                **({'supports_streaming': True} if kind == 'video' else {}))
+                owner, FSInputFile(path, filename=path.name),
+                **({'supports_streaming': True, 'width': meta['width'], 'height': meta['height'], 'duration': max(1, math.ceil(meta['duration']))} if meta else {}))
             mid = message.message_id
         else:
             from telethon import TelegramClient
@@ -65,8 +75,12 @@ async def stage(app, entry):
             try:
                 await client.start(bot_token=app.bot.token)
                 peer = await client.get_input_entity(owner)
+                extra = {}
+                if meta:
+                    from telethon.tl.types import DocumentAttributeVideo
+                    extra = dict(attributes=[DocumentAttributeVideo(duration=meta['duration'], w=meta['width'], h=meta['height'], supports_streaming=True)])
                 message = await client.send_file(peer, str(path),
-                    force_document=kind == 'document', supports_streaming=kind == 'video',
+                    force_document=kind == 'document', supports_streaming=kind == 'video', **extra,
                     progress_callback=lambda sent, total: entry.update(progress=int(sent), touched=time.monotonic()))
                 mid = message.id
             finally:
@@ -111,6 +125,7 @@ async def handle_upload(app, owner, payload, reader=None):
         token = secrets.token_urlsafe(24)
         UPLOADS[token] = dict(owner=owner, path=path, directory=directory, name=name,
             size=size, kind=file_kind(name, size), offset=0, progress=0,
+            optimize=payload.get('optimize_video') is not False, phase='uploading', send_size=size,
             touched=time.monotonic(), busy=False, state='uploading')
         asyncio.get_running_loop().call_later(TTL, cleanup, token)
         return response({'upload': token, 'chunk': CHUNK})
@@ -120,7 +135,7 @@ async def handle_upload(app, owner, payload, reader=None):
         return failure('Завантаження не знайдено або термін минув.', 404)
     entry['touched'] = time.monotonic()
     if action == 'upload:status':
-        return response({'state': entry['state'], 'offset': entry['offset'], 'progress': entry['progress']})
+        return response({'state': entry['state'], 'offset': entry['offset'], 'progress': entry['progress'], 'phase': entry.get('phase'), 'send_size': entry.get('send_size', entry['size'])})
     if action == 'upload:cancel':
         if entry['busy']:
             return failure('Завантаження зараз обробляється.', 409)
