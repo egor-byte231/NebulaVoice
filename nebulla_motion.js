@@ -18,3 +18,21 @@ export function buildReference(bones,holder,name){
  return {list,frames,duration:clip.duration};
 }
 export function applyReference(reference,t,weight=1){let {list,frames,duration}=reference,u=T.MathUtils.euclideanModulo(t,duration)/duration*(frames.length-1),i=Math.floor(u),j=Math.min(i+1,frames.length-1),f=u-i;for(let k=0;k<list.length;k++){let bone=list[k];if(weight>=.999)bone.quaternion.copy(frames[i][k]).slerp(frames[j][k],f);else bone.quaternion.slerp(frames[i][k].clone().slerp(frames[j][k],f),weight)}}
+
+// Continuous, independent human idle channels. Events change only after
+// their influence returns to zero; no random per-frame joint movement.
+function idleRandom(seed,index){let n=(Math.imul(seed|0,0x9e3779b1)^Math.imul(index|0,0x85ebca6b))>>>0;n=Math.imul(n^(n>>>16),0x7feb352d);n=Math.imul(n^(n>>>15),0x846ca68b);return ((n^(n>>>16))>>>0)/4294967296}
+export function easedUnit(x){x=Math.max(0,Math.min(1,x));return x*x*x*(x*(x*6-15)+10)}
+const idleMix=(a,b,u)=>a+(b-a)*u;
+function idleTrack(t,seed,period,channel){let clock=t/period,step=Math.floor(clock),u=easedUnit(clock-step);return idleMix(idleRandom(seed,step*17+channel),idleRandom(seed,(step+1)*17+channel),u)*2-1}
+export function humanIdle(t,seed=1,role='seated'){
+ const phase=idleRandom(seed,3)*Math.PI*2,breathPeriod=3.0+idleRandom(seed,5)*1.5;
+ const breath=Math.sin(t*Math.PI*2/breathPeriod+phase);
+ const slot=8.5+idleRandom(seed,7)*5.5,clock=(t+idleRandom(seed,9)*slot)/slot,episode=Math.floor(clock),u=clock-episode;
+ const gesture=Math.floor(idleRandom(seed,episode*19+35)*4);
+ const weight=easedUnit((u-.09)/.18)*(1-easedUnit((u-.68)/.25));
+ const blinkPeriod=3.5+idleRandom(seed,13)*2.1,bc=(t+idleRandom(seed,17)*blinkPeriod)/blinkPeriod,bi=Math.floor(bc),blinkCenter=.17+idleRandom(seed,bi*23+19)*.60,blinkDelta=(bc-bi-blinkCenter)*blinkPeriod;
+ const blink=blinkDelta<0?easedUnit((blinkDelta+.095)/.095):1-easedUnit(blinkDelta/.115);
+ const standing=role==='standing';
+ return {breath,gesture,weight,blink,shift:idleTrack(t,seed,5.6,61),yaw:idleTrack(t,seed,3.8,73)*(standing?.20:.13),pitch:idleTrack(t,seed,4.7,79)*.075,roll:idleTrack(t,seed,6.4,83)*.035,lookDown:Math.max(0,idleTrack(t,seed,4.8,89))};
+}
