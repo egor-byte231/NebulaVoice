@@ -1,4 +1,5 @@
 import json
+from io import BytesIO
 import struct
 import tempfile
 import unittest
@@ -65,6 +66,35 @@ class AvatarAssetTests(unittest.TestCase):
             (dest/'avatar-test.glb').write_bytes(b'tampered')
             self.assertIn('installed', install_one('test', dest, fetch))
             fetch.assert_called_once()
+
+    def test_optimized_textures_keep_face_and_reduce_other_maps(self):
+        from PIL import Image
+        from nebulla_avatar_assets import _optimized_image_views
+        original = BytesIO()
+        Image.new('RGB', (2048, 2048), (92, 130, 170)).save(original, 'WEBP')
+        data = original.getvalue()
+        doc = {'bufferViews': [{'buffer': 0, 'byteOffset': i*len(data), 'byteLength': len(data)} for i in range(3)],
+               'images': [{'bufferView': i, 'mimeType': 'image/webp'} for i in range(3)],
+               'textures': [{'extensions': {'EXT_texture_webp': {'source': i}}} for i in range(3)],
+               'materials': [{'name': 'm008_head', 'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}},
+                             {'name': 'jacket', 'pbrMetallicRoughness': {'baseColorTexture': {'index': 1}}, 'normalTexture': {'index': 2}}]}
+        changed = _optimized_image_views(doc, data*3)
+        self.assertNotIn(0, changed)
+        self.assertEqual(Image.open(BytesIO(changed[1])).size, (1024, 1024))
+        self.assertEqual(Image.open(BytesIO(changed[2])).size, (512, 512))
+
+    def test_v1_packed_avatar_migrates_without_network(self):
+        from nebulla_avatar_assets import ASSET_PACK_VERSION
+        source = fixture()
+        with tempfile.TemporaryDirectory() as td, patch.dict(AVATARS, {'test': ('test.glb', sha256(source))}):
+            dest = Path(td)
+            old = pack_glb(source)
+            (dest/'avatar-test.glb').write_bytes(old)
+            (dest/'avatar-test.sha256').write_text('v1 '+sha256(source)+' '+sha256(old)+'\n')
+            fetch = Mock(side_effect=AssertionError('unexpected network'))
+            self.assertIn('installed', install_one('test', dest, fetch))
+            fetch.assert_not_called()
+            self.assertTrue((dest/'avatar-test.sha256').read_text().startswith(ASSET_PACK_VERSION+' '))
 
     def test_reject_unsupported_data(self):
         with self.assertRaises(ValueError):

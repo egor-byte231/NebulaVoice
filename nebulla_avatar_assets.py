@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import json
 import struct
 from pathlib import Path
@@ -49,7 +50,61 @@ CLUB_CLIPS = frozenset({'Idle', 'Walk', 'Talk', 'Laugh', 'Cheer', 'Clap', 'Wave'
 CLUB_ANIMATIONS_FILE = 'club-motion-v1.glb'
 
 
-def pack_glb(data: bytes, *, animations_only: bool = False) -> bytes:
+ASSET_PACK_VERSION = 'v2'
+# Keep the closest face crisp. Body and clothing diffuse maps use 1K, normal
+# maps use 1K for the face / 512 for clothing, packed roughness at 512.
+# This replaces dozens of decoded 2048x2048 textures without changing meshes.
+def _optimized_image_views(doc: dict, binary: bytes) -> dict[int, bytes]:
+    from PIL import Image
+    textures = doc.get('textures', [])
+    images = doc.get('images', [])
+    if not textures or not images:
+        return {}
+    limits = {}
+    lossless = set()
+
+    def mark(info, limit, data_map=False):
+        if not info or 'index' not in info:
+            return
+        texture = textures[info['index']]
+        index = texture.get('extensions', {}).get('EXT_texture_webp', {}).get('source', texture.get('source'))
+        if index is None:
+            return
+        limits[index] = max(limit, limits.get(index, 0))
+        if data_map:
+            lossless.add(index)
+
+    for material in doc.get('materials', []):
+        face = material.get('name', '').lower().endswith('_head')
+        pbr = material.get('pbrMetallicRoughness', {})
+        mark(pbr.get('baseColorTexture'), 2048 if face else 1024)
+        mark(pbr.get('metallicRoughnessTexture'), 512, True)
+        mark(material.get('normalTexture'), 1024 if face else 512, True)
+        mark(material.get('occlusionTexture'), 512, True)
+        mark(material.get('emissiveTexture'), 1024)
+    changed = {}
+    for i, limit in limits.items():
+        image = images[i]
+        # WebP source is pinned and verified; never silently change MIME type.
+        if image.get('mimeType') != 'image/webp' or 'bufferView' not in image:
+            continue
+        view_id = image['bufferView']
+        view = doc['bufferViews'][view_id]
+        offset = view.get('byteOffset', 0)
+        data = binary[offset:offset+view['byteLength']]
+        with Image.open(BytesIO(data)) as original:
+            if max(original.size) <= limit:
+                continue
+            original.load()
+            resized = original.copy()
+            resized.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            resized.save(out, format='WEBP', lossless=i in lossless, quality=86, method=4)
+            changed[view_id] = out.getvalue()
+    return changed
+
+
+def pack_glb(data: bytes, *, animations_only: bool = False, optimize_images: bool = False) -> bytes:
     doc, binary = read_glb(data)
     if len(doc['buffers']) != 1 or doc['buffers'][0].get('uri'):
         raise ValueError('Expected one embedded buffer')
@@ -114,6 +169,7 @@ def pack_glb(data: bytes, *, animations_only: bool = False) -> bytes:
         if 'bufferView' in image:
             view_refs.append((image, 'bufferView'))
 
+    optimized = _optimized_image_views(doc, binary) if optimize_images and not animations_only else {}
     old_views = doc['bufferViews']
     used_views = sorted({parent[key] for parent, key in view_refs})
     view_map = {old: new for new, old in enumerate(used_views)}
@@ -129,7 +185,9 @@ def pack_glb(data: bytes, *, animations_only: bool = False) -> bytes:
             raise ValueError('Invalid buffer view')
         new_binary.extend(b'\0' * (-len(new_binary) % 4))
         view['byteOffset'] = len(new_binary)
-        new_binary.extend(binary[start:end])
+        payload = optimized.get(index, binary[start:end])
+        view['byteLength'] = len(payload)
+        new_binary.extend(payload)
         doc['bufferViews'].append(view)
     for parent, key in view_refs:
         parent[key] = view_map[parent[key]]
@@ -148,19 +206,26 @@ def install_one(name: str, dest: Path, fetch) -> str:
     out = dest / ('avatar-' + name + '.glb')
     stamp = out.with_suffix('.sha256')
     # Source hash + packed hash identify the exact local, versioned asset.
+    cached = None
     if stamp.is_file() and out.is_file():
         fields = stamp.read_text().split()
-        if len(fields) == 3 and fields[0] == 'v1' and fields[1] == expected and fields[2] == sha256(out.read_bytes()):
-            return name + ' already installed'
-    data = (dest / 'daniel.glb').read_bytes() if name == 'daniel' and (dest / 'daniel.glb').is_file() else fetch(AVATAR_SOURCE + 'models/' + source)
-    if sha256(data) != expected:
+        installed = out.read_bytes()
+        if len(fields) == 3 and fields[1] == expected and fields[2] == sha256(installed):
+            if fields[0] == ASSET_PACK_VERSION:
+                return name + ' already installed'
+            if fields[0] == 'v1':
+                # The verified previous packed GLB contains the source textures.
+                # Upgrade offline without re-downloading all nine characters.
+                cached = installed
+    data = cached if cached is not None else (dest / 'daniel.glb').read_bytes() if name == 'daniel' and (dest / 'daniel.glb').is_file() else fetch(AVATAR_SOURCE + 'models/' + source)
+    if cached is None and sha256(data) != expected:
         raise ValueError('Avatar checksum mismatch: ' + name)
-    packed = pack_glb(data)
+    packed = pack_glb(data, optimize_images=True)
     tmp = out.with_suffix('.tmp')
     tmp.write_bytes(packed)
     tmp.replace(out)
     stamp_tmp = stamp.with_suffix('.tmp')
-    stamp_tmp.write_text('v1 ' + expected + ' ' + sha256(packed) + '\n')
+    stamp_tmp.write_text(ASSET_PACK_VERSION + ' ' + expected + ' ' + sha256(packed) + '\n')
     stamp_tmp.replace(stamp)
     return name + f' installed ({len(packed) / 1024**2:.1f} MB)'
 

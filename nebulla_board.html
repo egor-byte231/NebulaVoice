@@ -100,12 +100,15 @@ function pick3D(hit){
  if(hit.type==='card'&&p.game==='durak'||hit.type==='tile'&&p.game==='domino'){selection=i;render()}
 }
 function renderPokerFullscreen(p){
- startPokerFullscreen();root.replaceChildren();
- if(!landscape()){
+ startPokerFullscreen();
+ if(!landscape()){root.replaceChildren();
   let gate=el(root,'div','poker-rotate');btn(gate,'‹ Вийти',lobby,'rotate-back');let phone=el(gate,'div','rotate-phone');phone.setAttribute('aria-hidden','true');el(gate,'h2','','Поверни телефон');el(gate,'p','','Для 3D-гри потрібен горизонтальний екран. Увімкни автоповорот, якщо екран не повертається.');btn(gate,'На весь екран',()=>{requestPokerFullscreen();try{screen.orientation?.lock?.('landscape')?.catch(()=>{})}catch{}},'ghost');btn(gate,'Класичний режим',chooseClassic,'ghost');return
  }
  lockPokerLandscape();
- let stage=el(root,'div','poker-stage poker-full-stage');
+ // Keep the WebGL canvas and its drawing buffer alive through normal moves.
+ let stage=root.querySelector('.poker-full-stage');
+ if(!stage||stage.dataset.roomCode!==p.code){root.replaceChildren();stage=el(root,'div','poker-stage poker-full-stage');stage.dataset.roomCode=p.code}
+ else for(let child of [...root.children])if(child!==stage)child.remove();
  let hud=el(root,'div','poker-hud');btn(hud,'‹ Вийти',lobby,'ghost');let title=el(hud,'div','poker-title');el(title,'strong','','Nebulla · '+games[p.game][0]);el(title,'small','',p.winner!==null?'Партію завершено':p.turn===p.you?'Твій хід':'Хід суперника');let tools=el(hud,'div','poker-tools');if(p.mode==='online')btn(tools,p.code,()=>navigator.clipboard?.writeText(p.code).catch(()=>{}),'ghost');let full=btn(tools,'⛶',requestPokerFullscreen,'ghost');full.id='poker-fullscreen-retry';full.setAttribute('aria-label','На весь екран');full.hidden=!!tg?.isFullscreen;let reset=btn(tools,'↺ Камера',()=>pokerModule?.resetCamera?.(),'ghost');reset.setAttribute('aria-label','Повернути камеру');btn(tools,'2D',chooseClassic,'ghost');el(root,'div','camera-hint','Проведи пальцем · двома пальцями наблизь');
  let bottom=el(root,'div','poker-overlay-bottom'),read=el(bottom,'div','poker-full-readout');
  const fmt=c=>c?(c[0]==='T'?'10':c[0])+suits[c[1]]:'—';

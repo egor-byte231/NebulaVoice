@@ -21,9 +21,9 @@ export function clubWorld(scene,h,m){
  const dark=material(0x211c23,.7),edging=material(0x442f2c,.53),velvet=velvetMat,gold=material(0xc8a263,.32,.6),cream=material(0xc9baa1,.84);
  const glow=new T.MeshStandardMaterial({color:0xffe6bd,emissive:0xffcb82,emissiveIntensity:2,roughness:.65});
  // Timber aisles and individual woven rugs beneath each table.
- box(scene,15,.14,15,floorMat,0,-.071,-3.2);
+ mesh(scene,new T.BoxGeometry(15,.14,15,30,1,30),floorMat,0,-.071,-3.2);
  oval(scene,1.30,1.15,.008,rug,.006);
- box(scene,15,3.8,.15,wall,0,1.9,-10.65);for(let x of [-7.5,7.5])box(scene,.15,3.8,15,wall,x,1.9,-3.2);box(scene,15,3.8,.15,wall,0,1.9,4.25);
+ mesh(scene,new T.BoxGeometry(15,3.8,.15,24,8,1),wall,0,1.9,-10.65);for(let x of [-7.5,7.5])mesh(scene,new T.BoxGeometry(.15,3.8,15,1,8,24),wall,x,1.9,-3.2);mesh(scene,new T.BoxGeometry(15,3.8,.15,24,8,1),wall,0,1.9,4.25);
  box(scene,15,.10,15,dark,0,3.77,-3.2);wainscot(scene,0,-10.54,0,14.8,walnut,oak);wainscot(scene,-7.38,-3.2,Math.PI/2,14.8,walnut,oak);wainscot(scene,7.38,-3.2,-Math.PI/2,14.8,walnut,oak);
  // Recessed gold wall trim, fluted columns, ceiling coffers, warm sconces.
  for(let x of [-7.25,-3.75,0,3.75,7.25]){box(scene,.23,3.61,.27,walnut,x,1.82,-10.35);box(scene,.31,.16,.34,gold,x,3.43,-10.35);box(scene,.32,.20,.34,walnut,x,.10,-10.35)}
@@ -63,15 +63,26 @@ export function clubWorld(scene,h,m){
  return tableSeats;
 }
 
+// Keep full 2K facial textures only on the close actors. Distant NPCs
+// occupy a few dozen pixels; 512px diffuse is sufficient and dramatically
+// reduces GPU texture residency and bandwidth on mobile hardware.
+const textureVariants=new WeakMap();
+export function textureLOD(src,limit=512,anisotropy=4){
+ if(!src?.image)return src;let img=src.image,w=img.width||img.videoWidth,h=img.height||img.videoHeight;if(!w||!h)return src;
+ if(Math.max(w,h)<=limit){src.anisotropy=Math.max(src.anisotropy||1,anisotropy);return src}
+ let variants=textureVariants.get(src),key=limit+':'+anisotropy;if(!variants){variants=new Map();textureVariants.set(src,variants)}if(variants.has(key))return variants.get(key);
+ let ratio=limit/Math.max(w,h),c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*ratio));c.height=Math.max(1,Math.round(h*ratio));let ctx=c.getContext('2d',{alpha:true});ctx.imageSmoothingQuality='high';ctx.drawImage(img,0,0,c.width,c.height);
+ let out=new T.CanvasTexture(c);out.colorSpace=src.colorSpace;out.flipY=src.flipY;out.wrapS=src.wrapS;out.wrapT=src.wrapT;out.magFilter=src.magFilter;out.minFilter=src.minFilter;out.anisotropy=anisotropy;out.repeat.copy(src.repeat);out.offset.copy(src.offset);out.center.copy(src.center);out.rotation=src.rotation;out.channel=src.channel;out.needsUpdate=true;variants.set(key,out);return out
+}
 const backgroundGeometries=new WeakMap(),backgroundMaterials=new WeakMap();
 // Distance-only mesh LOD. Retain UV seams and dominant skin joints while
 // clustering tiny polygons that are sub-pixel at the neighboring tables.
 function crowdGeometry(src){let geo=backgroundGeometries.get(src);if(geo)return geo;let p=src.attributes.position,n=src.attributes.normal,uv=src.attributes.uv,si=src.attributes.skinIndex,sw=src.attributes.skinWeight,ix=src.index;
  if(!p||!n||!uv||!si||!sw||!ix||src.groups.length>1){geo=new T.BufferGeometry();for(let key of ['position','normal','uv','skinIndex','skinWeight'])if(src.attributes[key])geo.setAttribute(key,src.attributes[key]);geo.setIndex(ix);for(let g of src.groups)geo.addGroup(g.start,g.count,g.materialIndex);backgroundGeometries.set(src,geo);return geo}
- let high=0,low=Infinity;for(let i=0;i<p.count;i++){high=Math.max(high,p.getY(i));low=Math.min(low,p.getY(i))}let cell=low>1.45?.014:.032,uvCell=low>1.45?.042:.065,groups=new Map(),remap=new Uint32Array(p.count),vertices=[];
+ let high=0,low=Infinity;for(let i=0;i<p.count;i++){high=Math.max(high,p.getY(i));low=Math.min(low,p.getY(i))}let cell=low>1.45?.018:.043,uvCell=low>1.45?.055:.085,groups=new Map(),remap=new Uint32Array(p.count),vertices=[];
  for(let i=0;i<p.count;i++){let weights=[sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i)],joints=[si.getX(i),si.getY(i),si.getZ(i),si.getW(i)],dominant=joints[weights.indexOf(Math.max(...weights))],qx=Math.round(p.getX(i)/cell),qy=Math.round(p.getY(i)/cell),qz=Math.round(p.getZ(i)/cell),u=Math.round(uv.getX(i)/uvCell),v=Math.round(uv.getY(i)/uvCell),nx=Math.round(n.getX(i)*1.5),ny=Math.round(n.getY(i)*1.5),nz=Math.round(n.getZ(i)*1.5),key=[qx,qy,qz,u,v,nx,ny,nz,dominant].join(':');let entry=groups.get(key);if(!entry){entry={id:vertices.length,count:0,xyz:V(),normal:V(),uv:new T.Vector2(),joints,weights};vertices.push(entry);groups.set(key,entry)}entry.count++;entry.xyz.add(V(p.getX(i),p.getY(i),p.getZ(i)));entry.normal.add(V(n.getX(i),n.getY(i),n.getZ(i)));entry.uv.add(new T.Vector2(uv.getX(i),uv.getY(i)));remap[i]=entry.id}
  let positions=[],normals=[],uvs=[],joints=[],weights=[],indices=[],seen=new Set();for(let v of vertices){positions.push(...v.xyz.divideScalar(v.count).toArray());normals.push(...v.normal.normalize().toArray());uvs.push(...v.uv.divideScalar(v.count).toArray());joints.push(...v.joints);weights.push(...v.weights)}for(let i=0;i<ix.count;i+=3){let a=remap[ix.getX(i)],b=remap[ix.getX(i+1)],c=remap[ix.getX(i+2)];if(a===b||b===c||a===c)continue;let key=[a,b,c].sort((a,b)=>a-b).join(':');if(seen.has(key))continue;seen.add(key);indices.push(a,b,c)}geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(positions,3));geo.setAttribute('normal',new T.Float32BufferAttribute(normals,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));geo.setAttribute('skinIndex',new T.Uint16BufferAttribute(joints,4));geo.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));geo.setIndex(indices);geo.computeBoundingSphere();backgroundGeometries.set(src,geo);return geo}
-function crowdMaterial(src){let m=backgroundMaterials.get(src);if(!m){m=new T.MeshLambertMaterial({color:src.color,map:src.map,side:src.side,alphaTest:Math.max(src.alphaTest||0,src.transparent?.45:0),transparent:false});backgroundMaterials.set(src,m)}return m}
+function crowdMaterial(src){let m=backgroundMaterials.get(src);if(!m){m=new T.MeshLambertMaterial({color:src.color,map:textureLOD(src.map,512,2),side:src.side,alphaTest:Math.max(src.alphaTest||0,src.transparent?.45:0),transparent:false});backgroundMaterials.set(src,m)}return m}
 export function standingActor(scene,loaded,outfitMeshes,{x=0,z=0,angle=0,role='guest',route=null,phase=0,detailed=false}={}){
  const g=clone(loaded.gltf.scene),holder=new T.Group();scene.add(holder);holder.add(g);holder.position.set(x,0,z);holder.rotation.y=angle;
  let names=[],bones={};g.traverse(o=>{if(o.isMesh)names.push(o.name);if(o.isBone)bones[o.name.replace(/^mixamorig:?/,'')]=o});const wardrobe=outfitMeshes(names,loaded.profile.style);
