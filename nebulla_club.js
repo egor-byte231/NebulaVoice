@@ -1,6 +1,6 @@
 import * as T from './three.module.min.js';
-import { GLTFLoader } from './GLTFLoader.js';
 import { clone } from './SkeletonUtils.js';
+import {buildReference,applyReference} from './nebulla_motion.js';
 
 // A fictional, fully modeled card club. All other tables and cabinets are
 // scenery; they never change a player's balance or actual match state.
@@ -17,12 +17,12 @@ export function routePosition(route,distance){
 }
 export function clubWorld(scene,h,m){
  let {box,roundedBox,cyl,mesh,group,oval,rim,chair,wainscot,texture,noise,cardObj,chipObj,material}=h;
- let {walnut,oak,wall,brass,leather,felt}=m;
- const dark=material(0x211c23,.7),edging=material(0x442f2c,.53),velvet=material(0x513039,.9),gold=material(0xc8a263,.32,.6),cream=material(0xc9baa1,.84);
+ let {walnut,oak,wall,brass,leather,felt,floorMat,rug,velvetMat}=m;
+ const dark=material(0x211c23,.7),edging=material(0x442f2c,.53),velvet=velvetMat,gold=material(0xc8a263,.32,.6),cream=material(0xc9baa1,.84);
  const glow=new T.MeshStandardMaterial({color:0xffe6bd,emissive:0xffcb82,emissiveIntensity:2,roughness:.65});
- let carpet=texture('club-carpet',(c,w,h)=>{c.fillStyle='#382a30';c.fillRect(0,0,w,h);let seed=9;for(let i=0;i<42000;i++){seed=Math.imul(seed,1664525)+1013904223|0;c.fillStyle=i%2?'rgba(181,142,107,.13)':'rgba(14,9,13,.22)';c.fillRect((seed>>>0)%w,((seed>>>16)^i)%h,1,2)}for(let y=-64;y<h+64;y+=128)for(let x=-64;x<w+64;x+=128){c.strokeStyle='#59404b';c.lineWidth=2;c.beginPath();c.moveTo(x,y-48);c.lineTo(x+35,y);c.lineTo(x,y+48);c.lineTo(x-35,y);c.closePath();c.stroke();c.strokeStyle='#79654b';c.lineWidth=1;c.strokeRect(x-7,y-7,14,14);c.fillStyle='#694450';c.beginPath();c.arc(x+64,y+64,5,0,TAU);c.fill()}},512,512,10);
- const floor=material(0xffffff,.93,0,carpet,carpet,.0015);
- box(scene,15,.14,15,oak,0,-.08,-3.2);box(scene,13.8,.012,13.0,floor,0,.001,-3.2);
+ // Timber aisles and individual woven rugs beneath each table.
+ box(scene,15,.14,15,floorMat,0,-.071,-3.2);
+ oval(scene,1.30,1.15,.008,rug,.006);
  box(scene,15,3.8,.15,wall,0,1.9,-10.65);for(let x of [-7.5,7.5])box(scene,.15,3.8,15,wall,x,1.9,-3.2);box(scene,15,3.8,.15,wall,0,1.9,4.25);
  box(scene,15,.10,15,dark,0,3.77,-3.2);wainscot(scene,0,-10.54,0,14.8,walnut,oak);wainscot(scene,-7.38,-3.2,Math.PI/2,14.8,walnut,oak);wainscot(scene,7.38,-3.2,-Math.PI/2,14.8,walnut,oak);
  // Recessed gold wall trim, fluted columns, ceiling coffers, warm sconces.
@@ -47,7 +47,7 @@ export function clubWorld(scene,h,m){
  const poolMap=texture('club-floor-light',(c,w,h)=>{let g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);g.addColorStop(0,'rgba(255,199,125,.18)');g.addColorStop(.4,'rgba(255,195,120,.09)');g.addColorStop(1,'rgba(255,180,92,0)');c.fillStyle=g;c.fillRect(0,0,w,h)},128,128);const poolMat=new T.MeshBasicMaterial({map:poolMap,transparent:true,depthWrite:false,blending:T.AdditiveBlending,opacity:.65,toneMapped:false});
  let tableSeats=[];
  for(let j=0;j<CLUB_TABLES.length;j++){
-  let {x,z}=CLUB_TABLES[j],p=group(scene,x,0,z),rx=.88,rz=.51;let shadow=mesh(p,new T.PlaneGeometry(3.0,2.25),shadows,0,.012,0);shadow.rotation.x=-Math.PI/2;shadow.castShadow=false;shadow.receiveShadow=false;let pool=mesh(p,new T.PlaneGeometry(3.9,3.8),poolMat,0,.009,0);pool.rotation.x=-Math.PI/2;pool.castShadow=false;pool.receiveShadow=false;
+  let {x,z}=CLUB_TABLES[j],p=group(scene,x,0,z),rx=.88,rz=.51;oval(p,1.37,1.09,.008,rug,.006);let shadow=mesh(p,new T.PlaneGeometry(3.0,2.25),shadows,0,.016,0);shadow.rotation.x=-Math.PI/2;shadow.castShadow=false;shadow.receiveShadow=false;let pool=mesh(p,new T.PlaneGeometry(3.9,3.8),poolMat,0,.013,0);pool.rotation.x=-Math.PI/2;pool.castShadow=false;pool.receiveShadow=false;
   oval(p,rx,rz,.055,walnut,.718);oval(p,rx-.01,rz-.01,.03,leather,.745);let pad=rim(p,rx-.037,rz-.037,.028,leather,.754);pad.scale.z=.52;oval(p,rx-.065,rz-.065,.014,j%2?material(0x3c465c,.93):felt,.756);rim(p,rx-.065,rz-.065,.0024,brass,.764);
   for(let dx of [-.50,.50])for(let dz of [-.29,.29])box(p,.07,.69,.07,walnut,dx,.345,dz);
   // Far-side seats face the table; wide aisles remain between table groups.
@@ -63,8 +63,6 @@ export function clubWorld(scene,h,m){
  return tableSeats;
 }
 
-let motionPromise;
-export function clubMotions(){return motionPromise??=new GLTFLoader().loadAsync(new URL('./club-motion-v1.glb',import.meta.url).href).then(x=>x.animations).catch(e=>{motionPromise=null;console.warn('Club motion library unavailable',e);return []})}
 const backgroundGeometries=new WeakMap(),backgroundMaterials=new WeakMap();
 // Distance-only mesh LOD. Retain UV seams and dominant skin joints while
 // clustering tiny polygons that are sub-pixel at the neighboring tables.
@@ -80,12 +78,11 @@ export function standingActor(scene,loaded,outfitMeshes,{x=0,z=0,angle=0,role='g
  let hidden=[];g.traverse(o=>{if(o.isMesh){o.visible=wardrobe.has(o.name);if(!o.visible){hidden.push(o);return}o.castShadow=false;o.receiveShadow=detailed;o.frustumCulled=false;if(!detailed){o.geometry=crowdGeometry(o.geometry);o.material=Array.isArray(o.material)?o.material.map(crowdMaterial):crowdMaterial(o.material);o.morphTargetDictionary=undefined;o.morphTargetInfluences=undefined}}});for(let o of hidden)o.removeFromParent();
  // Do not retain any world translation from the source clips; all movement
  // is along explicit collision-free walkways in the club plan.
- const mixer=new T.AnimationMixer(g);return {g,holder,bones,mixer,role,route,phase,angle,loaded,next:0,action:null,clipName:null}
+ const mixer=new T.AnimationMixer(g);let a={g,holder,bones,mixer,role,route,phase,angle,loaded,next:0,action:null,clipName:null};if(role==='walker'){a.reference=buildReference(bones,holder,'walking');a.ground=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y)}return a
 }
-export function tickStanding(actor,clips,t,dt){
- let {mixer,route,phase,holder,role}=actor;
- if(route){let distance=(t+phase)*.72,p=routePosition(route,distance),before=routePosition(route,distance-.19),after=routePosition(route,distance+.19);holder.position.x=(before.x+p.x*2+after.x)/4;holder.position.z=(before.z+p.z*2+after.z)/4;p.angle=Math.atan2(after.x-before.x,after.z-before.z);let diff=T.MathUtils.euclideanModulo(p.angle-holder.rotation.y+Math.PI,TAU)-Math.PI;holder.rotation.y+=diff*Math.min(1,dt*5)}
- if(t>=actor.next){let pool=role==='walker'?['Walk']:role==='dealer'?['Idle','Think','Talk']:['Idle','Talk','Laugh','Cheer','Clap','Wave','Shrug'];let name=pool[Math.floor((Math.sin(t*.21+phase*7)*.5+.5)*pool.length)%pool.length];let source=clips.find(c=>c.name===name)||actor.loaded.gltf.animations.find(c=>c.name==='Idle');
-  if(source&&actor.clipName!==name){let tracks=source.tracks.filter(tr=>/\.quaternion$/.test(tr.name)&&!/(?:Hand(?:Thumb|Index|Middle|Ring|Pinky)|ToeBase)/.test(tr.name));actor.filtered??=new Map();let c=actor.filtered.get(name);if(!c){c=new T.AnimationClip(name,source.duration,tracks);actor.filtered.set(name,c)}let a=mixer.clipAction(c);a.reset().setEffectiveTimeScale(role==='walker'?.83:1).play();if(actor.action)a.crossFadeFrom(actor.action,.45,false);actor.action=a;actor.clipName=name}actor.next=t+3.1+(phase%3);}
- if(actor.action)mixer.setTime(t+phase);if(route)holder.position.y=.008*Math.sin((t+phase)*9.1);
+export function tickStanding(actor,t,dt){
+ let {route,phase,holder,reference,bones}=actor;if(!route||!reference)return;
+ // A 1.33 second cycle moves a planted toe ~0.67m per step, about 1 m/s.
+ // Match route speed to the source stance-foot speed instead of skating.
+ let clock=(t+phase)*.82,distance=clock*.99,p=routePosition(route,distance),before=routePosition(route,distance-.22),after=routePosition(route,distance+.22);holder.position.set((before.x+p.x*2+after.x)/4,0,(before.z+p.z*2+after.z)/4);p.angle=Math.atan2(after.x-before.x,after.z-before.z);let diff=T.MathUtils.euclideanModulo(p.angle-holder.rotation.y+Math.PI,TAU)-Math.PI;holder.rotation.y+=diff*Math.min(1,dt*7);applyReference(reference,clock);let foot=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y);holder.position.y=actor.ground-foot;
 }

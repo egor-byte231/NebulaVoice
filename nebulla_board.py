@@ -98,9 +98,9 @@ def install_board_routes(app,mini):
             return reply(await result(q,r,uid))
     async def poker_asset(request):
         name=request.match_info['name']
-        if name in {'nebulla_poker3d.js','nebulla_club.js'}:
+        if name in {'nebulla_poker3d.js','nebulla_club.js','nebulla_motion.js'}:
             path=Path(__file__).with_name(name)
-        elif name in {'table-wood.jpg','table-floor.jpg','table-wall.jpg'}:
+        elif name in {'table-wood.jpg','table-floor.jpg','table-wall.jpg','table-leather.jpg','table-leather-normal.jpg','table-felt.jpg','table-felt-normal.jpg','table-velvet.jpg','table-carpet.jpg'}:
             path=Path(__file__).with_name('nebulla_table_textures')/name.removeprefix('table-')
         elif name == 'table-textures.txt':
             path=Path(__file__).with_name('nebulla_table_textures')/'NOTICE.txt'
@@ -108,7 +108,7 @@ def install_board_routes(app,mini):
             path=Path(__file__).with_name('nebulla_3d_assets')/name
         else:raise web.HTTPNotFound()
         if not path.is_file():raise web.HTTPNotFound()
-        return web.FileResponse(path,headers={'Cache-Control':'public, max-age=86400' if name not in {'nebulla_poker3d.js','nebulla_club.js'} else 'no-cache','X-Content-Type-Options':'nosniff'})
+        return web.FileResponse(path,headers={'Cache-Control':'public, max-age=86400' if name not in {'nebulla_poker3d.js','nebulla_club.js','nebulla_motion.js'} else 'no-cache','X-Content-Type-Options':'nosniff'})
     app.router.add_get('/social/board/3d/{name}',poker_asset)
     app.router.add_get('/social/board',page)
     app.router.add_post('/social/board/api',api)
