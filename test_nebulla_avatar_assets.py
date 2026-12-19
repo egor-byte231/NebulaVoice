@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
 
-from nebulla_avatar_assets import AVATARS, AVATAR_FILES, install_one, pack_glb, read_glb, sha256
+from nebulla_avatar_assets import AVATARS, AVATAR_FILES, VISITOR_FILES, install_one, install_visitor, pack_glb, read_glb, sha256
 
 
 def fixture(extensions=()):
@@ -95,6 +95,27 @@ class AvatarAssetTests(unittest.TestCase):
             self.assertIn('installed', install_one('test', dest, fetch))
             fetch.assert_not_called()
             self.assertTrue((dest/'avatar-test.sha256').read_text().startswith(ASSET_PACK_VERSION+' '))
+
+    def test_visitor_keeps_skin_and_mesh_but_drops_morphs_and_clips(self):
+        doc, binary = read_glb(pack_glb(fixture(), visitor=True))
+        primitive = doc['meshes'][0]['primitives'][0]
+        self.assertNotIn('targets', primitive)
+        self.assertFalse(doc.get('animations'))
+        self.assertEqual(len(doc['accessors']), 3)
+        skin_accessor = doc['accessors'][doc['skins'][0]['inverseBindMatrices']]
+        view = doc['bufferViews'][skin_accessor['bufferView']]
+        self.assertEqual(binary[view['byteOffset']:view['byteOffset']+4], b'\x08'*4)
+
+    def test_visitor_cached_local_install(self):
+        data = fixture()
+        with tempfile.TemporaryDirectory() as td, patch.dict(AVATARS, {'test': ('test.glb', sha256(data))}):
+            dest = Path(td)
+            install_one('test', dest, Mock(return_value=data))
+            self.assertIn('visitor installed', install_visitor('test', dest))
+            self.assertIn('visitor already installed', install_visitor('test', dest))
+            (dest/'visitor-test.glb').write_bytes(b'tampered')
+            self.assertIn('visitor installed', install_visitor('test', dest))
+            self.assertEqual(VISITOR_FILES, {'visitor-'+name+'.glb' for name in AVATARS if name != 'test'})
 
     def test_reject_unsupported_data(self):
         with self.assertRaises(ValueError):

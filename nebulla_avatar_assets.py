@@ -22,6 +22,7 @@ AVATARS = {
     'priya': ('priya_casual.glb', 'c56dc61a98d803e9cd30885f77fc05a2285494c0634642084d00b232e99fdb51'),
 }
 AVATAR_FILES = frozenset('avatar-' + name + '.glb' for name in AVATARS)
+VISITOR_FILES = frozenset('visitor-' + name + '.glb' for name in AVATARS)
 
 
 def sha256(data: bytes) -> str:
@@ -54,7 +55,7 @@ ASSET_PACK_VERSION = 'v2'
 # Keep the closest face crisp. Body and clothing diffuse maps use 1K, normal
 # maps use 1K for the face / 512 for clothing, packed roughness at 512.
 # This replaces dozens of decoded 2048x2048 textures without changing meshes.
-def _optimized_image_views(doc: dict, binary: bytes) -> dict[int, bytes]:
+def _optimized_image_views(doc: dict, binary: bytes, *, visitor: bool = False) -> dict[int, bytes]:
     from PIL import Image
     textures = doc.get('textures', [])
     images = doc.get('images', [])
@@ -70,7 +71,7 @@ def _optimized_image_views(doc: dict, binary: bytes) -> dict[int, bytes]:
         index = texture.get('extensions', {}).get('EXT_texture_webp', {}).get('source', texture.get('source'))
         if index is None:
             return
-        limits[index] = max(limit, limits.get(index, 0))
+        limits[index] = max(min(limit, 512 if not data_map else 256) if visitor else limit, limits.get(index, 0))
         if data_map:
             lossless.add(index)
 
@@ -104,7 +105,7 @@ def _optimized_image_views(doc: dict, binary: bytes) -> dict[int, bytes]:
     return changed
 
 
-def pack_glb(data: bytes, *, animations_only: bool = False, optimize_images: bool = False) -> bytes:
+def pack_glb(data: bytes, *, animations_only: bool = False, optimize_images: bool = False, visitor: bool = False) -> bytes:
     doc, binary = read_glb(data)
     if len(doc['buffers']) != 1 or doc['buffers'][0].get('uri'):
         raise ValueError('Expected one embedded buffer')
@@ -135,6 +136,18 @@ def pack_glb(data: bytes, *, animations_only: bool = False, optimize_images: boo
         for key in ('meshes', 'skins', 'materials', 'textures', 'images', 'samplers',
                     'extensionsUsed', 'extensionsRequired'):
             doc.pop(key, None)
+
+    if visitor:
+        # Walking visitors use the named skeleton, not facial morphs or
+        # embedded animation clips. Keep the complete mesh topology/skin.
+        doc['animations'] = []
+        for node in doc.get('nodes', []):
+            node.pop('weights', None)
+        for mesh in doc.get('meshes', []):
+            mesh.pop('weights', None)
+            mesh.get('extras', {}).pop('targetNames', None)
+            for primitive in mesh['primitives']:
+                primitive.pop('targets', None)
 
     refs = []
     for mesh in doc.get('meshes', []):
@@ -169,7 +182,7 @@ def pack_glb(data: bytes, *, animations_only: bool = False, optimize_images: boo
         if 'bufferView' in image:
             view_refs.append((image, 'bufferView'))
 
-    optimized = _optimized_image_views(doc, binary) if optimize_images and not animations_only else {}
+    optimized = _optimized_image_views(doc, binary, visitor=visitor) if optimize_images and not animations_only else {}
     old_views = doc['bufferViews']
     used_views = sorted({parent[key] for parent, key in view_refs})
     view_map = {old: new for new, old in enumerate(used_views)}
@@ -229,6 +242,27 @@ def install_one(name: str, dest: Path, fetch) -> str:
     stamp_tmp.replace(stamp)
     return name + f' installed ({len(packed) / 1024**2:.1f} MB)'
 
+
+def install_visitor(name: str, dest: Path) -> str:
+    source = dest / ('avatar-' + name + '.glb')
+    data = source.read_bytes()
+    source_hash = sha256(data)
+    stamp = source.with_suffix('.sha256')
+    fields = stamp.read_text().split()
+    if len(fields) != 3 or fields[0] != ASSET_PACK_VERSION or fields[1] != AVATARS[name][1] or fields[2] != source_hash:
+        raise ValueError('Visitor source checksum mismatch: ' + name)
+    out = dest / ('visitor-' + name + '.glb')
+    mark = out.with_suffix('.sha256')
+    if out.is_file() and mark.is_file() and mark.read_text().split() == ['v1', source_hash, sha256(out.read_bytes())]:
+        return name + ' visitor already installed'
+    packed = pack_glb(data, optimize_images=True, visitor=True)
+    tmp = out.with_suffix('.tmp')
+    tmp.write_bytes(packed)
+    tmp.replace(out)
+    mark_tmp = mark.with_suffix('.tmp')
+    mark_tmp.write_text('v1 '+source_hash+' '+sha256(packed)+'\n')
+    mark_tmp.replace(mark)
+    return name + f' visitor installed ({len(packed) / 1024**2:.1f} MB)'
 
 def install_club_motion(dest: Path) -> str:
     source = (dest / 'daniel.glb').read_bytes()

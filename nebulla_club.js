@@ -6,14 +6,31 @@ import {buildReference,applyReference} from './nebulla_motion.js';
 // scenery; they never change a player's balance or actual match state.
 export const CLUB_TABLES=[{x:-3.05,z:-2.75},{x:3.05,z:-2.75},{x:0,z:-5.85},{x:-5.35,z:-6.15},{x:5.35,z:-6.15}];
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), TAU=Math.PI*2;
-export const WALK_ROUTES=[
- [[-1.42,1.8],[-1.42,-4.55],[-2.8,-4.55],[-2.8,-8.25],[-1.42,-8.25],[-1.42,1.8]],
- [[1.42,-8.25],[2.8,-8.25],[2.8,-4.55],[1.42,-4.55],[1.42,1.8],[1.42,-8.25]],
- [[-6.65,-3.7],[-6.65,1.5],[-5.4,1.5],[-5.4,-3.7],[-6.65,-3.7]]
+// Finite visits: doors -> a specific destination -> pause -> exit.
+// The front doors are outside the seated player's normal field of view.
+const LEFT=[-1.68,4.40],RIGHT=[1.68,4.40];
+export const VISIT_PLANS=[
+ {purpose:'bar',in:[LEFT,[-1.68,-4.4],[-1.68,-7.95],[-3.65,-8.65]],out:[[-3.65,-8.65],[-1.68,-8.15],[1.68,-8.15],[1.68,-4.4],RIGHT],face:Math.PI,stay:12},
+ {purpose:'cabinet',in:[RIGHT,[1.68,1.8],[5.65,1.2],[5.78,-1.25]],out:[[5.78,-1.25],[5.65,1.2],[1.68,1.8],RIGHT],face:Math.PI/2,stay:17},
+ {purpose:'watch-left',in:[LEFT,[-1.68,.7],[-2.40,-1.10]],out:[[-2.40,-1.10],[-1.68,.7],LEFT],face:Math.PI,stay:9},
+ {purpose:'watch-right',in:[RIGHT,[1.68,.6],[2.40,-1.10]],out:[[2.40,-1.10],[1.68,.6],RIGHT],face:Math.PI,stay:13},
+ {purpose:'bar-second',in:[RIGHT,[1.68,-8.15],[-1.68,-8.15],[-4.8,-8.6]],out:[[-4.8,-8.6],[-1.68,-8.15],[-1.68,-4.4],LEFT],face:Math.PI,stay:15}
 ];
+export function pathLength(route){return route.slice(1).reduce((sum,b,i)=>sum+Math.hypot(b[0]-route[i][0],b[1]-route[i][1]),0)}
 export function routePosition(route,distance){
- let lengths=route.slice(1).map((b,i)=>Math.hypot(b[0]-route[i][0],b[1]-route[i][1])),total=lengths.reduce((a,b)=>a+b,0),d=((distance%total)+total)%total;
- for(let i=0;i<lengths.length;i++){if(d<=lengths[i]||i===lengths.length-1){let a=route[i],b=route[i+1],p=d/lengths[i];return {x:a[0]+(b[0]-a[0])*p,z:a[1]+(b[1]-a[1])*p,angle:Math.atan2(b[0]-a[0],b[1]-a[1])}}d-=lengths[i]}
+ let total=pathLength(route),d=Math.max(0,Math.min(total,distance));for(let i=0;i<route.length-1;i++){let a=route[i],b=route[i+1],len=Math.hypot(b[0]-a[0],b[1]-a[1]);if(len<1e-8)continue;if(d<=len||i===route.length-2){let p=Math.min(1,d/len);return {x:a[0]+(b[0]-a[0])*p,z:a[1]+(b[1]-a[1])*p,angle:Math.atan2(b[0]-a[0],b[1]-a[1])}}d-=len}return {x:route[0][0],z:route[0][1],angle:0}
+}
+export function visitPosition(plan,elapsed,speed=.86){
+ const incoming=pathLength(plan.in),outgoing=pathLength(plan.out),enterTime=incoming/speed,leaveTime=outgoing/speed;
+ let route,distance,stage,walking=1;if(elapsed<enterTime){route=plan.in;distance=Math.max(0,elapsed*speed);stage='arriving'}else if(elapsed<enterTime+plan.stay){let end=plan.in.at(-1),u=Math.min(1,(elapsed-enterTime)/.8),last=routePosition(plan.in,incoming);let diff=T.MathUtils.euclideanModulo(plan.face-last.angle+Math.PI,TAU)-Math.PI;return {x:end[0],z:end[1],angle:last.angle+diff*u,walking:0,stage:'visiting',done:false,distance:incoming}}else if(elapsed<enterTime+plan.stay+leaveTime){route=plan.out;distance=(elapsed-enterTime-plan.stay)*speed;stage='leaving'}else{let end=plan.out.at(-1);return {x:end[0],z:end[1],angle:routePosition(plan.out,outgoing).angle,walking:0,stage:'left',done:true,distance:incoming+outgoing}}
+ let p=routePosition(route,distance),before=routePosition(route,distance-.28),after=routePosition(route,distance+.28),length=pathLength(route);walking=T.MathUtils.smoothstep(distance,0,.24)*(1-T.MathUtils.smoothstep(distance,length-.28,length));return {x:(before.x+2*p.x+after.x)/4,z:(before.z+2*p.z+after.z)/4,angle:Math.atan2(after.x-before.x,after.z-before.z),walking,stage,done:false,distance:stage==='leaving'?incoming+distance:distance}
+}
+// Independent simulated rounds at each background table. A stable winner
+// exists for each round; reactions follow the reveal rather than random gestures.
+export function clubRoundAt(table,t,seats=4){
+ let duration=19+table*1.5,clock=t+table*5.7,round=Math.floor(clock/duration),u=((clock%duration)+duration)%duration/duration;
+ let winner=((round*7+table*3)%seats+seats)%seats,turn=Math.min(seats-1,Math.floor(Math.max(0,u-.21)/.31*seats));
+ return {round,phase:u<.21?'deal':u<.52?'bet':u<.68?'reveal':u<.88?'reaction':'rest',u,winner,turn,board:u<.21?Math.min(3,Math.floor(u/.07)):u<.60?3:u<.68?4:5};
 }
 export function clubWorld(scene,h,m){
  let {box,roundedBox,cyl,mesh,group,oval,rim,chair,wainscot,texture,noise,cardObj,chipObj,material}=h;
@@ -23,7 +40,8 @@ export function clubWorld(scene,h,m){
  // Timber aisles and individual woven rugs beneath each table.
  mesh(scene,new T.BoxGeometry(15,.14,15,30,1,30),floorMat,0,-.071,-3.2);
  oval(scene,1.30,1.15,.008,rug,.006);
- mesh(scene,new T.BoxGeometry(15,3.8,.15,24,8,1),wall,0,1.9,-10.65);for(let x of [-7.5,7.5])mesh(scene,new T.BoxGeometry(.15,3.8,15,1,8,24),wall,x,1.9,-3.2);mesh(scene,new T.BoxGeometry(15,3.8,.15,24,8,1),wall,0,1.9,4.25);
+ mesh(scene,new T.BoxGeometry(15,3.8,.15,24,8,1),wall,0,1.9,-10.65);for(let x of [-7.5,7.5])mesh(scene,new T.BoxGeometry(.15,3.8,15,1,8,24),wall,x,1.9,-3.2);for(let [left,right] of [[-7.5,-2.23],[-1.13,1.13],[2.23,7.5]])mesh(scene,new T.BoxGeometry(right-left,3.8,.15,8,8,1),wall,(left+right)/2,1.9,4.25);
+ for(let x of [-1.68,1.68]){box(scene,1.10,1.45,.15,wall,x,3.075,4.25);box(scene,1.17,.085,.20,walnut,x,2.38,4.18);for(let dx of [-.57,.57])box(scene,.075,2.40,.20,walnut,x+dx,1.20,4.18);box(scene,1.09,2.36,.05,dark,x,1.18,4.65);box(scene,1.12,.08,.56,floorMat,x,-.04,4.42)}
  box(scene,15,.10,15,dark,0,3.77,-3.2);wainscot(scene,0,-10.54,0,14.8,walnut,oak);wainscot(scene,-7.38,-3.2,Math.PI/2,14.8,walnut,oak);wainscot(scene,7.38,-3.2,-Math.PI/2,14.8,walnut,oak);
  // Recessed gold wall trim, fluted columns, ceiling coffers, warm sconces.
  for(let x of [-7.25,-3.75,0,3.75,7.25]){box(scene,.23,3.61,.27,walnut,x,1.82,-10.35);box(scene,.31,.16,.34,gold,x,3.43,-10.35);box(scene,.32,.20,.34,walnut,x,.10,-10.35)}
@@ -53,7 +71,7 @@ export function clubWorld(scene,h,m){
   // Far-side seats face the table; wide aisles remain between table groups.
   for(let [dx,dz,angle] of [[-.66,-.63,.65],[.66,-.63,-.65],[-.96,.14,1.68],[.96,.14,-1.68]]){let place=group(p,dx,0,dz);place.rotation.y=angle;chair(place,0,0,leather,walnut);if(j<3||j===3&&dx<0||j===4&&dx>0)tableSeats.push({x:x+dx,z:z+dz,angle,table:j})}
   let dealerChair=group(p,0,0,.79);dealerChair.rotation.y=Math.PI;chair(dealerChair,0,0,leather,walnut);
-  for(let i=0;i<5;i++){let c=cardObj(p,['AS','7H','JC','TD','2S'][i]);c.position.set((i-2)*.077,.768,0)}for(let i=0;i<5;i++){let c=cardObj(p,null);c.position.set(-.12,.766+i*.0012,.32)}
+  for(let i=0;i<5;i++){let c=cardObj(p,null);c.position.set(-.12,.766+i*.0012,.32)}
   for(let [dx,dz] of [[-.38,-.20],[.38,-.20],[-.61,.10],[.61,.10],[.10,.10]]){for(let k=0;k<5;k++)chipObj(p,k%2?0x344c70:0x9b3432).position.set(dx,.766+k*.0034,dz);let c=cardObj(p,null);c.position.set(dx*.64,.768,dz*.82);c.rotation.y=.24}
   cyl(scene,.015,.76,brass,x,3.12,z);cyl(scene,.38,.16,dark,x,2.70,z,.45);cyl(scene,.35,.006,glow,x,2.618,z);
   // Light pools are baked in the architecture instead of lighting every skin pixel.
@@ -83,17 +101,20 @@ function crowdGeometry(src){let geo=backgroundGeometries.get(src);if(geo)return 
  for(let i=0;i<p.count;i++){let weights=[sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i)],joints=[si.getX(i),si.getY(i),si.getZ(i),si.getW(i)],dominant=joints[weights.indexOf(Math.max(...weights))],qx=Math.round(p.getX(i)/cell),qy=Math.round(p.getY(i)/cell),qz=Math.round(p.getZ(i)/cell),u=Math.round(uv.getX(i)/uvCell),v=Math.round(uv.getY(i)/uvCell),nx=Math.round(n.getX(i)*1.5),ny=Math.round(n.getY(i)*1.5),nz=Math.round(n.getZ(i)*1.5),key=[qx,qy,qz,u,v,nx,ny,nz,dominant].join(':');let entry=groups.get(key);if(!entry){entry={id:vertices.length,count:0,xyz:V(),normal:V(),uv:new T.Vector2(),joints,weights};vertices.push(entry);groups.set(key,entry)}entry.count++;entry.xyz.add(V(p.getX(i),p.getY(i),p.getZ(i)));entry.normal.add(V(n.getX(i),n.getY(i),n.getZ(i)));entry.uv.add(new T.Vector2(uv.getX(i),uv.getY(i)));remap[i]=entry.id}
  let positions=[],normals=[],uvs=[],joints=[],weights=[],indices=[],seen=new Set();for(let v of vertices){positions.push(...v.xyz.divideScalar(v.count).toArray());normals.push(...v.normal.normalize().toArray());uvs.push(...v.uv.divideScalar(v.count).toArray());joints.push(...v.joints);weights.push(...v.weights)}for(let i=0;i<ix.count;i+=3){let a=remap[ix.getX(i)],b=remap[ix.getX(i+1)],c=remap[ix.getX(i+2)];if(a===b||b===c||a===c)continue;let key=[a,b,c].sort((a,b)=>a-b).join(':');if(seen.has(key))continue;seen.add(key);indices.push(a,b,c)}geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(positions,3));geo.setAttribute('normal',new T.Float32BufferAttribute(normals,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));geo.setAttribute('skinIndex',new T.Uint16BufferAttribute(joints,4));geo.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));geo.setIndex(indices);geo.computeBoundingSphere();backgroundGeometries.set(src,geo);return geo}
 function crowdMaterial(src){let m=backgroundMaterials.get(src);if(!m){m=new T.MeshLambertMaterial({color:src.color,map:textureLOD(src.map,512,2),side:src.side,alphaTest:Math.max(src.alphaTest||0,src.transparent?.45:0),transparent:false});backgroundMaterials.set(src,m)}return m}
-export function standingActor(scene,loaded,outfitMeshes,{x=0,z=0,angle=0,role='guest',route=null,phase=0,detailed=false}={}){
+export function standingActor(scene,loaded,outfitMeshes,{x=0,z=0,angle=0,role='guest',route=null,phase=0,detailed=false,expressive=false}={}){
  const g=clone(loaded.gltf.scene),holder=new T.Group();scene.add(holder);holder.add(g);holder.position.set(x,0,z);holder.rotation.y=angle;
  let names=[],bones={};g.traverse(o=>{if(o.isMesh)names.push(o.name);if(o.isBone)bones[o.name.replace(/^mixamorig:?/,'')]=o});const wardrobe=outfitMeshes(names,loaded.profile.style);
- let hidden=[];g.traverse(o=>{if(o.isMesh){o.visible=wardrobe.has(o.name);if(!o.visible){hidden.push(o);return}o.castShadow=false;o.receiveShadow=detailed;o.frustumCulled=false;if(!detailed){o.geometry=crowdGeometry(o.geometry);o.material=Array.isArray(o.material)?o.material.map(crowdMaterial):crowdMaterial(o.material);o.morphTargetDictionary=undefined;o.morphTargetInfluences=undefined}}});for(let o of hidden)o.removeFromParent();
+ let hidden=[];g.traverse(o=>{if(o.isMesh){o.visible=wardrobe.has(o.name);if(!o.visible){hidden.push(o);return}o.castShadow=false;o.receiveShadow=detailed;o.frustumCulled=false;if(!detailed){if(role!=='walker'&&!(expressive&&o.name==='Body'))o.geometry=crowdGeometry(o.geometry);else if(role==='walker'&&o.morphTargetInfluences?.length){let src=o.geometry,geo=new T.BufferGeometry();for(let [key,attr] of Object.entries(src.attributes))geo.setAttribute(key,attr);geo.setIndex(src.index);for(let g of src.groups)geo.addGroup(g.start,g.count,g.materialIndex);o.geometry=geo}o.material=Array.isArray(o.material)?o.material.map(crowdMaterial):crowdMaterial(o.material);if(!(expressive&&o.name==='Body')){o.morphTargetDictionary=undefined;o.morphTargetInfluences=undefined}}}});for(let o of hidden)o.removeFromParent();
  // Do not retain any world translation from the source clips; all movement
  // is along explicit collision-free walkways in the club plan.
- const mixer=new T.AnimationMixer(g);let a={g,holder,bones,mixer,role,route,phase,angle,loaded,next:0,action:null,clipName:null};if(role==='walker'){a.reference=buildReference(bones,holder,'walking');a.ground=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y)}return a
+ const mixer=new T.AnimationMixer(g);let a={g,holder,bones,mixer,role,route,phase,angle,loaded,next:0,action:null,clipName:null};if(role==='walker'){a.walkBind=Object.values(bones).map(b=>[b,b.quaternion.clone()]);a.reference=buildReference(bones,holder,'walking');a.ground=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y)}return a
 }
 export function tickStanding(actor,t,dt){
- let {route,phase,holder,reference,bones}=actor;if(!route||!reference)return;
- // A 1.33 second cycle moves a planted toe ~0.67m per step, about 1 m/s.
- // Match route speed to the source stance-foot speed instead of skating.
- let clock=(t+phase)*.82,distance=clock*.99,p=routePosition(route,distance),before=routePosition(route,distance-.22),after=routePosition(route,distance+.22);holder.position.set((before.x+p.x*2+after.x)/4,0,(before.z+p.z*2+after.z)/4);p.angle=Math.atan2(after.x-before.x,after.z-before.z);let diff=T.MathUtils.euclideanModulo(p.angle-holder.rotation.y+Math.PI,TAU)-Math.PI;holder.rotation.y+=diff*Math.min(1,dt*7);applyReference(reference,clock);let foot=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y);holder.position.y=actor.ground-foot;
+ let {visit,holder,reference,bones}=actor;if(!visit||!reference)return null;
+ let state=visitPosition(visit.plan,t-visit.start,visit.speed);holder.position.set(state.x,0,state.z);
+ let diff=T.MathUtils.euclideanModulo(state.angle-holder.rotation.y+Math.PI,TAU)-Math.PI;holder.rotation.y+=diff*Math.min(1,dt*7);
+ let clock=state.distance/.99;if(state.walking<.999)for(let [bone,q] of actor.walkBind)bone.quaternion.copy(q);applyReference(reference,clock,state.walking);
+ // A visitor pauses with both feet grounded and arms hanging at their sides.
+ let foot=Math.min(bones.LeftToeBase.getWorldPosition(V()).y,bones.RightToeBase.getWorldPosition(V()).y);holder.position.y=actor.ground-foot;
+ return state;
 }
