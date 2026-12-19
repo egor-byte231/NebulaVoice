@@ -9,3 +9,6 @@ https://polyhaven.com/a/book_pattern
 https://polyhaven.com/a/velour_velvet
 https://polyhaven.com/a/poly_wool_herringbone
 Additional diffuse and normal maps are resized; felt and velvet diffuse maps are desaturated for material tinting.
+
+https://polyhaven.com/a/wood_floor
+Higher-resolution floor and dark wood diffuse, OpenGL normal and roughness maps (CC0), resized for mobile.

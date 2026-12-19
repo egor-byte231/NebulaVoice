@@ -100,7 +100,7 @@ def install_board_routes(app,mini):
         name=request.match_info['name']
         if name in {'nebulla_poker3d.js','nebulla_club.js','nebulla_motion.js'}:
             path=Path(__file__).with_name(name)
-        elif name in {'table-wood.jpg','table-floor.jpg','table-wall.jpg','table-leather.jpg','table-leather-normal.jpg','table-felt.jpg','table-felt-normal.jpg','table-velvet.jpg','table-carpet.jpg'}:
+        elif name in {'table-wood.jpg','table-wood-normal.jpg','table-wood-rough.jpg','table-floor.jpg','table-floor-normal.jpg','table-floor-rough.jpg','table-wall.jpg','table-leather.jpg','table-leather-normal.jpg','table-felt.jpg','table-felt-normal.jpg','table-velvet.jpg','table-carpet.jpg'}:
             path=Path(__file__).with_name('nebulla_table_textures')/name.removeprefix('table-')
         elif name == 'table-textures.txt':
             path=Path(__file__).with_name('nebulla_table_textures')/'NOTICE.txt'
