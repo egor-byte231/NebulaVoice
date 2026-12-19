@@ -4,6 +4,8 @@ import asyncio
 import logging
 import time
 import random
+import secrets
+import json
 from zoneinfo import ZoneInfo
 from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
@@ -159,6 +161,62 @@ async def record_daily_rp(uid,action):
 CUPID_ARROWS={'cupid:romantic':('💘 Романтична стріла',250,3),'cupid:silver':('🥈 Срібна стріла',500,5),'cupid:gold':('🥇 Золота стріла',1000,10),'cupid:diamond':('💎 Діамантова стріла',2500,20),'cupid:legendary':('🌌 Легендарна стріла',5000,30)}
 SHOP.update({k:(v[0],v[1]) for k,v in CUPID_ARROWS.items()})
 
+# Percent of rolls, payout in multiples of half the regular case price.
+COIN_TIERS = ((12, 1), (6, 2), (2, 4))
+SKIN_CHANCE = 100 - sum(weight for weight, _ in COIN_TIERS)
+
+
+def coin_prizes(price):
+    return [dict(chance=weight, coins=price * halves // 2) for weight, halves in COIN_TIERS]
+
+
+def draw_case(pool, price):
+    roll = secrets.randbelow(100)
+    for prize in coin_prizes(price):
+        if roll < prize['chance']:
+            return {'coins': prize['coins']}
+        roll -= prize['chance']
+    return {'item': secrets.choice(pool)}
+
+
+async def spin_cases(q, uid, pool, price, bulk):
+    count = 10 if bulk else 1
+    cost = price * 9 // 10 if bulk else price
+    draws = [draw_case(pool, price) for _ in range(count)]
+    ref = 'case:' + secrets.token_hex(16) + ':'
+    # Every draw costs coins, even when the item was already owned. Only
+    # the first occurrence of a new item grants ownership. Credits cannot
+    # finance the purchase itself. One SQLite statement commits all or none.
+    rows = await q("""
+        WITH draws AS MATERIALIZED (
+            SELECT key AS pos, json_extract(value,'$.item') AS skin,
+                   json_extract(value,'$.coins') AS coins
+            FROM json_each(?)
+        ), entries AS MATERIALIZED (
+            SELECT 'spin:'||d.pos AS suffix,
+                CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM draws e WHERE e.pos<d.pos AND e.skin=d.skin
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM social_ledger WHERE uid=? AND item=d.skin AND delta<0
+                ) THEN d.skin END AS item, ? AS delta
+            FROM draws d
+            UNION ALL
+            SELECT 'coins:'||pos, NULL, coins FROM draws WHERE coins IS NOT NULL
+        )
+        INSERT INTO social_ledger(uid, ref, item, delta)
+        SELECT ?, ?||suffix, item, delta FROM entries
+        WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?) >= ?
+        RETURNING ref, item
+    """, (json.dumps(draws, ensure_ascii=False), uid, -cost, uid, ref, uid, cost * count))
+    if not rows:
+        return []
+    granted = {row['ref'] for row in rows if row['item'] is not None}
+    for pos, draw in enumerate(draws):
+        if 'item' in draw:
+            draw['repeat'] = ref + 'spin:' + str(pos) not in granted
+    return draws
+
+
 async def social_api(app, uid, payload):
     if not isinstance(payload,dict):
         raise web.HTTPBadRequest()
@@ -217,6 +275,7 @@ async def social_api(app, uid, payload):
     tasks=await daily_tasks(q,uid,task_day)
     notice=''
     reward=None
+    draws=[]
     if op=='claim':
         a=next((a for a in achievements if a['id']==key),None)
         if not a or a['progress']<a['target']:
@@ -259,41 +318,24 @@ async def social_api(app, uid, payload):
             pool=[('legend:' if legendary else 'rp:')+n for n in (LEGEND_ROULETTES if legendary else RP_ROULETTES)[key]]
             if not all(item_path(n).is_file() for n in pool):
                 raise web.HTTPBadRequest(text='Фото ще не завантажені')
-            if op=='buy_bulk':
-                discounted=price*9//10
-                rows=await q("""WITH available AS MATERIALIZED (
-                    SELECT DISTINCT value AS item FROM json_each(?) AS p
-                    WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=p.value AND l.delta<0)
-                ), chosen AS MATERIALIZED (
-                    SELECT item FROM available ORDER BY random() LIMIT 10
-                )
-                INSERT INTO social_ledger(uid,ref,item,delta)
-                SELECT ?, 'purchase:'||item,item,? FROM chosen
-                WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?) >=
-                    (SELECT COUNT(*) FROM chosen)*?
-                RETURNING item""",(__import__('json').dumps(pool,ensure_ascii=False),uid,uid,-discounted,uid,discounted))
-                notice=('Отримано '+str(len(rows))+' фото за '+str(len(rows)*discounted)+' N-Coins: '+', '.join(r['item'].split(':',1)[1] for r in rows)) if rows else 'Колекцію зібрано або недостатньо N-Coins.'
+            draws=await spin_cases(q,uid,pool,price,op=='buy_bulk')
+            if not draws:
+                notice='Недостатньо N-Coins.'
             else:
-                rows=await q("""INSERT OR IGNORE INTO social_ledger(uid,ref,item,delta)
-                    SELECT ?, 'purchase:'||pool.item,pool.item,? FROM (
-                        SELECT value AS item FROM json_each(?)
-                    ) AS pool WHERE NOT EXISTS (SELECT 1 FROM social_ledger l WHERE l.uid=? AND l.item=pool.item AND l.delta<0)
-                    AND (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-                    ORDER BY random() LIMIT 1 RETURNING item""",(uid,-price,__import__('json').dumps(pool,ensure_ascii=False),uid,uid,price))
-                notice='Випало: '+rows[0]['item'].split(':',1)[1] if rows else 'Колекцію зібрано або недостатньо N-Coins.'
-                reward=rows[0]['item'] if rows else None
-        elif key not in RP_ROULETTES and key not in LEGEND_ROULETTES:
-            raise web.HTTPBadRequest()
+                coins=sum(d.get('coins',0) for d in draws)
+                repeats=sum(bool(d.get('repeat')) for d in draws)
+                new=sum('item' in d and not d['repeat'] for d in draws)
+                spent=price*9 if op=='buy_bulk' else price
+                notice=f'Витрачено {spent} N-Coins · Нових скінів {new} · Повторів {repeats} · Виграш +{coins} N-Coins'
+                if op=='buy':
+                    reward=draws[0].get('item')
+                if legendary:
+                    for draw in draws:
+                        if 'item' in draw and not draw['repeat']:
+                            item=draw['item']
+                            await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,item.split(':',1)[1],item))
         else:
-            price=SHOP[key][1]
-            rows=await q("""INSERT INTO social_ledger(uid,item,delta)
-            SELECT ?,?,? WHERE (SELECT COALESCE(SUM(delta),0) FROM social_ledger WHERE uid=?)>=?
-            RETURNING id""",(uid,key,-price,uid,price))
-            notice='Придбано в тестовий інвентар.' if rows else 'Недостатньо N-Coins.'
-        if key in LEGEND_ROULETTES:
-            for row in rows:
-                item=row['item']
-                await q('INSERT INTO social_rp_selection VALUES (?,?,?) ON CONFLICT(uid,name) DO UPDATE SET item=excluded.item',(uid,item.split(':',1)[1],item))
+            raise web.HTTPBadRequest()
     elif op=='select_cupid':
         if key!='cupid:free' and (key not in CUPID_ARROWS or not await q('SELECT 1 FROM social_ledger WHERE uid=? AND item=? AND delta<0 AND NOT EXISTS (SELECT 1 FROM social_activations WHERE purchase_id=social_ledger.id)',(uid,key))):
             raise web.HTTPBadRequest()
@@ -356,9 +398,9 @@ async def social_api(app, uid, payload):
     for legendary,groups in [(False,RP_ROULETTES),(True,LEGEND_ROULETTES)]:
         for i,(k,names) in enumerate(groups.items(),1):
             keys=[('legend:' if legendary else 'rp:')+n for n in names]
-            wheels.append(dict(id=k,name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'legend:'+n if 'legend:'+n in owned else 'rp:'+n)==x) for x,n in zip(keys,names)]))
+            wheels.append(dict(id=k,skinChance=SKIN_CHANCE,coinPrizes=coin_prizes(500 if legendary else 100),name=('Легендарна рулетка №' if legendary else 'Рулетка №')+str(i),price=500 if legendary else 100,subcategory='Легендарні' if legendary else 'Звичайні',ready=all(item_path(x).is_file() for x in keys),items=[dict(id=x,name=n.capitalize(),**rp_shop_fields(x),owned=x in owned,rp_category=rp_category(n),action=n,selected=selections.get(n,'legend:'+n if 'legend:'+n in owned else 'rp:'+n)==x) for x,n in zip(keys,names)]))
     daily_views={}
     for period,period_day in [('daily',daily_date()),('weekly',weekly_date())]:
         goal=task_target(period_day)
         daily_views[period]=[dict(id=str(t['slot']),action=t['action'],done=t['done']>=goal,progress=min(t['done'],goal),target=goal,swaps_left=3-t['swaps'],reward=task_reward(period_day),claimed=f"daily-rp:{period_day}:{t['slot']}" in refs) for t in await daily_tasks(q,uid,period_day)]
-    return web.json_response(dict(isOwner=app.owner_id > 0 and uid == app.owner_id,rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category='Стріли Купідона',description=f'+{v[2]} XP після укладення шлюбу',selected=selections.get('cupid','cupid:free')==k) for k,v in {'cupid:free':('🏹 Звичайна стріла',0,0),**CUPID_ARROWS}.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
+    return web.json_response(dict(isOwner=app.owner_id > 0 and uid == app.owner_id,rankings=rankings,balance=sum(r['delta'] for r in ledger),level=1+total//25,total=total,today=today,daily_tasks=daily_views['daily'],weekly_tasks=daily_views['weekly'],achievements=achievements,roulette_reward=reward,case_draws=draws,roulettes=wheels,shop=[dict(id=k,name=v[0],price=v[1],category='Стріли Купідона',description=f'+{v[2]} XP після укладення шлюбу',selected=selections.get('cupid','cupid:free')==k) for k,v in {'cupid:free':('🏹 Звичайна стріла',0,0),**CUPID_ARROWS}.items()],inventory=inventory,active=[dict(id=r['item'],name=SHOP[r['item']][0],expires=r['expires']) for r in active if r['item'] in SHOP],season=now.strftime('%Y-%m'),notice=notice),headers={'Cache-Control':'no-store'})
