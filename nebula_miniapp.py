@@ -688,7 +688,7 @@ class MiniApp:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
                 elif (key=='audio_min' and type(value) is int and 0<=value<=60) or (key=='welcome_text' and isinstance(value,str) and len(value)<=1000):
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
-                elif key in ('voice','circle','mafia') and type(value) is bool:
+                elif key in ('voice','circle','mafia','game_invites') and type(value) is bool:
                     if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
                     else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
                 elif key=='rp' and type(value) is bool:
@@ -721,7 +721,7 @@ class MiniApp:
             settings={'ai':not bool(c.execute('SELECT 1 FROM text_disabled WHERE chat=?',(chat,)).fetchone()),'questions':bool(q and q[0]),'top':not bool(c.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone()),'top_ttl':ttl[0] if ttl else 20}
             from nebulla_rp import setting
             settings['rp']=not bool(setting('disabled:'+str(chat)))
-            for k in ('voice','circle','mafia'):
+            for k in ('voice','circle','mafia','game_invites'):
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()

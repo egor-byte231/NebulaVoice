@@ -424,7 +424,7 @@ def install(dp,owner):
         with sqlite3.connect('state.db') as roster:
             chats=roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1').fetchall()
         for (group,) in chats:
-            if game_active(group): continue
+            if not allowed(group,'game_invites') or game_active(group): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
@@ -434,7 +434,7 @@ def install(dp,owner):
                 last=db.execute("SELECT last_sent FROM mafia_invite_daily_guard WHERE chat=?",(group,)).fetchone()
             if sent or (last and time.time()-last[0]<86400) or not due<=minute<1260 or group in rooms or game_active(group): continue
             selected=await select_invite_members(bot,group)
-            if not selected or group in rooms or game_active(group) or not invites_enabled(): continue
+            if not selected or group in rooms or game_active(group) or not invites_enabled() or not allowed(group,'game_invites'): continue
             used=json.loads(used)
             choices=[i for i in range(len(GAME_INVITE_PHRASES)) if i not in used]
             if not choices: used=[]; choices=list(range(len(GAME_INVITE_PHRASES)))
