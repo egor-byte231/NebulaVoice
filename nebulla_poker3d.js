@@ -37,7 +37,7 @@ function model(id){
  const file=id==='legacy-daniel'?'daniel.glb':'avatar-'+id+'.glb';let cached=modelCache.get(id);
  if(cached){modelCache.delete(id);modelCache.set(id,cached);return cached}
  let loaded=new GLTFLoader().loadAsync(new URL('./'+file,import.meta.url).href).catch(e=>{if(modelCache.get(id)===loaded)modelCache.delete(id);throw e});
- modelCache.set(id,loaded);while(modelCache.size>2)modelCache.delete(modelCache.keys().next().value);return loaded
+ modelCache.set(id,loaded);while(modelCache.size>3)modelCache.delete(modelCache.keys().next().value);return loaded
 }
 async function loadCharacter(profile){
  try{return {gltf:await model(profile.id),profile}}
@@ -64,8 +64,8 @@ function loadSurfaces(){
 function mesh(p,g,m,x=0,y=0,z=0){let a=new T.Mesh(g,m);a.position.set(x,y,z);a.castShadow=true;a.receiveShadow=true;p.add(a);return a}
 function box(p,w,h,d,m,x,y,z){return mesh(p,new T.BoxGeometry(w,h,d),m,x,y,z)}
 // Beveled furniture is modeled in meters with curved edges and continuous normals.
-function roundedBox(p,w,h,d,r,m,x,y,z){
- let geo=new T.BoxGeometry(w,h,d,5,5,5),a=geo.attributes.position,n=geo.attributes.normal;
+function roundedBox(p,w,h,d,r,m,x,y,z,segments=5){
+ let geo=new T.BoxGeometry(w,h,d,segments,segments,segments),a=geo.attributes.position,n=geo.attributes.normal;
  r=Math.min(r,w/2-.0001,h/2-.0001,d/2-.0001);
  let inner=V(w/2-r,h/2-r,d/2-r);
  for(let i=0;i<a.count;i++){let v=V(a.getX(i),a.getY(i),a.getZ(i)),cl=V(T.MathUtils.clamp(v.x,-inner.x,inner.x),T.MathUtils.clamp(v.y,-inner.y,inner.y),T.MathUtils.clamp(v.z,-inner.z,inner.z)),dir=v.sub(cl).normalize();let out=cl.addScaledVector(dir,r);a.setXYZ(i,out.x,out.y,out.z);n.setXYZ(i,dir.x,dir.y,dir.z)}
@@ -75,14 +75,14 @@ function cyl(p,r,h,m,x,y,z,r2=r,n=40){return mesh(p,new T.CylinderGeometry(r,r2,
 function group(p,x=0,y=0,z=0){let g=new T.Group();g.position.set(x,y,z);p.add(g);return g}
 function texture(key,draw,w=512,h=512,repeat=1){if(textures.has(key))return textures.get(key);let c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);let t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;t.anisotropy=4;t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(repeat,repeat);textures.set(key,t);return t}
 function noise(key,rgb,amp,grain=false,repeat=1){return texture(key,(c,w,h)=>{let d=c.createImageData(w,h),seed=32973;for(let y=0;y<h;y++)for(let x=0;x<w;x++){seed=(Math.imul(seed,1664525)+1013904223)|0;let n=((seed>>>24)/255-.5)*amp;if(grain){let q=x+10*Math.sin(y*.013)+4*Math.cos(y*.037+x*.04);n+=4*Math.sin(q*.44)+2*Math.sin(q*1.3)+7*Math.sin(q*.083)}let i=(y*w+x)*4;for(let k=0;k<3;k++)d.data[i+k]=rgb[k]+n;d.data[i+3]=255}c.putImageData(d,0,0)},512,512,repeat)}
-function oval(p,rx,rz,h,m,y){let a=cyl(p,1,h,m,0,y,0,1,100);a.scale.set(rx,1,rz);return a}
-function rim(p,rx,rz,r,m,y){let a=mesh(p,new T.TorusGeometry(1,r,12,100),m,0,y,0);a.rotation.x=-Math.PI/2;a.scale.set(rx,rz,1);return a}
-function chair(scene,z,angle,leather,walnut){let p=group(scene,0,0,z);p.rotation.y=angle;
- roundedBox(p,.49,.09,.46,.035,leather,0,.46,0);
- let back=roundedBox(p,.50,.66,.095,.044,leather,0,.83,-.23);back.rotation.x=-.07;
+function oval(p,rx,rz,h,m,y,segments=100){let a=cyl(p,1,h,m,0,y,0,1,segments);a.scale.set(rx,1,rz);return a}
+function rim(p,rx,rz,r,m,y,segments=100){let a=mesh(p,new T.TorusGeometry(1,r,segments<60?6:12,segments),m,0,y,0);a.rotation.x=-Math.PI/2;a.scale.set(rx,rz,1);return a}
+function chair(scene,z,angle,leather,walnut,low=false){let p=group(scene,0,0,z);p.rotation.y=angle;let detail=low?2:5;
+ roundedBox(p,.49,.09,.46,.035,leather,0,.46,0,detail);
+ let back=roundedBox(p,.50,.66,.095,.044,leather,0,.83,-.23,detail);back.rotation.x=-.07;
  for(let x of [-.21,.21])for(let q of [-.18,.18]){let leg=box(p,.037,.43,.045,walnut,x,.215,q);leg.rotation.z=x*.12}
- for(let i=0;i<5;i++)roundedBox(p,.40,.003,.006,.001,material(0x5c4239),0,.57+.10*i,-.174);
- for(let x of [-.27,.27]){roundedBox(p,.055,.034,.34,.016,leather,x,.68,-.025);box(p,.021,.19,.021,walnut,x,.57,-.16)}
+ if(!low)for(let i=0;i<5;i++)roundedBox(p,.40,.003,.006,.001,material(0x5c4239),0,.57+.10*i,-.174,2);
+ for(let x of [-.27,.27]){roundedBox(p,.055,.034,.34,.016,leather,x,.68,-.025,detail);box(p,.021,.19,.021,walnut,x,.57,-.16)}
 }
 function wainscot(scene,x,z,angle,width,walnut,oak){
  const p=group(scene,x,0,z);p.rotation.y=angle;
@@ -125,7 +125,8 @@ function world(scene,game){
  const wallMap=surfaceMaps.wall||noise('wall',[94,88,80],11,false,3),wall=material(surfaceMaps.wall?0xa9a29b:0xffffff,.92,0,wallMap,wallMap,.0015);
  const brass=material(0xb78a50,.33,.72),leatherMap=noise('leather',[60,39,33],25,false,3),leather=material(0xffffff,.51,0,leatherMap,leatherMap,.001);
  const clothMap=noise('felt',[25,64,52],24,false,4),felt=material(0xffffff,.96,0,clothMap,clothMap,.0011);
- const seats=clubWorld(scene,{box,roundedBox,cyl,mesh,group,oval,rim,chair,wainscot,texture,noise,cardObj,chipObj,material},{walnut,oak,wall,brass,leather,felt});
+ const architecture=group(scene);const seats=clubWorld(architecture,{box,roundedBox:(...args)=>roundedBox(...args,2),cyl:(p,r,h,m,x,y,z,r2=r,n=16)=>cyl(p,r,h,m,x,y,z,r2,Math.min(n,20)),mesh,group,oval:(...args)=>oval(...args,48),rim:(...args)=>rim(...args,48),chair:(...args)=>chair(...args,true),wainscot,texture,noise,cardObj:sceneryCard,chipObj:sceneryChip,material},{walnut,oak,wall,brass,leather,felt});
+ bakeClubLighting(architecture);
  // The distant club sits outside the main table's shadow pass.
  scene.traverse(o=>{if(o.isMesh)o.castShadow=false});
  // Compact two-player table, subtly rounded padded edge.
@@ -134,9 +135,9 @@ function world(scene,game){
  oval(scene,.539,.362,.014,game==='poker'||game==='blackjack'||game==='durak'?felt:walnut,.756);
  rim(scene,.540,.362,.0024,brass,.762);
  for(let z of [-.23,.23])for(let x of [-.34,.34]){let leg=box(scene,.058,.70,.058,walnut,x,.35,z);leg.rotation.z=-x*.09}
- chair(scene,-SEAT,0,leather,walnut);chair(scene,SEAT,Math.PI,leather,walnut);
+ chair(scene,-SEAT,0,leather,walnut);chair(scene,SEAT,Math.PI,leather,walnut);if(game==='poker'){let d=group(scene,-.82,0,-.20);d.rotation.y=Math.PI/2;chair(d,0,0,leather,walnut)}
  scene.add(new T.HemisphereLight(0xffeed9,0x666d78,.8));
- let key=new T.SpotLight(0xffe7c7,18,8,.84,.83,2);key.position.set(-.60,2.65,.45);key.target.position.set(0,.78,0);scene.add(key,key.target);key.castShadow=true;key.shadow.mapSize.set(1536,1536);key.shadow.camera.near=.20;key.shadow.camera.far=5;key.shadow.normalBias=.0014;key.shadow.bias=-.00010;key.shadow.radius=4;
+ let key=new T.SpotLight(0xffe7c7,18,8,.84,.83,2);key.position.set(-.60,2.65,.45);key.target.position.set(0,.78,0);scene.add(key,key.target);key.castShadow=true;key.shadow.mapSize.set(768,768);key.shadow.camera.near=.20;key.shadow.camera.far=5;key.shadow.normalBias=.0014;key.shadow.bias=-.00010;key.shadow.radius=4;
  let bounce=new T.DirectionalLight(0xd3e4ff,.55);bounce.position.set(1.2,2,1.0);scene.add(bounce);
  let edge=new T.DirectionalLight(0xffcfa4,.42);edge.position.set(-.5,1.6,-2);scene.add(edge);
  return seats;
@@ -146,7 +147,7 @@ function reflectionEnvironment(renderer,scene){
  const shell=new T.Mesh(new T.BoxGeometry(8,8,8),new T.MeshBasicMaterial({color:0x79736e,side:T.BackSide}));env.add(shell);
  for(let [x,y,z,w,h,d,color] of [[-2,2,1,1.4,1.1,.2,0xffd9ab],[2,1.4,-1,.4,1.8,1.2,0xc3d8f6],[0,3,0,2,.15,2,0xffeacb]]){let o=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshBasicMaterial({color}));o.position.set(x,y,z);env.add(o)}
  let gen=new T.PMREMGenerator(renderer),out=gen.fromScene(env,.04);gen.dispose();env.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose()}});
- scene.environment=out.texture;scene.environmentIntensity=.38;return out
+ scene.environment=out.texture;scene.environmentIntensity=.46;return out
 }
 // Combine static architecture by material. This avoids hundreds of draw
 // calls on the Telegram WebView while keeping game objects interactive.
@@ -195,10 +196,15 @@ function face(code){return texture('card'+(code||'back'),(c,w,h)=>{
  },512,720)}
 function cardShape(){let w=FACE_W/2,h=FACE_H/2,r=.0026,s=new T.Shape();s.moveTo(-w+r,-h);s.lineTo(w-r,-h);s.quadraticCurveTo(w,-h,w,-h+r);s.lineTo(w,h-r);s.quadraticCurveTo(w,h,w-r,h);s.lineTo(-w+r,h);s.quadraticCurveTo(-w,h,-w,h-r);s.lineTo(-w,-h+r);s.quadraticCurveTo(-w,-h,-w+r,-h);return s}
 function cardPlane(){let geo=new T.ShapeGeometry(cardShape(),6),p=geo.attributes.position,uv=geo.attributes.uv;for(let i=0;i<p.count;i++)uv.setXY(i,p.getX(i)/FACE_W+.5,p.getY(i)/FACE_H+.5);return geo}
-function cardObj(p,code){let g=group(p);
- let edge=mesh(g,new T.ExtrudeGeometry(cardShape(),{depth:.00038,steps:1,bevelEnabled:false,curveSegments:6}),material(0xddcfb9,.65),0,-.00019,0);edge.rotation.x=-Math.PI/2;
- let a=mesh(g,cardPlane(),material(0xffffff,.66,0,face(code)),0,.00027,0);a.rotation.x=-Math.PI/2;
- let b=mesh(g,cardPlane(),material(0xffffff,.66,0,face(null)),0,-.00027,0);b.rotation.x=Math.PI/2;return g}
+const cardAtlases=new Map();let physicalCardGeometry;
+function cardAtlas(code){let key=code||'back',m=cardAtlases.get(key);if(!m){let map=texture('card-atlas-'+key,(c,w,h)=>{c.drawImage(face(code).image,0,0,w/2,h);c.drawImage(face(null).image,w/2,0,w/2,h)},1024,720);map.wrapS=map.wrapT=T.ClampToEdgeWrapping;m=material(0xffffff,.66,0,map);cardAtlases.set(key,m)}return m}
+function buildPhysicalCard(){let edge=new T.ExtrudeGeometry(cardShape(),{depth:.00038,steps:1,bevelEnabled:false,curveSegments:4});edge.rotateX(-Math.PI/2);edge.translate(0,-.00019,0);let uv=edge.attributes.uv;for(let i=0;i<uv.count;i++)uv.setXY(i,.008,.008);let front=cardPlane().toNonIndexed(),back=cardPlane().toNonIndexed();front.rotateX(-Math.PI/2);front.translate(0,.00027,0);back.rotateX(Math.PI/2);back.translate(0,-.00027,0);for(let [geo,offset] of [[front,0],[back,.5]]){let u=geo.attributes.uv;for(let i=0;i<u.count;i++)u.setX(i,u.getX(i)*.5+offset)}let e=edge.index?edge.toNonIndexed():edge;let result=mergeGeometries([e,front,back],false);edge.dispose();front.dispose();back.dispose();if(e!==edge)e.dispose();return result}
+function cardObj(p,code){let g=group(p);physicalCardGeometry??=buildPhysicalCard();let o=mesh(g,physicalCardGeometry.clone(),cardAtlas(code));return g}
+const sceneryCardMaterials=new Map();function sceneryCard(p,code){let g=group(p);let m=sceneryCardMaterials.get(code);if(!m){m=new T.MeshBasicMaterial({map:face(code),side:T.DoubleSide});sceneryCardMaterials.set(code,m)}let a=mesh(g,new T.PlaneGeometry(FACE_W,FACE_H),m,0,0,0);a.rotation.x=-Math.PI/2;return g}
+function sceneryChip(p,color=0x9b3432){let g=group(p);cyl(g,.020,.0034,material(color,.62),0,.0017,0,undefined,10);cyl(g,.0135,.0006,material(0xd7c8a9,.76),0,.0036,0,undefined,10);return g}
+// Bake the broad, static pools of light, directional shading and warm bounce
+// into vertices; only foreground people/objects need expensive live lighting.
+function bakeClubLighting(root){root.updateMatrixWorld(true);const lights=[V(0,2.7,0),...CLUB_TABLES.map(t=>V(t.x,2.6,t.z)),V(-4.8,2.4,-9.6),V(6.6,2.4,-3.4)];const finishes=new Map();let normalMatrix=new T.Matrix3();root.traverse(o=>{if(!o.isMesh||Array.isArray(o.material))return;let source=o.material;if(source.isMeshBasicMaterial)return;let g=o.geometry,ps=g.attributes.position,ns=g.attributes.normal;if(!ns)return;normalMatrix.getNormalMatrix(o.matrixWorld);let colors=new Float32Array(ps.count*3),p=V(),n=V(),v=V();for(let i=0;i<ps.count;i++){p.fromBufferAttribute(ps,i).applyMatrix4(o.matrixWorld);n.fromBufferAttribute(ns,i).applyMatrix3(normalMatrix).normalize();let light=.48+.22*Math.max(0,n.y)+.10*Math.max(0,n.z);for(let l of lights){v.copy(l).sub(p);let d=v.lengthSq(),lambert=Math.max(0,n.dot(v.normalize()));light+=.85*lambert/(1+d*.7)}let occlusion=.82+.18*T.MathUtils.clamp(p.y/.48,0,1);light=T.MathUtils.clamp(light*occlusion,.22,1.30);colors.set([light*1.08,light,light*.89],i*3)}g.setAttribute('color',new T.BufferAttribute(colors,3));let m=finishes.get(source);if(!m){m=new T.MeshBasicMaterial({color:source.color,map:source.map,vertexColors:true,side:source.side,transparent:source.transparent,opacity:source.opacity,alphaTest:source.alphaTest});if(source.emissiveIntensity>0&&source.emissive?.getHex()!==0){m.color.copy(source.color).lerp(source.emissive,.24);m.vertexColors=false;m.toneMapped=false}finishes.set(source,m)}o.material=m;o.castShadow=false;o.receiveShadow=false})}
 function chipObj(p,color=0x9b3432){let g=group(p);cyl(g,.0198,.0034,material(color,.54),0,.0017,0,undefined,32);cyl(g,.0135,.0006,material(0xe6d9bb,.7),0,.0036,0);for(let i=0;i<8;i++){let a=i*Math.PI/4,b=box(g,.003,.0034,.0055,material(0xf4eee1),Math.sin(a)*.018,.0018,Math.cos(a)*.018);b.rotation.y=a}return g}
 const dots=[[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]];
 function dominoObj(p,tile){let g=group(p);box(g,.024,.009,.049,material(0xe7dcbf,.39),0,.0045,0);box(g,.022,.0006,.001,material(0x352d23),0,.0095,0);if(tile)for(let [k,n] of tile.entries())for(let d of dots[n])cyl(g,.00165,.0006,material(0x242321,.5),(d%3-1)*.006,.0095,(k-.5)*.024+(Math.floor(d/3)-1)*.006);return g}
@@ -220,7 +226,7 @@ function ship(p,hit){let g=group(p),m=material(hit?0x7d3b32:0x8c9398,.47,.2);let
 function disposeGroup(g){g.traverse(o=>{if(o.isMesh)o.geometry?.dispose()});g.removeFromParent()}
 function get(g,n){return g.getObjectByName('mixamorig'+n)||g.getObjectByName('mixamorig:'+n)}
 function pos(o){return o.getWorldPosition(V())}
-function setWorld(o,q){o.quaternion.copy(o.parent.getWorldQuaternion(Q()).invert().multiply(q));o.updateWorldMatrix(false,true)}
+function setWorld(o,q){o.quaternion.copy(o.parent.getWorldQuaternion(Q()).invert().multiply(q))}
 function aim(o,c,t){let a=pos(c).sub(pos(o)),b=t.clone().sub(pos(o));if(a.lengthSq()<1e-8||b.lengthSq()<1e-8)return;setWorld(o,Q().setFromUnitVectors(a.normalize(),b.normalize()).multiply(o.getWorldQuaternion(Q())))}
 function limb(a,b,c,target,pole){
  let st=pos(a),l1=pos(b).distanceTo(st),l2=pos(c).distanceTo(pos(b)),d=target.clone().sub(st),len=T.MathUtils.clamp(d.length(),Math.abs(l1-l2)+.012,l1+l2-.014);if(d.lengthSq()<1e-8)d.set(0,-1,0);d.normalize();
@@ -259,10 +265,10 @@ function avatar(scene,gltf,z,angle,self,profile){
    if(self){if(['Body','Hair'].includes(o.name))o.visible=false;else if(o.visible&&o.name!=='Shoes')selfBody(o)}
   }
  });
- holder.updateMatrixWorld(true);
+ holder.updateWorldMatrix(true,false);
  // Different rigs have slightly different hip heights. Keep their pelvis on
  // the same real chair while the IK adapts to their actual limb proportions.
- const baseY=byName.Hips?.isBone? .505-pos(byName.Hips).y:-.39;holder.position.y=baseY;holder.updateMatrixWorld(true);
+ const baseY=byName.Hips?.isBone? .505-pos(byName.Hips).y:-.39;holder.position.y=baseY;holder.updateWorldMatrix(true,false);
  let idle=null,clip=gltf.animations.find(c=>c.name==='Idle');
  if(clip){let tracks=clip.tracks.filter(t=>/(?:Neck|Head|Spine1|Spine2|Shoulder)\.quaternion$/.test(t.name));if(tracks.length){idle=new T.AnimationMixer(g);let a=idle.clipAction(new T.AnimationClip('seated idle',clip.duration,tracks));a.setEffectiveWeight(self?.16:.36);a.play()}}
  return {g,holder,bones,byName,self,z,front:angle===0?1:-1,idle,baseY,profile}
@@ -298,16 +304,16 @@ function handPose(a,side,hand,grip,sign,desired=null,right=null,simple=false){
  setWorld(hand,Q().setFromRotationMatrix(dest.multiply(local.invert())));
  if(simple)return;
  for(let name of ['Index','Middle','Ring','Pinky'])for(let i=1;i<=2;i++){let k=b[side+'Hand'+name+i],next=b[side+'Hand'+name+(i+1)];if(k&&next){let spread={Index:-.045,Middle:0,Ring:.042,Pinky:.095}[name];let down=V(0,-1,0).addScaledVector(df,df.y);if(down.lengthSq()<.01)down=V(0,0,-(a.front||1));down.normalize();let bend=(.09+grip*.50)*i;let dir=df.clone().multiplyScalar(Math.cos(bend)).addScaledVector(down,Math.sin(bend)).addScaledVector(dr,spread*(1-grip*.5)).normalize();aim(k,next,pos(k).add(dir))}}
- for(let i=1;i<=2;i++){let k=b[side+'HandThumb'+i],next=b[side+'HandThumb'+(i+1)];if(k&&next&&grip>.03){let d=V(sign*(.15+.35*grip),-.28-.35*grip,(a.front||1)*.5).normalize();let old=k.quaternion.clone();aim(k,next,pos(k).add(d));k.quaternion.copy(old.slerp(k.quaternion,grip));k.updateWorldMatrix(false,true)}}
+ for(let i=1;i<=2;i++){let k=b[side+'HandThumb'+i],next=b[side+'HandThumb'+(i+1)];if(k&&next&&grip>.03){let d=V(sign*(.15+.35*grip),-.28-.35*grip,(a.front||1)*.5).normalize();let old=k.quaternion.clone();aim(k,next,pos(k).add(d));k.quaternion.copy(old.slerp(k.quaternion,grip));k.updateWorldMatrix(true,false)}}
 }
 function pose(a,time,target,grip=0,dt=1/60,obstacles=[]){
  const {holder,bones,byName:b,front,z,self}=a;
  for(let [bone,rest] of bones)bone.quaternion.copy(rest);a.idle?.setTime(time);
- const idle=idleBehavior(a,time,!!target,dt);let reach=target?Math.min(.25,Math.max(0,Math.abs(z-target.z)-.23)*.50):0;holder.position.y=a.baseY+Math.sin(time*1.35+(self?0:1))*.0025;holder.position.x=idle.lean[0]*.15+(target?target.x*.04:0);holder.position.z=z+front*(reach*.13+idle.lean[1]*.3);holder.updateMatrixWorld(true);
+ const idle=idleBehavior(a,time,!!target,dt);let reach=target?Math.min(.25,Math.max(0,Math.abs(z-target.z)-.23)*.50):0;holder.position.y=a.baseY+Math.sin(time*1.35+(self?0:1))*.0025;holder.position.x=idle.lean[0]*.15+(target?target.x*.04:0);holder.position.z=z+front*(reach*.13+idle.lean[1]*.3);holder.updateWorldMatrix(true,false);
  // Lean forward from the hips only while reaching. The feet stay planted.
  const spine=b.Spine,spine1=b.Spine1;if(spine&&spine1){let lean=.025+reach+idle.lean[1];aim(spine,spine1,pos(spine).add(V(idle.lean[0]+(target?target.x*.16:0),1,front*lean)))}
  for(let side of ['Left','Right']){let sign=(side==='Left'?1:-1)*front;
- let up=b[side+'UpLeg'],leg=b[side+'Leg'],foot=b[side+'Foot'];if(up&&leg&&foot)limb(up,leg,foot,V(sign*.12,.085,z+.29*front),V(sign*.13,.5,z+.65*front));
+ let up=b[side+'UpLeg'],leg=b[side+'Leg'],foot=b[side+'Foot'];if(up&&leg&&foot){a.fixedLegs??={};let cached=a.fixedLegs[side];if(cached){[up,leg,foot].forEach((bone,i)=>bone.quaternion.copy(cached[i]))}else{limb(up,leg,foot,V(sign*.12,.085,z+.29*front),V(sign*.13,.5,z+.65*front));a.fixedLegs[side]=[up,leg,foot].map(b=>b.quaternion.clone())}}
  let arm=b[side+'Arm'],fore=b[side+'ForeArm'],hand=b[side+'Hand'];if(!arm||!fore||!hand)continue;
  let rest=V(sign*(.15+(side==='Left'?idle.lean[2]:0)),Y+.047+Math.sin(time*.8+sign)*.003,z+(.16+(side==='Left'?.012:0))*front);
  let direction=V(-sign*.10,-.14,front).normalize(),wrist=gestureTarget(a,side,idle,rest);if(side==='Left'&&target)wrist=V(sign*.19,.66,z+front*.045);
@@ -322,7 +328,7 @@ function pose(a,time,target,grip=0,dt=1/60,obstacles=[]){
 function localPoint(a,x,y,z){return V(x,y,z).applyAxisAngle(V(0,1,0),a.holder.rotation.y).add(V(a.holder.position.x,0,a.holder.position.z))}
 function poseClubSeat(a,t){
  const b=a.bones,phase=t+a.phase;let kind=Math.floor(phase/4.7)%7,w=Math.sin(Math.PI*((phase%4.7)/4.7))**2;let b0=b.Spine,b1=b.Spine1;
- if(!a.restBones)a.restBones=Object.values(b).map(k=>[k,k.quaternion.clone()]);for(let [bone,rest] of a.restBones)bone.quaternion.copy(rest);a.holder.updateMatrixWorld(true);
+ if(!a.restBones)a.restBones=Object.values(b).map(k=>[k,k.quaternion.clone()]);for(let [bone,rest] of a.restBones)bone.quaternion.copy(rest);a.holder.updateWorldMatrix(true,false);
  if(b0&&b1){let v=pos(b0);aim(b0,b1,v.add(V(.06*Math.sin(phase*.45),1,.08).applyAxisAngle(V(0,1,0),a.holder.rotation.y)))}
  for(let side of ['Left','Right']){let sign=side==='Left'?1:-1,up=b[side+'UpLeg'],leg=b[side+'Leg'],foot=b[side+'Foot'];if(up&&leg&&foot)limb(up,leg,foot,localPoint(a,sign*.13,.085,.29),localPoint(a,sign*.16,.52,.57));let arm=b[side+'Arm'],fore=b[side+'ForeArm'],hand=b[side+'Hand'];if(!arm||!fore||!hand)continue;
  let x=sign*.16,y=.813,z=.24,raise=0;if(kind===1||kind===5){raise=w*.32;x=sign*(.16+w*.055);z=.23-w*.055}else if(kind===2){raise=w*.09;z=.28+Math.sin(phase*4)*w*.04}else if(kind===3&&side==='Right'){raise=w*.42;z=.20}else if(kind===4){y=.803+.018*Math.sin(phase*9)*w}else if(kind===6){y=.81+w*.12;x=sign*(.15+w*.06)}
@@ -331,17 +337,48 @@ function poseClubSeat(a,t){
  if(b.Head){let q=b.Head.getWorldQuaternion(Q());q.premultiply(Q().setFromAxisAngle(V(0,1,0),.22*Math.sin(phase*.52)));q.premultiply(Q().setFromAxisAngle(V(1,0,0),.10*Math.sin(phase*.64)));setWorld(b.Head,q)}
  a.g.traverse(o=>{if(!o.morphTargetDictionary)return;for(let n of ['mouthSmileLeft','mouthSmileRight']){let i=o.morphTargetDictionary[n];if(i!==undefined)o.morphTargetInfluences[i]=kind===1||kind===5?w*.7:0}})
 }
+function prepareCrowdPose(a,i){
+ // The expensive seated IK is evaluated just four times, not for every
+ // person on every frame. Quaternions blend smoothly at the display rate.
+ a.phase=i*2.7;poseClubSeat(a,0);let all=Object.values(a.bones),moving=all.filter(b=>/(Spine|Shoulder|Arm|Hand$|Head|Neck)/.test(b.name)&&!/Hand(?:Thumb|Index|Middle|Ring|Pinky)/.test(b.name)),frames=[];let saved=a.phase;
+ for(let [kind,amount] of [[0,.5],[1,.5],[2,.5],[3,.5],[5,.5],[6,.5]]){a.phase=(kind+amount)*4.7;poseClubSeat(a,0);frames.push(moving.map(b=>b.quaternion.clone()))}a.phase=saved;return {moving,frames}
+}
+function animateCrowdPose(a,t){let {moving,frames}=a.poseCache;let u=(t*.24+a.phase*.31)%frames.length,i=Math.floor(u),j=(i+1)%frames.length,w=smooth(0,1,u-i);for(let n=0;n<moving.length;n++)moving[n].quaternion.copy(frames[i][n]).slerp(frames[j][n],w)}
+function seatDealer(a){let b=a.bones,home=a.dealerHome;a.holder.position.set(home.x,0,home.z);a.holder.rotation.y=home.angle;a.holder.updateWorldMatrix(true,false);a.baseY=.505-pos(b.Hips).y;a.holder.position.y=a.baseY;for(let side of ['Left','Right']){let sign=side==='Left'?1:-1;limb(b[side+'UpLeg'],b[side+'Leg'],b[side+'Foot'],localPoint(a,sign*.12,.085,.28),localPoint(a,sign*.16,.51,.55))}a.restBones=Object.values(b).map(k=>[k,k.quaternion.clone()]);}
+// Return the real world-space fingertip pad from the posed skeleton.
+// This includes individual model proportions and joint rotations.
+function dealerSocket(a){let b=a.bones,tip=pos(b.RightHandIndex3),prev=pos(b.RightHandIndex2);return tip.addScaledVector(tip.clone().sub(prev).normalize(),.010)}
+function dealerForward(a){return V(0,0,1).applyAxisAngle(V(0,1,0),a.dealerHome.angle)}
+function gripCenter(a){return dealerSocket(a).addScaledVector(dealerForward(a),.024).add(V(0,-.004,0))}
 function poseDealer(a,target,t,obstacles=[]){
- let b=a.bones,home=a.dealerHome,angle=home.angle,front=V(0,0,1).applyAxisAngle(V(0,1,0),angle),right=V(1,0,0).applyAxisAngle(V(0,1,0),angle);for(let [bone,rest] of a.restBones)bone.quaternion.copy(rest);a.holder.position.set(home.x,0,home.z);a.holder.rotation.y=angle;a.holder.updateMatrixWorld(true);
- if(target&&b.Spine&&b.Spine1){let forward=front.clone().multiplyScalar(.42).add(V(0,1,0));aim(b.Spine,b.Spine1,pos(b.Spine).add(forward));a.holder.position.addScaledVector(front,.085)}
- a.holder.updateMatrixWorld(true);for(let side of ['Left','Right']){let sign=side==='Left'?1:-1,dir=front.clone().add(V(0,-.22,0)).normalize(),w=localPoint(a,sign*.15,.91+.008*Math.sin(t*1.1),.18);if(side==='Left'&&!target){w=localPoint(a,sign*.22,1.02,.04);dir=V(0,-1,0)}if(side==='Right'&&target){dir=target.clone().sub(pos(b[side+'Arm']));dir.y=-.12;dir.normalize();w=target.clone().addScaledVector(dir,-.11).add(V(0,.058,0))}let pole=localPoint(a,sign*.29,1.06,.08);if(home.main)solveArm(a,side,w,pole,dir,target&&side==='Right'?.45:.1,sign,obstacles,side==='Right'?target:null,right.clone().multiplyScalar(sign));else{limb(b[side+'Arm'],b[side+'ForeArm'],b[side+'Hand'],w,pole);handPose(a,side,b[side+'Hand'],.16,sign,dir,right.clone().multiplyScalar(sign),true)}}
+ const b=a.bones,home=a.dealerHome,front=dealerForward(a),right=V(1,0,0).applyAxisAngle(V(0,1,0),home.angle);for(let [bone,rest] of a.restBones)bone.quaternion.copy(rest);a.holder.position.set(home.x,a.baseY,home.z);a.holder.rotation.y=home.angle;
+ // A seated dealer can actually reach the deck without moving the chair or
+ // stretching the skeleton. The torso leans before the arm extends.
+ let lean=target?T.MathUtils.clamp((target.clone().sub(V(home.x,Y,home.z)).dot(front)-.30)*1.5,.20,.82):.045;
+ if(b.Spine&&b.Spine1)aim(b.Spine,b.Spine1,pos(b.Spine).add(front.clone().multiplyScalar(lean).add(V(0,1,0))));
+ for(let side of ['Left','Right']){let sign=side==='Left'?1:-1,arm=b[side+'Arm'],fore=b[side+'ForeArm'],hand=b[side+'Hand'],dir=front.clone().add(V(0,-.20,0)).normalize(),w=localPoint(a,sign*.16,Y+.065,.19);let pole=localPoint(a,sign*.31,.74,.05);
+  if(side==='Right'&&target){let want=target.clone().addScaledVector(front,-.024).add(V(0,.004,0));dir=front.clone().add(V(0,-.19,0)).normalize();w=want.clone().addScaledVector(dir,-.155).add(V(0,.015,0));
+   // Match the index pad, NOT an arbitrary wrist offset. A second IK
+   // solve removes most error from model-specific finger lengths.
+   for(let i=0;i<3;i++){limb(arm,fore,hand,w,pole);handPose(a,side,hand,.10,sign,dir,right.clone().multiplyScalar(sign),!home.main);let error=want.clone().sub(dealerSocket(a));if(error.length()<.0015)break;w.add(error);w.y=Math.max(Y+.029,w.y)}
+  }else if(home.main){solveArm(a,side,w,pole,dir,.12,sign,obstacles,null,right.clone().multiplyScalar(sign))}else{limb(arm,fore,hand,w,pole);handPose(a,side,hand,.10,sign,dir,right.clone().multiplyScalar(sign),true)}
+ }
  if(b.Head){let q=b.Head.getWorldQuaternion(Q());q.premultiply(Q().setFromAxisAngle(right,target?.14:.05));setWorld(b.Head,q)}
+ return gripCenter(a);
 }
-function backgroundDeal(actor,t){
- let phase=((t+actor.phase)%7.8)/7.8,card=actor.card,from=actor.cardFrom,to=actor.cardTo;let u=smooth(.15,.55,phase);card.position.copy(from).lerp(to,u);card.position.y+=Math.sin(Math.PI*u)*.035;card.rotation.y=Math.PI+u*.16;card.visible=phase<.67;
- let target=null;if(phase<.65){target=card.position.clone();target.lerp(V(actor.dealerHome.x,.96,actor.dealerHome.z-.19),1-smooth(0,.15,phase)+smooth(.40,.65,phase))}
- poseDealer(actor,target,t);
+// The deck card stays put until pickup, follows the actual index socket
+// while held, and slides from its real release location to the destination.
+// No independent airborne tween can separate a card from the dealer's hand.
+export function dealPhase(p){return p<.27?'reach':p<.69?'held':p<.87?'slide':'rest'}
+function dealerRelease(a,from,to){let front=dealerForward(a),home=a.dealerHome,base=V(home.x,Y,home.z),d=to.clone().sub(base),reach=d.dot(front),max=home.main?.68:.57;return to.clone().addScaledVector(front,-Math.max(0,reach-max)).setY(Y+.006)}
+function dealFrame(a,job,p,t,obstacles=[]){let {prop,from,to}=job,source=from.pos||from,dest=to.pos||to,release=dealerRelease(a,source,dest),rest=localPoint(a,-.16,Y+.095,.20),phase=dealPhase(p),center=null;
+ if(phase==='reach'){let goal=rest.clone().lerp(source,smooth(0,.25,p));poseDealer(a,goal,t,obstacles);prop.position.copy(source);prop.rotation.set(0,from.rot||0,job.flip?Math.PI:0)}
+ else if(phase==='held'){let u=smooth(.27,.69,p),goal=source.clone().lerp(release,u);goal.y+=Math.sin(Math.PI*u)*.035;center=poseDealer(a,goal,t,obstacles);prop.position.copy(center);prop.rotation.set(0,T.MathUtils.lerp(from.rot||0,to.rot||0,u),job.flip?Math.PI*(1-smooth(.10,.82,u)):0);job.released=prop.position.clone();job.heldGap=prop.position.distanceTo(gripCenter(a));job.pickupError=p<.36?center.distanceTo(goal):job.pickupError}
+ else {if(!job.released){job.released=poseDealer(a,release,t,obstacles).clone()}let u=smooth(.69,.87,p);prop.position.copy(job.released).lerp(dest,u);prop.rotation.set(0,to.rot||0,0);poseDealer(a,release.clone().lerp(rest,smooth(.69,.92,p)),t,obstacles)}
+ return phase;
 }
+function prepareBackgroundDeal(actor){let job={prop:actor.card,from:{pos:actor.cardFrom,rot:0},to:{pos:actor.cardTo,rot:.12},flip:false},moving=Object.values(actor.bones).filter(b=>/(Spine|Shoulder|Arm|Hand$|Head|Neck)/.test(b.name)&&!/Hand(?:Thumb|Index|Middle|Ring|Pinky)/.test(b.name)),frames=[];for(let i=0;i<=20;i++){dealFrame(actor,job,i/20,0);frames.push({bones:moving.map(b=>b.quaternion.clone()),pos:actor.card.position.clone(),rot:actor.card.quaternion.clone()})}actor.dealCache={moving,frames}}
+function backgroundDeal(actor,t){let phase=((t+actor.phase)%8.8)/8.8,card=actor.card,{moving,frames}=actor.dealCache,u=phase*20,i=Math.min(19,Math.floor(u)),w=u-i,f=frames[i],next=frames[i+1];for(let j=0;j<moving.length;j++)moving[j].quaternion.copy(f.bones[j]).slerp(next.bones[j],w);card.visible=phase<.88;card.position.copy(f.pos).lerp(next.pos,w);card.quaternion.copy(f.rot).slerp(next.rot,w);if(dealPhase(phase)==='held')card.position.copy(gripCenter(actor))}
 const chessPos=(i,you)=>V(((i%8)-3.5)*.056*(you===0?1:-1),Y+.010,(3.5-Math.floor(i/8))*.056*(you===0?1:-1));
 function pointPos(i){let j=i>=12?i-12:11-i;return V((j-5.5)*.045+(j<6?-.015:.015),Y+.010,i>=12?-.17:.17)}
 function fleetPos(i,enemy){return V((enemy?.20:-.20)+(i%10-4.5)*.030,Y+.009,(Math.floor(i/10)-4.5)*.030)}
@@ -374,9 +411,9 @@ function chipTexture(){return texture('chip-unit',(c,w,h)=>{
  },128,128)}
 class ChipField{
  constructor(parent){
-  let body=new T.CylinderGeometry(.0195,.0195,.0033,28);body.translate(0,.00165,0);
+  let body=new T.CylinderGeometry(.0195,.0195,.0033,16);body.translate(0,.00165,0);
   let stripes=[];for(let i=0;i<8;i++){let a=i*Math.PI/4,g=new T.CylinderGeometry(.01972,.01972,.00328,3,1,true,a-.075,.15);g.translate(0,.00165,0);stripes.push(g)}let edge=mergeGeometries(stripes,false);for(let g of stripes)g.dispose();
-  let face=new T.CircleGeometry(.0192,28);face.rotateX(-Math.PI/2);face.translate(0,.0034,0);
+  let face=new T.CircleGeometry(.0192,16);face.rotateX(-Math.PI/2);face.translate(0,.0034,0);
   this.parts=[[body,material(0x9b3632,.48)],[edge,material(0xece3ca,.6)],[face,material(0xffffff,.48,0,chipTexture())]].map(([g,m])=>{let o=new T.InstancedMesh(g,m,240);o.frustumCulled=false;o.castShadow=true;o.receiveShadow=true;o.instanceMatrix.setUsage(T.DynamicDrawUsage);o.count=0;parent.add(o);return o});this.tmp=new T.Object3D();this.ds=[];
  }
  draw(ds){this.ds=ds;this.paint()}
@@ -466,35 +503,34 @@ class SeatCamera {
  apply(){let c=this.camera,cp=Math.cos(this.pitch),v=V(Math.sin(this.yaw)*cp,Math.sin(this.pitch),-Math.cos(this.yaw)*cp);c.lookAt(c.position.clone().add(v));c.fov=this.baseFov+this.zoom;c.updateProjectionMatrix();c.updateMatrixWorld(true)}
  frame(dt){let f=1-Math.exp(-Math.max(.001,Math.min(dt,.1))*24);this.yaw=T.MathUtils.lerp(this.yaw,this.targetYaw,f);this.pitch=T.MathUtils.lerp(this.pitch,this.targetPitch,f);this.zoom=T.MathUtils.lerp(this.zoom,this.targetZoom,f);this.apply()}
 }
+class ContactShadows{constructor(scene){let map=texture('table-soft-shadow',(c,w,h)=>{let r=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);r.addColorStop(0,'rgba(0,0,0,.7)');r.addColorStop(.4,'rgba(0,0,0,.38)');r.addColorStop(1,'rgba(0,0,0,0)');c.fillStyle=r;c.fillRect(0,0,w,h)},64,64);let g=new T.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);let m=new T.MeshBasicMaterial({map,transparent:true,opacity:.48,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,toneMapped:false});this.mesh=new T.InstancedMesh(g,m,90);this.mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);this.mesh.frustumCulled=false;scene.add(this.mesh);this.tmp=new T.Object3D()}
+ paint(view){let i=0;const put=(x,z,r,h)=>{if(i>=90||(x/.54)**2+(z/.36)**2>1)return;this.tmp.position.set(x,Y+.0015,z);this.tmp.scale.set(r,1,h);this.tmp.updateMatrix();this.mesh.setMatrixAt(i++,this.tmp.matrix)};for(let o of view.obstacles||[])put(o.x,o.z,o.r*3,o.r*2.7);for(let actor of [view.me,view.op,view.dealer])if(actor){let b=actor.byName||actor.bones;for(let side of ['Left','Right']){let h=b[side+'Hand'];if(h){let p=pos(h);if(p.y<1.02)put(p.x,p.z,.12,.17)}}}this.mesh.count=i;this.mesh.instanceMatrix.needsUpdate=true}}
 class TableView{
  constructor(host,s,cb,onVisualState){
  this.host=host;this.cb=cb;this.onVisualState=onVisualState;this.code=s.code;this.scene=new T.Scene();this.camera=new T.PerspectiveCamera(59,1,.025,25);
- this.renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));this.renderer.shadowMap.enabled=true;this.renderer.shadowMap.type=T.PCFSoftShadowMap;this.renderer.toneMapping=T.ACESFilmicToneMapping;this.renderer.toneMappingExposure=.92;this.renderer.outputColorSpace=T.SRGBColorSpace;
- this.renderer.domElement.setAttribute('aria-label','Тривимірний ігровий стіл');this.clubSeats=world(this.scene,s.game);mergeStatic(this.scene);this.environment=reflectionEnvironment(this.renderer,this.scene);this.board=group(this.scene);boardSurface(this.board,s.game,s.you);this.objects=group(this.scene);this.chips=s.game==='poker'?new ChipField(this.scene):null;this.marks=group(this.scene);this.props=group(this.scene);this.ray=new T.Raycaster();this.queue=[];this.items=new Map();this.last=s.moves;this.shown=s;this.draw(s);this.start=performance.now();
- this.seatCamera=new SeatCamera(this);this.resize=new ResizeObserver(()=>this.size());this.mount(host,cb,onVisualState);this.frame=this.frame.bind(this);this.raf=requestAnimationFrame(this.frame)
+ this.renderer=new T.WebGLRenderer({antialias:false,powerPreference:'high-performance',stencil:false});this.renderScale=1;this.renderer.setPixelRatio(1);this.renderer.shadowMap.enabled=!/Android|iPhone|iPad/i.test(navigator.userAgent);this.renderer.shadowMap.type=T.PCFShadowMap;this.renderer.toneMapping=T.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;this.renderer.outputColorSpace=T.SRGBColorSpace;
+ this.renderer.domElement.style.width='100%';this.renderer.domElement.style.height='100%';this.renderer.domElement.style.display='block';this.renderer.domElement.setAttribute('aria-label','Тривимірний ігровий стіл');this.clubSeats=world(this.scene,s.game);mergeStatic(this.scene);this.environment=reflectionEnvironment(this.renderer,this.scene);this.board=group(this.scene);boardSurface(this.board,s.game,s.you);this.objects=group(this.scene);this.chips=s.game==='poker'?new ChipField(this.scene):null;this.marks=group(this.scene);this.props=group(this.scene);this.ray=new T.Raycaster();this.queue=[];this.items=new Map();this.last=s.moves;this.shown=s;this.draw(s);this.start=performance.now();
+ this.contactShadows=new ContactShadows(this.scene);this.seatCamera=new SeatCamera(this);this.resize=new ResizeObserver(()=>this.size());this.mount(host,cb,onVisualState);this.frame=this.frame.bind(this);this.raf=requestAnimationFrame(this.frame)
  }
  mount(host,cb,onVisualState){this.onVisualState=onVisualState;if(this.host!==host)this.seatCamera.clearPointers();this.host=host;this.cb=cb;this.seatCamera.syncHost();host.replaceChildren(this.renderer.domElement);this.resize.disconnect();this.resize.observe(host);this.status();this.size();this.reportChips()}
- size(){let w=this.host.clientWidth,h=this.host.clientHeight;if(!w||!h)return;this.seatCamera.resize(w,h);this.renderer.setSize(w,h,false)}
+ size(){let w=this.host.clientWidth,h=this.host.clientHeight;if(!w||!h)return;this.seatCamera.resize(w,h);this.renderer.setPixelRatio(Math.max(.45,Math.min(window.devicePixelRatio||1,1.25,Math.sqrt(600000/(w*h)))*this.renderScale));this.renderer.setSize(w,h,false)}
  status(){if(this.ready)this.host.dataset.ready='true';if(this.active||this.queue.length)this.host.dataset.animating='true';else delete this.host.dataset.animating}
- async init(){let [op,me]=await Promise.all([loadCharacter(characterForSeat(this.code,1-this.shown.you)),loadCharacter(characterForSeat(this.code,this.shown.you))]);if(this.dead)return;this.op=avatar(this.scene,op.gltf,-SEAT,0,false,op.profile);this.me=avatar(this.scene,me.gltf,SEAT,Math.PI,true,me.profile);this.ready=true;this.status();this.populateClub(op,me).catch(e=>console.warn('Club background unavailable',e));
+ async init(){let p1=characterForSeat(this.code,1-this.shown.you),p2=characterForSeat(this.code,this.shown.you),choices=CHARACTERS.filter(c=>![p1.id,p2.id].includes(c.id)),extra=choices[roomHash(this.code+'-club')%choices.length];let [op,me,third]=await Promise.all([loadCharacter(p1),loadCharacter(p2),loadCharacter({id:extra.id,style:extra.styles.includes('formal')?'formal':'original'})]);if(this.dead)return;this.op=avatar(this.scene,op.gltf,-SEAT,0,false,op.profile);this.me=avatar(this.scene,me.gltf,SEAT,Math.PI,true,me.profile);
+  if(this.shown.game==='poker'){this.dealer=standingActor(this.scene,third,outfitMeshes,{x:-.82,z:-.20,angle:Math.PI/2,role:'dealer',phase:4,detailed:true});this.dealer.dealerHome={x:-.82,z:-.20,angle:Math.PI/2,main:true};this.dealer.g.traverse(o=>{if(o.isMesh&&o.visible)o.castShadow=true});seatDealer(this.dealer);poseDealer(this.dealer,null,0);this.dealer.idleBones=Object.values(this.dealer.bones).map(b=>[b,b.quaternion.clone()]);}
+  this.ready=true;this.status();this.populateClub([op,me,third]).catch(e=>console.warn('Club background unavailable',e));
  }
- async populateClub(op,me){
-  // Fill the club without delaying the actual game or downloading every model.
-  this.crowd=[];this.standing=[];this.clubClips=[];let pool=[op,me];
-  const choices=CHARACTERS.filter(c=>!pool.some(p=>p.profile.id===c.id));
-  let extra=choices[roomHash(this.code+'-club')%choices.length];
-  const [third,clips]=await Promise.all([loadCharacter({id:extra.id,style:'original'}),clubMotions()]);if(this.dead)return;
-  pool.push(third);this.clubClips=clips;
+ async populateClub(pool){
+  this.crowd=[];this.standing=[];this.clubClips=[];const clipsPromise=clubMotions();
   const dressed=(i,formal=false)=>{let p=pool[i%pool.length],c=CHARACTERS.find(c=>c.id===p.profile.id)||CHARACTERS[0],style=formal?(c.styles.includes('formal')?'formal':'original'):c.styles[(i+Math.floor(i/3))%c.styles.length];return {...p,profile:{id:c.id,style}}};
-  for(let [i,seat] of this.clubSeats.entries()){let p=dressed(i),a=standingActor(this.scene,p,outfitMeshes,{...seat,role:'seated',phase:i*2.7});a.seat=seat;a.rest=a.g;const hips=a.bones.Hips;a.hipY=.505-pos(hips).y;a.holder.position.y=a.hipY;this.crowd.push(a);poseClubSeat(a,0)}
-  for(let [i,table] of CLUB_TABLES.entries()){let p=dressed(i+2,true),a=standingActor(this.scene,p,outfitMeshes,{x:table.x,z:table.z+.79,angle:Math.PI,role:'dealer',phase:i*3.1});a.dealerHome={x:table.x,z:table.z+.79,angle:Math.PI};a.restBones=Object.values(a.bones).map(b=>[b,b.quaternion.clone()]);a.card=cardObj(this.scene,null);a.card.traverse(o=>{if(o.isMesh)o.castShadow=false});a.cardFrom=V(table.x-.12,Y+.013,table.z+.32);a.cardTo=V(table.x+.08,Y+.007,table.z+.10);backgroundDeal(a,0);this.standing.push(a)}
-  for(let i=0;i<WALK_ROUTES.length;i++){this.standing.push(standingActor(this.scene,dressed(i+7),outfitMeshes,{role:'walker',route:WALK_ROUTES[i],phase:5+i*4.3}))}
-  if(this.shown.game==='poker'){this.dealer=standingActor(this.scene,dressed(2,true),outfitMeshes,{x:-.98,z:-.34,angle:1.24,role:'dealer',phase:4});this.dealer.dealerHome={x:-.98,z:-.34,angle:1.24,main:true};this.dealer.g.traverse(o=>{if(o.isMesh&&o.visible)o.castShadow=true});this.dealer.restBones=Object.values(this.dealer.bones).map(b=>[b,b.quaternion.clone()]);poseDealer(this.dealer,null,0)}
+  // Build small batches between frames; avoid a long WebView freeze at entry.
+  for(let [i,seat] of this.clubSeats.entries()){if(this.dead)return;let p=dressed(i),a=standingActor(this.scene,p,outfitMeshes,{...seat,role:'seated',phase:i*2.7});a.seat=seat;const hips=a.bones.Hips;a.hipY=.505-pos(hips).y;a.holder.position.y=a.hipY;a.poseCache=prepareCrowdPose(a,i);this.crowd.push(a);if(i%3===2)await new Promise(r=>setTimeout(r,0))}
+  for(let [i,table] of CLUB_TABLES.entries()){if(this.dead)return;let p=dressed(i+2,true),a=standingActor(this.scene,p,outfitMeshes,{x:table.x,z:table.z+.79,angle:Math.PI,role:'dealer',phase:i*3.1});a.dealerHome={x:table.x,z:table.z+.79,angle:Math.PI};seatDealer(a);a.card=sceneryCard(this.scene,null);a.card.traverse(o=>{if(o.isMesh)o.castShadow=false});a.cardFrom=V(table.x-.12,Y+.013,table.z+.32);a.cardTo=V(table.x+.08,Y+.007,table.z+.10);prepareBackgroundDeal(a);this.standing.push(a);await new Promise(r=>setTimeout(r,0))}
+  this.clubClips=await clipsPromise;if(this.dead)return;for(let i=0;i<WALK_ROUTES.length;i++)this.standing.push(standingActor(this.scene,dressed(i+7),outfitMeshes,{role:'walker',route:WALK_ROUTES[i],phase:5+i*4.3}));
   this.host.dataset.clubReady='true';this.host.dataset.clubVisitors=String(this.crowd.length+this.standing.length+!!this.dealer);
  }
 
  click(e){if(!this.ready||this.active||this.queue.length)return;let r=this.renderer.domElement.getBoundingClientRect();this.ray.setFromCamera(new T.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),this.camera);for(let hit of this.ray.intersectObjects([this.objects,this.board],true)){let o=hit.object;while(o&&o!==this.scene){if(o.userData.pick){this.cb?.(o.userData.pick);return}o=o.parent}}}
- draw(s){this.shown=s;let all=descriptors(s);this.obstacles=tableObstacles(all);this.chips?.draw(all.filter(d=>d.type==='chip'));let ds=all.filter(d=>d.type!=='chip'),keys=new Set(ds.map(d=>d.id));for(let [id,o] of this.items){if(!keys.has(id)){disposeGroup(o);this.items.delete(id)}}for(let d of ds){let o=this.items.get(d.id);if(o&&!same(o.userData.spec,d)){disposeGroup(o);this.items.delete(d.id);o=null}if(!o){o=makeObject(this.objects,d);this.items.set(d.id,o)}o.position.copy(d.pos);o.rotation.y=d.rot;o.userData.spec=d;o.userData.pick=d.pick;o.visible=true}
+ draw(s){this.shown=s;let all=descriptors(s);this.obstacles=tableObstacles(all);this.chips?.draw(all.filter(d=>d.type==='chip'));let deck=all.filter(d=>d.id.startsWith('deck:')),top=deck.at(-1),ds=all.filter(d=>d.type!=='chip'&&(!d.id.startsWith('deck:')||d===top)),keys=new Set(ds.map(d=>d.id));if(deck.length>1){let height=(deck.length-1)*.0012;if(!this.deckBody){this.deckBody=box(this.objects,FACE_W,.01,FACE_H,material(0xe4ddca,.72),DECK_X,Y+.004,DECK_Z);this.deckBase=cardObj(this.objects,null);this.deckBase.position.set(DECK_X,Y+.004,DECK_Z)}this.deckBody.visible=this.deckBase.visible=true;this.deckBody.scale.y=height/.01;this.deckBody.position.y=Y+.004+height/2;this.deckBase.position.y=Y+.004+height-.0007}else if(this.deckBody){this.deckBody.visible=this.deckBase.visible=false}for(let [id,o] of this.items){if(!keys.has(id)){disposeGroup(o);this.items.delete(id)}}for(let d of ds){let o=this.items.get(d.id);if(o&&!same(o.userData.spec,d)){disposeGroup(o);this.items.delete(d.id);o=null}if(!o){o=makeObject(this.objects,d);this.items.set(d.id,o)}o.position.copy(d.pos);o.rotation.y=d.rot;o.userData.spec=d;o.userData.pick=d.pick;o.visible=true}
  this.mark(s);this.reportChips()
  }
  reportChips(){if(!this.chips||!this.onVisualState)return;let totals={bank:0,stacks:[0,0]};for(let c of this.chips.ds){if(c.zone==='bank')totals.bank++;else totals.stacks[c.owner]++}this.onVisualState(totals)}
@@ -523,7 +559,7 @@ class TableView{
    for(let i=before.opponent.length+1;i<=after.opponent.length;i++)this.queue.push({e:{...e,actor:1-after.you},s:{...after,opponent:after.opponent.slice(0,i)}})
   }else this.queue.push({e,s:after})
  }
- begin(job,now){let m=eventMotion(this.shown,job.s,job.e);this.active={...job,...m,start:now,duration:m.chipMoves?(m.collect?1600:1140):m.to?1120:680};let a=this.active;
+ begin(job,now){let m=eventMotion(this.shown,job.s,job.e);this.active={...job,...m,start:now,elapsed:0,duration:m.chipMoves?(m.collect?1600:1140):m.to?1120:680};let a=this.active;
   if(m.chipMoves)return;
   let pairs=m.cardMoves||(a.to&&a.from?[{from:a.from,to:a.to}]:[]);
   a.props=pairs.map(({from,to})=>{
@@ -535,17 +571,22 @@ class TableView{
   })
  }
  finish(){let a=this.active;for(let x of a.props||[])disposeGroup(x.prop);this.draw(a.s);this.active=null;if(!this.queue.length&&this.pending){this.draw(this.pending);this.pending=null}this.status()}
- frame(now){if(this.dead)return;this.raf=requestAnimationFrame(this.frame);if(!this.host.isConnected||document.hidden||this.lastDraw&&now-this.lastDraw<15)return;let dt=this.lastDraw?(now-this.lastDraw)/1000:1/60;this.lastDraw=now;this.seatCamera.frame(dt);
- this.slowFrames=dt>.045?(this.slowFrames||0)+1:Math.max(0,(this.slowFrames||0)-2);
- if(this.slowFrames>=36){let ratio=this.renderer.getPixelRatio();if(ratio>.9){this.renderer.setPixelRatio(Math.max(.9,ratio*.82));this.size()}this.slowFrames=0}
+ frame(now){if(this.dead)return;this.raf=requestAnimationFrame(this.frame);if(!this.host.isConnected||document.hidden||this.lastDraw&&now-this.lastDraw<12)return;let dt=this.lastDraw?(now-this.lastDraw)/1000:1/60;this.lastDraw=now;this.seatCamera.frame(dt);
+ this.avgFrame=this.avgFrame?this.avgFrame*.92+dt*.08:dt;this.frameCount=(this.frameCount||0)+1;
+ if(this.frameCount%12===0&&this.avgFrame>.038&&this.renderer.shadowMap.enabled){this.renderer.shadowMap.enabled=false;this.scene.traverse(o=>{if(o.isMesh){let materials=Array.isArray(o.material)?o.material:[o.material];for(let m of materials)m.needsUpdate=true}})}
+ if(this.frameCount%30===0&&this.avgFrame>.040&&this.renderScale>.56){this.renderScale=Math.max(.56,this.renderScale*.85);this.size()}
+ else if(this.frameCount%180===0&&this.avgFrame<.020&&this.renderScale<1){this.renderScale=Math.min(1,this.renderScale+.08);this.size()}
+ this.host.dataset.frameMs=String(Math.round(this.avgFrame*1000));
  if(!this.active&&this.queue.length)this.begin(this.queue.shift(),now);
- let a=this.active,p=a?Math.min(1,(now-a.start)/a.duration):0,t=(now-this.start)/1000,target=null,grip=0;
+ let a=this.active;if(a)a.elapsed+=Math.min(.13,dt)*1000;let p=a?Math.min(1,a.elapsed/a.duration):0,t=(now-this.start)/1000,target=null,grip=0,dealerHandled=false;
  if(a){let front=a.self?-1:1,rest=a.dealer&&this.dealer?V(-.74,.94,-.25):V(a.self?.15:-.15,Y+.065,a.self?.41:-.41);
   if(a.chipMoves){
    let progress=smooth(.25,.76,p),lift=Math.sin(Math.PI*progress)*(a.collect?.045:.055),overrides=new Map();
    let extra=0;for(let {from,to} of a.chipMoves){let v=from.pos.clone().lerp(to.pos,progress);v.y+=lift;let safe=carryClearance(v.clone(),from.pos,to.pos,progress,this.obstacles,.022);extra=Math.max(extra,safe.y-v.y);overrides.set(from.id,{pos:v,rot:T.MathUtils.lerp(from.rot,to.rot,progress)})}for(let v of overrides.values())v.pos.y+=extra;
    this.chips.paint(overrides);let first=a.chipMoves.reduce((best,c)=>c.from.pos.y>best.from.pos.y?c:best,a.chipMoves[0]);let v=overrides.get(first.from.id).pos;
    target=rest.clone().lerp(first.from.pos,smooth(0,.25,p));if(p>=.25)target.copy(v);target.lerp(rest,smooth(.78,1,p));grip=.80*smooth(.12,.25,p)*(1-smooth(.72,.86,p))
+  }else if(a.dealer&&this.dealer&&a.props?.length){
+   let phase=dealFrame(this.dealer,a.props[0],p,t,this.obstacles);dealerHandled=true;this.host.dataset.dealPhase=phase;if(a.props[0].heldGap!==undefined)this.host.dataset.dealGap=String(a.props[0].heldGap);if(a.props[0].pickupError!==undefined)this.host.dataset.pickupError=String(a.props[0].pickupError);
   }else if(a.props?.length){
    let progress=smooth(.24,.76,p);
    for(let {from,to,prop,flip} of a.props){prop.position.lerpVectors(from.pos,to.pos,progress);let arc=flip?.048:to.type==='card'?.018:to.type==='chess'?.070:.035;prop.position.y+=Math.sin(Math.PI*progress)*arc;carryClearance(prop.position,from.pos,to.pos,progress,this.obstacles,to.type==='card'?.048:.024);prop.rotation.set(0,T.MathUtils.lerp(from.rot,to.rot,progress),0);if(flip){let closing=to.id?.startsWith('muck:');let angle=Math.PI*(closing?smooth(.12,.86,progress):1-smooth(.25,.92,progress));prop.rotateX(angle)}}
@@ -553,9 +594,10 @@ class TableView{
   }else{target=rest.clone().add(V(-.06,.045,front*.10).multiplyScalar(Math.sin(Math.PI*p)));grip=.15}
  }
  if(this.op)pose(this.op,t,a&&!a.self&&!(a.dealer&&this.dealer)?target:null,grip,dt,this.obstacles);if(this.me)pose(this.me,t,a?.self?target:null,grip,dt,this.obstacles);
- if(this.dealer)poseDealer(this.dealer,a?.dealer?target:null,t,this.obstacles);
- if(this.crowd&&(!this.clubFrame||now-this.clubFrame>100)){let step=this.clubFrame?Math.min(.22,(now-this.clubFrame)/1000):.1;this.clubFrame=now;let frustum=new T.Frustum().setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));for(let actor of this.standing){if(actor.role==='walker')tickStanding(actor,this.clubClips,t,step);actor.holder.visible=frustum.intersectsSphere(new T.Sphere(V(actor.holder.position.x,.9,actor.holder.position.z),1.1));if(actor.card){if(actor.holder.visible)backgroundDeal(actor,t);else actor.card.visible=false}}for(let actor of this.crowd){actor.holder.visible=frustum.intersectsSphere(new T.Sphere(V(actor.holder.position.x,.92,actor.holder.position.z),.9));if(actor.holder.visible)poseClubSeat(actor,t)}}
- if(a&&p>=1)this.finish();this.renderer.render(this.scene,this.camera)
+ if(this.dealer){if(dealerHandled)this.dealer.wasDealing=true;else{if(this.dealer.wasDealing){for(let [bone,q] of this.dealer.idleBones)bone.quaternion.copy(q);this.dealer.wasDealing=false}let head=this.dealer.bones.Head;if(head){head.quaternion.copy(this.dealer.idleBones.find(x=>x[0]===head)[1]).multiply(Q().setFromAxisAngle(V(0,0,1),.024*Math.sin(t*.7)))}}}
+ if(this.crowd){let frustum=new T.Frustum().setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));for(let actor of this.standing){if(actor.role==='walker')tickStanding(actor,this.clubClips,t,Math.min(dt,.1));actor.holder.visible=frustum.intersectsSphere(new T.Sphere(V(actor.holder.position.x,.9,actor.holder.position.z),1.1));if(actor.card){if(actor.holder.visible)backgroundDeal(actor,t);else actor.card.visible=false}}for(let actor of this.crowd){actor.holder.visible=frustum.intersectsSphere(new T.Sphere(V(actor.holder.position.x,.92,actor.holder.position.z),.9));if(actor.holder.visible)animateCrowdPose(actor,t)}}
+
+ this.contactShadows.paint(this);if(a&&p>=1)this.finish();this.renderer.render(this.scene,this.camera);if(this.frameCount%30===0){this.host.dataset.drawCalls=String(this.renderer.info.render.calls);this.host.dataset.triangles=String(this.renderer.info.render.triangles)}
  }
  dispose(){this.dead=true;cancelAnimationFrame(this.raf);this.resize.disconnect();for(let a of [...(this.crowd||[]),...(this.standing||[]),...(this.dealer?[this.dealer]:[])]){a.mixer.stopAllAction();a.mixer.uncacheRoot(a.g)}this.scene.traverse(o=>{if(o.isMesh&&(!o.isSkinnedMesh||o.userData.ownArms))o.geometry?.dispose()});this.environment?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove()}
 }
