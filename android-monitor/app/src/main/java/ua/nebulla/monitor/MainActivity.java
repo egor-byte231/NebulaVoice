@@ -41,23 +41,56 @@ public final class MainActivity extends Activity {
     private void addNote(){
         EditText input=new EditText(this);input.setHint("Наприклад: виправив помилку");
         new AlertDialog.Builder(this).setTitle("Нова примітка").setView(input).setNegativeButton("Скасувати",null).setPositiveButton("Додати",(d,w)->{
-            JSONObject n=new JSONObject();try{n.put("note",true);n.put("id",UUID.randomUUID().toString());n.put("ts",System.currentTimeMillis()/1000.0);n.put("message",input.getText().toString().trim());notes.put(n);saveNotes();refresh(true);if(logList!=null)logList.setSelection(Math.max(0,adapter.getCount()-1));}catch(JSONException e){toast("Не вдалося створити примітку");}
+            JSONObject n=new JSONObject();try{n.put("note",true);n.put("id",UUID.randomUUID().toString());n.put("ts",System.currentTimeMillis()/1000.0);n.put("message",input.getText().toString().trim());notes.put(n);saveNotes();refresh(true);if(logList!=null)logList.setSelection(0);}catch(JSONException e){toast("Не вдалося створити примітку");}
         }).show();
     }
+    private static final Comparator<JSONObject> NEWEST_FIRST=Comparator
+        .comparingDouble((JSONObject e)->e.optDouble("ts")).reversed();
+    private List<JSONObject> sortedNotes(){
+        List<JSONObject> result=new ArrayList<>();
+        for(int i=0;i<notes.length();i++){JSONObject n=notes.optJSONObject(i);if(n!=null)result.add(n);}
+        result.sort(NEWEST_FIRST);return result;
+    }
+    private String noteLabel(JSONObject n){
+        String name=n.optString("message").trim();
+        return formatTime(n.optDouble("ts"))+" · "+(name.isEmpty()?"Без назви":name);
+    }
+    private void copyNoteRange(String selectedScope,double start,double end){
+        if(end<=start){toast("Між цими примітками немає часового проміжку");return;}
+        downloadHistory(selectedScope,(long)Math.floor(start),(long)Math.ceil(end),start,end);
+    }
+    private void chooseOtherNote(JSONObject n,String selectedScope){
+        List<JSONObject> choices=sortedNotes();
+        choices.removeIf(other->other.optString("id").equals(n.optString("id")));
+        if(choices.isEmpty()){toast("Створи ще одну примітку");return;}
+        String[] labels=new String[choices.size()];
+        for(int i=0;i<labels.length;i++)labels[i]=noteLabel(choices.get(i));
+        new AlertDialog.Builder(this).setTitle("Вибери другу примітку").setItems(labels,(d,w)->{
+            double a=n.optDouble("ts"),b=choices.get(w).optDouble("ts");
+            copyNoteRange(selectedScope,Math.min(a,b),Math.max(a,b));
+        }).setNegativeButton("Скасувати",null).show();
+    }
     private void noteMenu(JSONObject n){
-        String[] actions={"Копіювати від примітки до зараз","Копіювати до наступної примітки","Редагувати","Видалити"};
-        new AlertDialog.Builder(this).setTitle("Примітка · "+formatTime(n.optDouble("ts"))).setItems(actions,(d,w)->{
-            if(w<2){double start=n.optDouble("ts"),end=System.currentTimeMillis()/1000.0;
-                if(w==1)for(int i=0;i<notes.length();i++){double t=notes.optJSONObject(i).optDouble("ts");if(t>start&&t<end)end=t;}
-                downloadHistory(scope(),(long)Math.floor(start),(long)Math.ceil(end),start,end);return;}
-            if(w==2){EditText input=new EditText(this);input.setText(n.optString("message"));new AlertDialog.Builder(this).setTitle("Редагувати примітку").setView(input).setNegativeButton("Скасувати",null).setPositiveButton("Зберегти",(a,b)->{try{n.put("message",input.getText().toString());saveNotes();refresh(true);}catch(JSONException ignored){}}).show();return;}
-            new AlertDialog.Builder(this).setTitle("Видалити примітку? Логи залишаться.").setNegativeButton("Ні",null).setPositiveButton("Видалити",(a,b)->{for(int i=0;i<notes.length();i++)if(notes.optJSONObject(i)==n){notes.remove(i);break;}saveNotes();refresh(true);}).show();
+        final String selectedScope=scope();
+        String[] actions={"Копіювати від примітки до зараз","Копіювати між примітками","Перейменувати","Видалити"};
+        new AlertDialog.Builder(this).setTitle(noteLabel(n)).setItems(actions,(d,w)->{
+            if(w==0){copyNoteRange(selectedScope,n.optDouble("ts"),System.currentTimeMillis()/1000.0);return;}
+            if(w==1){chooseOtherNote(n,selectedScope);return;}
+            if(w==2){EditText input=new EditText(this);input.setText(n.optString("message"));input.setSelection(input.length());
+                new AlertDialog.Builder(this).setTitle("Перейменувати примітку").setView(input).setNegativeButton("Скасувати",null).setPositiveButton("Зберегти",(a,b)->{
+                    try{n.put("message",input.getText().toString().trim());saveNotes();refresh(true);}catch(JSONException e){toast("Не вдалося зберегти примітку");}
+                }).show();return;}
+            new AlertDialog.Builder(this).setTitle("Видалити примітку? Логи залишаться.").setNegativeButton("Ні",null).setPositiveButton("Видалити",(a,b)->{
+                for(int i=0;i<notes.length();i++){JSONObject other=notes.optJSONObject(i);if(other!=null&&other.optString("id").equals(n.optString("id"))){notes.remove(i);break;}}
+                saveNotes();refresh(true);
+            }).show();
         }).show();
     }
     private void listNotes(){
-        String[] labels=new String[notes.length()];for(int i=0;i<labels.length;i++){JSONObject n=notes.optJSONObject(i);labels[i]=formatTime(n.optDouble("ts"))+" · "+n.optString("message");}
-        if(labels.length==0){toast("Приміток ще немає");return;}
-        new AlertDialog.Builder(this).setTitle("Усі примітки").setItems(labels,(d,w)->noteMenu(notes.optJSONObject(w))).setNegativeButton("Закрити",null).show();
+        List<JSONObject> sorted=sortedNotes();
+        if(sorted.isEmpty()){toast("Приміток ще немає");return;}
+        String[] labels=new String[sorted.size()];for(int i=0;i<labels.length;i++)labels[i]=noteLabel(sorted.get(i));
+        new AlertDialog.Builder(this).setTitle("Усі примітки").setItems(labels,(d,w)->noteMenu(sorted.get(w))).setNegativeButton("Закрити",null).show();
     }
     private static final int SAVE_FILE=43;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
@@ -133,7 +166,7 @@ public final class MainActivity extends Activity {
         l.addView(strong("Підключення до VPS",26,WHITE));space(l,10);
         l.addView(text("Потрібні HTTPS-адреса монітора та окремий ключ власника з сервера. Ключ бота не вводь.",14,MUTED));space(l,17);
         LinearLayout c=card(l);c.addView(text("HTTPS URL",12,MUTED));
-        EditText url=new EditText(this);url.setTextColor(WHITE);url.setTextSize(15);url.setSingleLine(true);url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);url.setText(Secrets.url(this).isEmpty()?"https://nebulla-mafia.duckdns.org/nebulla-monitor/":Secrets.url(this));c.addView(url);
+        EditText url=new EditText(this);url.setTextColor(WHITE);url.setTextSize(15);url.setSingleLine(true);url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);url.setText(Secrets.url(this).isEmpty()?"https://nebullamusic.duckdns.org/nebulla-monitor":Secrets.url(this));c.addView(url);
         space(c,12);c.addView(text("Ключ монітора",12,MUTED));EditText key=new EditText(this);key.setTextColor(WHITE);key.setTextSize(15);key.setSingleLine(true);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setHint(Secrets.configured(this)?"Введи для зміни":"64 символи");c.addView(key);
         space(c,10);c.addView(button("Зберегти та підключити",()->{
             try{
@@ -176,7 +209,7 @@ public final class MainActivity extends Activity {
             FrameLayout logFrame=new FrameLayout(this);logFrame.addView(logList,new FrameLayout.LayoutParams(-1,-1));
             TextView empty=text("Немає записів у вибраному розділі",14,MUTED);empty.setGravity(Gravity.CENTER);logFrame.addView(empty,new FrameLayout.LayoutParams(-1,-1));logList.setEmptyView(empty);
             body.addView(logFrame,new LinearLayout.LayoutParams(-1,0,1));
-            logList.setOnItemClickListener((parent,v,pos,id)->{if(adapter.items.get(pos).optBoolean("note")){noteMenu(adapter.items.get(pos));return;}new AlertDialog.Builder(this).setTitle(formatTime(adapter.items.get(pos).optDouble("ts"))).setMessage(adapter.items.get(pos).optString("message")).setPositiveButton("Закрити",null).setNeutralButton("Копіювати",(d,w)->clip(formatEvent(adapter.items.get(pos)))).show();});
+            logList.setOnItemClickListener((parent,v,pos,id)->{if(pos>=adapter.items.size())return;JSONObject item=adapter.items.get(pos);if(item.optBoolean("note")){noteMenu(item);return;}new AlertDialog.Builder(this).setTitle(formatTime(item.optDouble("ts"))).setMessage(item.optString("message")).setPositiveButton("Закрити",null).setNeutralButton("Копіювати",(d,w)->clip(formatEvent(item))).show();});
         }else{
             scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();content.setPadding(dp(16),dp(4),dp(16),dp(14));scroll.addView(content);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         }
@@ -190,11 +223,11 @@ public final class MainActivity extends Activity {
         streamText.setText(MonitorService.streamStatus+"  ·  "+(snap.has("ts")?"Оновлено "+formatTime(snap.optDouble("ts")):"Очікування даних"));
         if(tab==1||tab==4){
             if((paused&&!force)||adapter==null)return;List<JSONObject> source=MonitorService.logCopy();List<JSONObject> filtered=new ArrayList<>();
-            for(JSONObject e:source)if(matches(e))filtered.add(e);for(int i=0;i<notes.length();i++)filtered.add(notes.optJSONObject(i));filtered.sort(Comparator.comparingDouble(e->e.optDouble("ts")));
+            for(JSONObject e:source)if(matches(e))filtered.add(e);filtered.addAll(sortedNotes());filtered.sort(NEWEST_FIRST);
             if(adapter.items.equals(filtered)&&!force)return;
             int first=logList.getFirstVisiblePosition();View child=logList.getChildAt(0);int top=child==null?0:child.getTop();JSONObject anchor=first<adapter.items.size()?adapter.items.get(first):null;
-            boolean atEnd=adapter.items.isEmpty()||logList.getLastVisiblePosition()>=adapter.items.size()-1;adapter.items=filtered;adapter.notifyDataSetChanged();
-            if(atEnd&&!filtered.isEmpty())logList.setSelection(filtered.size()-1);else if(anchor!=null){int index=filtered.indexOf(anchor);if(index>=0)logList.setSelectionFromTop(index,top);}
+            boolean atTop=adapter.items.isEmpty()||(first==0&&top>=logList.getPaddingTop()-dp(2));adapter.items=filtered;adapter.notifyDataSetChanged();
+            if(atTop&&!filtered.isEmpty())logList.setSelection(0);else if(anchor!=null){int index=filtered.indexOf(anchor);if(index>=0)logList.setSelectionFromTop(index,top-logList.getPaddingTop());}
             return;
         }
         double stamp=snap.optDouble("ts",-1);
@@ -336,7 +369,7 @@ public final class MainActivity extends Activity {
         List<JSONObject> items=new ArrayList<>();
         public int getCount(){return items.size();}public Object getItem(int i){return items.get(i);}public long getItemId(int i){return i;}
         public View getView(int i,View old,android.view.ViewGroup parent){
-            LinearLayout box=vertical();box.setPadding(dp(12),dp(10),dp(12),dp(8));JSONObject e=items.get(i);if(e.optBoolean("note")){box.setBackground(bg(0xff211638,PURPLE,10));box.addView(strong("⚑ Примітка · "+formatTime(e.optDouble("ts")),13,PURPLE));space(box,5);box.addView(text(e.optString("message"),14,WHITE));box.addView(text("Натисни для копіювання або редагування",11,MUTED));return box;}String level=e.optString("level","info");
+            LinearLayout box=vertical();box.setPadding(dp(12),dp(10),dp(12),dp(8));JSONObject e=items.get(i);if(e.optBoolean("note")){box.setBackground(bg(0xff211638,PURPLE,10));box.addView(strong("⚑ Примітка · "+formatTime(e.optDouble("ts")),13,PURPLE));space(box,5);box.addView(text(e.optString("message").isEmpty()?"Без назви":e.optString("message"),14,WHITE));box.addView(text("Натисни для копіювання або редагування",11,MUTED));return box;}String level=e.optString("level","info");
             int color=level.equals("error")?RED:level.equals("warning")?AMBER:level.equals("debug")?MUTED:GREEN;
             LinearLayout h=horizontal();h.addView(strong(level.toUpperCase(Locale.ROOT)+" · "+e.optString("category"),11,color),new LinearLayout.LayoutParams(0,-2,1));h.addView(text(formatTime(e.optDouble("ts")),11,MUTED));box.addView(h);space(box,6);
             TextView line=text(e.optString("message"),13,WHITE);line.setTypeface(Typeface.MONOSPACE);line.setMaxLines(12);line.setEllipsize(android.text.TextUtils.TruncateAt.END);box.addView(line);space(box,6);View divider=new View(MainActivity.this);divider.setBackgroundColor(LINE);box.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));return box;
