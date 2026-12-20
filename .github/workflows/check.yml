@@ -11,6 +11,7 @@ jobs:
       - run: python -m compileall -q main.py nebula_miniapp.py nebulla_*.py
       - run: pip install -r requirements.txt
       - run: python -m unittest -v test_nebulla_monitor.py
+      - run: python -m unittest -v test_group_digest.py
       - run: python -m unittest -v test_nebulla_maps.py
       - run: python -m unittest -v test_nebulla_text_providers.py
       - run: python -m unittest -v test_nebulla_text_stats.py

@@ -513,6 +513,10 @@ async def command_gate(handler,event,data):
     return await handler(event,data)
 
 def register(dp):
+    # Register before the generic socialtop handler; the socialtop prefix keeps
+    # digest navigation public even when the bot is not a Telegram admin.
+    from nebulla_group_digest import digest_page_callback, PAGE_PREFIX
+    dp.callback_query.register(digest_page_callback,F.data.startswith(PAGE_PREFIX))
     from nebulla_test_moderation import history_callback
     dp.callback_query.register(history_callback,F.data.startswith('nhist:'))
     dp.message.outer_middleware(command_gate)

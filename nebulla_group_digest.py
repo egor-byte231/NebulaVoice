@@ -13,6 +13,8 @@ CHAT = -1003926014033  # Legacy test group, retained for migration/tests.
 _WAKE = asyncio.Event()
 KYIV = ZoneInfo("Europe/Kyiv")
 PRIZES = {"daily": (100, 75, 50, 30, 20), "weekly": (500, 350, 250, 150, 100)}
+PAGE_SIZE = 20
+PAGE_PREFIX = "socialtop:digest:"
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
 LOG = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ def schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS social_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ref TEXT,item TEXT,delta INTEGER NOT NULL,UNIQUE(uid,ref))")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_config (chat INTEGER PRIMARY KEY,started INTEGER NOT NULL,baseline INTEGER NOT NULL DEFAULT 0)")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_outbox (chat INTEGER NOT NULL,ref TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat,ref))")
+    db.execute("CREATE TABLE IF NOT EXISTS group_digest_pages (chat INTEGER NOT NULL, ref TEXT NOT NULL, page INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,ref,page))")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_achievements (chat INTEGER NOT NULL,uid INTEGER NOT NULL,achievement TEXT NOT NULL,PRIMARY KEY(chat,uid,achievement))")
 
 
@@ -74,7 +77,7 @@ def name_link(db, chat, uid, name, message):
     if has_table(db,'group_roster'):
         row = db.execute("SELECT username FROM group_roster WHERE chat=? AND user_id=?",(chat,uid)).fetchone()
         username = row[0] if row else None
-    label = html.escape(str(name or 'Учасник')[:80])
+    label = html.escape(str(name or 'Учасник').encode('utf-16-le')[:160].decode('utf-16-le','ignore'))
     if username and re.fullmatch(r'[A-Za-z0-9_]+',username):
         url = 'https://t.me/'+username
     elif message and str(chat).startswith("-100"):
@@ -85,39 +88,109 @@ def name_link(db, chat, uid, name, message):
     return f'<a href="{url}">{label}</a>'
 
 
-def format_report(db, chat, kind, start, end, preview=False):
+def format_report_pages(db, chat, kind, start, end, preview=False):
     params = (chat,int(start.timestamp()),int(end.timestamp()))
     total, users = db.execute("SELECT COUNT(*),COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<? AND author>0",params).fetchone()
     rows = db.execute("""SELECT m.author,COUNT(*) n,COALESCE(s.name,'Учасник'),MAX(m.message)
        FROM social_messages m LEFT JOIN social_message_names s ON s.id=m.author
        WHERE m.chat=? AND m.at>=? AND m.at<? AND m.author>0
-       GROUP BY m.author ORDER BY n DESC,m.author ASC LIMIT 5""",params).fetchall()
+       GROUP BY m.author ORDER BY n DESC,m.author ASC""",params).fetchall()
     daily = kind=='daily'
     heading = '📊 <b>Статистика групи за день</b>' if daily else '🏆 <b>Статистика групи за тиждень</b>'
     if preview: heading += '\n🧪 Тестовий показ · без нарахування монет'
     period = f'{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M}'
+    header=(f'{heading}\n{period} (Київ)\n\n💬 Повідомлень: <b>{total}</b>\n👥 Активних учасників: <b>{users}</b>'
+            +'\n\n<b>Рейтинг активних учасників</b>')
     lines = []
     rewards = []
     for i,(uid,n,name,msg) in enumerate(rows):
-        prize=PRIZES[kind][i]
-        medal=('🥇','🥈','🥉','4.','5.')[i]
-        lines.append(f'{medal} {name_link(db,chat,uid,name,msg)} — <b>{n}</b> повід. · +{prize} N-Coins')
-        rewards.append((uid,prize))
-    if not lines: lines=['За цей період ще немає зафіксованих повідомлень.']
-    body=(f'{heading}\n{period} (Київ)\n\n💬 Повідомлень: <b>{total}</b>\n👥 Активних учасників: <b>{users}</b>'
-          +'\n\n<b>Топ-5 активних учасників</b>\n<blockquote expandable>'+'\n'.join(lines)
-          +'</blockquote>\n\n🪙 N-Coins можна витратити в /social: кейси, рулетки та RP-предмети.')
-    return body,rewards
+        rank=i+1
+        medal={1:'🥇',2:'🥈',3:'🥉'}.get(rank,f'{rank}.')
+        line=f'{medal} {name_link(db,chat,uid,name,msg)} — <b>{n}</b> повід.'
+        if i<len(PRIZES[kind]):
+            prize=PRIZES[kind][i]
+            line+=f' · +{prize} N-Coins'
+            rewards.append((uid,prize))
+        lines.append(line)
+    count=max(1,(len(lines)+PAGE_SIZE-1)//PAGE_SIZE)
+    pages=[]
+    for page in range(count):
+        chunk=lines[page*PAGE_SIZE:(page+1)*PAGE_SIZE] or ['За цей період ще немає зафіксованих повідомлень.']
+        position=f' · {page+1}/{count}' if count>1 else ''
+        pages.append(header+position+'\n<blockquote expandable>'+'\n'.join(chunk)
+            +'</blockquote>\n\n🏅 N-Coins отримують лише перші 5 учасників.'
+            +'\n🪙 N-Coins можна витратити в /social: кейси, рулетки та RP-предмети.')
+    return pages,rewards
+
+
+def format_report(db,chat,kind,start,end,preview=False):
+    pages,rewards=format_report_pages(db,chat,kind,start,end,preview)
+    return pages[0],rewards
 
 
 def enqueue_report(db,chat,kind,start,end,due):
     ref=f'{kind}:{due.date().isoformat()}'
     if db.execute("SELECT 1 FROM group_digest_outbox WHERE chat=? AND ref=?",(chat,ref)).fetchone():
         return
-    body,rewards=format_report(db,chat,kind,start,end)
-    db.execute("INSERT INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",(chat,ref,body))
+    pages,rewards=format_report_pages(db,chat,kind,start,end)
+    db.execute("INSERT INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",(chat,ref,pages[0]))
+    db.executemany("INSERT INTO group_digest_pages(chat,ref,page,body) VALUES (?,?,?,?)",
+                   ((chat,ref,i,body) for i,body in enumerate(pages)))
     for uid,prize in rewards:
         db.execute("INSERT OR IGNORE INTO group_digest_awards VALUES (?,?,?,?)",(chat,ref,uid,prize))
+
+
+def saved_page(path,chat,ref,page):
+    with closing(sqlite3.connect(path,timeout=5)) as db:
+        row=db.execute("SELECT body FROM group_digest_pages WHERE chat=? AND ref=? AND page=?",(chat,ref,page)).fetchone()
+        if not row:
+            return None
+        total=db.execute("SELECT COUNT(*) FROM group_digest_pages WHERE chat=? AND ref=?",(chat,ref)).fetchone()[0]
+        return row[0],total
+
+
+def page_buttons(ref,page,total):
+    if total<=1:
+        return []
+    buttons=[]
+    if page>0: buttons.append(('◀️',f'{PAGE_PREFIX}{ref}:{page-1}'))
+    buttons.append((f'{page+1} / {total}',f'{PAGE_PREFIX}{ref}:noop'))
+    if page+1<total: buttons.append(('▶️',f'{PAGE_PREFIX}{ref}:{page+1}'))
+    return buttons
+
+
+def page_markup(ref,page,total):
+    buttons=page_buttons(ref,page,total)
+    if not buttons:
+        return None
+    from aiogram.types import InlineKeyboardMarkup,InlineKeyboardButton
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text,callback_data=data) for text,data in buttons]])
+
+
+async def digest_page_callback(c):
+    from aiogram.exceptions import TelegramBadRequest,TelegramForbiddenError
+    from aiogram.types import Message
+    msg=c.message
+    if not isinstance(msg,Message) or msg.chat.type not in ('group','supergroup'):
+        return await c.answer()
+    match=re.fullmatch(r'socialtop:digest:((?:daily|weekly):\d{4}-\d{2}-\d{2}):(\d{1,8}|noop)',c.data or '')
+    if not match or match[2]=='noop':
+        return await c.answer()
+    ref,page=match[1],int(match[2])
+    saved=await asyncio.to_thread(saved_page,'state.db',msg.chat.id,ref,page)
+    if not saved:
+        return await c.answer('Ця сторінка недоступна.',show_alert=True)
+    body,total=saved
+    try:
+        await msg.edit_text(body,parse_mode='HTML',disable_web_page_preview=True,
+                            reply_markup=page_markup(ref,page,total))
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).casefold():
+            LOG.warning('Group digest page edit unavailable chat=%s',msg.chat.id)
+            return await c.answer('Не вдалося відкрити сторінку.',show_alert=True)
+    except TelegramForbiddenError:
+        return await c.answer('Не вдалося відкрити сторінку.',show_alert=True)
+    await c.answer()
 
 
 def initialize(path='state.db'):
@@ -275,7 +348,12 @@ async def monitor(bot,path='state.db'):
                 rows=await asyncio.to_thread(pending_only,path,datetime.now(KYIV))
             for chat,ref,body in rows:
                 try:
-                    await bot.send_message(chat,body,parse_mode='HTML',disable_web_page_preview=True,disable_notification=True)
+                    kwargs={}
+                    if ref.startswith(('daily:','weekly:')):
+                        saved=await asyncio.to_thread(saved_page,path,chat,ref,0)
+                        if saved and saved[1]>1:
+                            kwargs['reply_markup']=page_markup(ref,0,saved[1])
+                    await bot.send_message(chat,body,parse_mode='HTML',disable_web_page_preview=True,disable_notification=True,**kwargs)
                 except TelegramRetryAfter as exc:
                     await asyncio.to_thread(postpone,path,chat,ref,max(1,exc.retry_after))
                     await asyncio.sleep(max(1,exc.retry_after))

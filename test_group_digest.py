@@ -64,6 +64,49 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
                          [(1,600),(2,425),(3,300),(4,180),(5,120)])
         self.assertEqual({r[0] for r in g.prepare(self.path,due)},{OTHER})
 
+    async def test_digest_pagination_snapshot_and_rewards(self):
+        due=self.now.replace(hour=21,minute=0)
+        stamp=int(self.now.timestamp())
+        with self.conn:
+            for uid in range(7,46):
+                self.conn.execute("INSERT INTO social_message_names VALUES(?,?)",(uid,f'Participant-{uid}'))
+                self.conn.execute("INSERT INTO social_messages VALUES(?,?,?,?)",(g.CHAT,90000+uid,uid,stamp))
+        g.prepare(self.path,self.now)
+        g.prepare(self.path,due)
+        ref='daily:2026-12-21'
+        first,n=g.saved_page(self.path,g.CHAT,ref,0)
+        second,n2=g.saved_page(self.path,g.CHAT,ref,1)
+        third,n3=g.saved_page(self.path,g.CHAT,ref,2)
+        self.assertEqual((n,n2,n3),(3,3,3))
+        self.assertIn('45</b>',first)
+        self.assertIn('20. ',first)
+        self.assertNotIn('21. ',first)
+        self.assertIn('21. ',second)
+        self.assertIn('40. ',second)
+        self.assertIn('41. ',third)
+        self.assertIn('45. ',third)
+        self.assertEqual(first.count(' · +'),5)
+        self.assertNotIn(' · +',second+third)
+        self.assertIsNone(g.saved_page(self.path,g.CHAT,ref,3))
+        self.assertIsNone(g.saved_page(self.path,ABSENT,ref,0))
+        self.assertEqual(g.page_buttons(ref,0,3),[('1 / 3',g.PAGE_PREFIX+ref+':noop'),('▶️',g.PAGE_PREFIX+ref+':1')])
+        self.assertEqual(g.page_buttons(ref,1,3)[0],('◀️',g.PAGE_PREFIX+ref+':0'))
+        self.assertEqual(len(g.page_buttons(ref,2,3)),2)
+        self.assertEqual(g.page_buttons(ref,0,1),[])
+        weekly,rewards=g.format_report_pages(self.conn,g.CHAT,'weekly',g.at(due.date()),due)
+        self.assertEqual(len(weekly),3)
+        self.assertEqual(rewards,list(enumerate(g.PRIZES['weekly'],1)))
+        self.assertIn('45. ',weekly[-1])
+        self.assertNotIn(' · +',weekly[1]+weekly[2])
+        self.assertTrue(all(len(data.encode())<=64 for _,data in g.page_buttons(ref,1,3)))
+        with self.conn:
+            self.conn.execute("INSERT INTO social_messages VALUES(?,?,?,?)",(g.CHAT,99999,45,stamp))
+        g.initialize(self.path)
+        self.assertEqual(g.saved_page(self.path,g.CHAT,ref,2),(third,3))
+        g.mark_sent(self.path,g.CHAT,ref);g.mark_sent(self.path,g.CHAT,ref)
+        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT uid,delta FROM social_ledger ORDER BY uid")],
+                         list(enumerate(g.PRIZES['daily'],1)))
+
     def event(self,chat,uid,mid,stamp,kind='supergroup'):
         return Obj(chat=Obj(id=chat,type=kind),from_user=Obj(id=uid,full_name='Test <user>',username='test_user',is_bot=False),
                    message_id=mid,date=datetime.fromtimestamp(stamp,g.KYIV))
