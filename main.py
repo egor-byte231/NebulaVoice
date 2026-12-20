@@ -5650,7 +5650,7 @@ azure_video_slots=asyncio.Semaphore(2)
 async def azure_video(m,status,url):
     if not enabled(): return await mark_disabled(status)
     from aiogram.types import ReplyParameters
-    from nebulla_link_video import download_link_video, send_link_video
+    from nebulla_link_video import download_link_video, send_link_video, VideoProgress
     async with azure_video_slots:
         try:
             reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
@@ -5658,10 +5658,9 @@ async def azure_video(m,status,url):
             if m.is_topic_message and m.message_thread_id is not None:
                 target['message_thread_id']=m.message_thread_id
             with tempfile.TemporaryDirectory(prefix='nebulla-link-video-') as folder:
-                path=await download_link_video(url,Path(folder),max_duration=300)
-                try: await status.edit_text('⏳ Готую та надсилаю відео…')
-                except Exception: pass
-                await send_link_video(bot,path,**target)
+                progress=VideoProgress(status)
+                path=await download_link_video(url,Path(folder),max_duration=300,progress=progress)
+                await send_link_video(bot,path,progress=progress,**target)
             try: await status.delete()
             except Exception: pass
         except Exception as e:

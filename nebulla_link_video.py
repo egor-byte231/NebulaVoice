@@ -5,6 +5,7 @@ import math
 import os
 import shutil
 import signal
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,11 +23,60 @@ RESTRICTED = ('drm protected', 'sign in to confirm', 'login_required',
               'not available in your country', 'copyright', 'age-restricted')
 
 
+class VideoProgress:
+    def __init__(self,status,kind='відео'):
+        self.status=status
+        self.kind=kind
+        self.phase=None
+        self.last=0
+        self.text=None
+
+    async def __call__(self,phase,percent=None,detail=None):
+        now=time.monotonic()
+        if phase==self.phase and now-self.last<5:
+            return
+        labels={'download_queue':'Очікую вільне завантаження',
+                'download':'Завантажую '+self.kind,
+                'inspect':'Перевіряю формат '+self.kind,
+                'remux':'Готую MP4 без перекодування',
+                'encode_queue':'Очікую вільний FFmpeg',
+                'encoding':'Перекодовую несумісне '+self.kind,
+                'sending':'Надсилаю '+self.kind+' у Telegram'}
+        text='⏳ '+labels.get(phase,phase)
+        if percent is not None:
+            text+=' — '+str(max(0,min(100,int(percent))))+'%'
+        if detail:
+            text+=' · '+detail
+        self.phase,self.last=phase,now
+        if text==self.text:
+            return
+        self.text=text
+        try:
+            await asyncio.wait_for(self.status.edit_text(text+'…'),timeout=4)
+        except Exception:
+            pass
+
+
+class ProgressFile(FSInputFile):
+    def __init__(self,path,progress):
+        super().__init__(path)
+        self.progress=progress
+        self.size=Path(path).stat().st_size
+
+    async def read(self,bot):
+        sent=0
+        async for chunk in super().read(bot):
+            yield chunk
+            sent+=len(chunk)
+            if self.progress:
+                await self.progress('sending',sent*100/self.size)
+
+
 def download_args(url, folder, max_duration=None):
     local = Path(__file__).resolve().parent / '.venv/bin/yt-dlp'
     argv = [str(local) if local.is_file() else 'yt-dlp', '--ignore-config',
             '--no-playlist', '--max-filesize', '2000M', '--socket-timeout', '15',
-            '--no-progress', '--no-warnings']
+            '--no-progress', '--no-warnings', '--concurrent-fragments', '4', '--retries', '2', '--fragment-retries', '2', '--extractor-retries', '1']
     if max_duration is not None:
         argv += ['--match-filter', f'duration <= {int(max_duration)}']
     host = (urlsplit(url).hostname or '').lower()
@@ -38,17 +88,19 @@ def download_args(url, folder, max_duration=None):
                 raise RuntimeError('YouTube Firefox profile unavailable')
             argv += ['--cookies-from-browser', f'firefox:{path}']
     # Preserve the source's frame rate and choose mobile-compatible video where available.
-    argv += ['-f', 'bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/bestvideo[height<=1080]+bestaudio/best',
+    argv += ['-f', 'bestvideo[ext=mp4][vcodec^=avc1][height>=720][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc1][height>=720][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/bestvideo[height<=1080]+bestaudio/best',
              '--merge-output-format', 'mp4', '--remux-video', 'mp4',
              '-o', str(folder/'media.%(ext)s'), '--', url]
     return argv
 
 
-async def run_downloader(args, folder):
+async def run_downloader(args, folder, progress=None):
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
                                                stderr=asyncio.subprocess.PIPE, start_new_session=True)
     job = asyncio.create_task(proc.communicate())
     async def monitor():
+        last_growth=time.monotonic()
+        previous=-1
         while not job.done():
             # Intermediate audio/video and merged output can coexist.
             used = 0
@@ -59,6 +111,12 @@ async def run_downloader(args, folder):
                     pass
             if used > 3*MAX_SIZE or shutil.disk_usage(folder).free < 256*1024*1024:
                 raise ValueError('Media size or disk limit')
+            if used != previous:
+                previous=used
+                last_growth=time.monotonic()
+            if progress: await progress('download',detail=f'{used/1048576:.1f} МБ на диску')
+            if time.monotonic()-last_growth>90:
+                raise TimeoutError('No video download progress for 90 seconds')
             await asyncio.wait({job}, timeout=1)
         _, err = await job
         if proc.returncode:
@@ -76,18 +134,20 @@ async def run_downloader(args, folder):
             await job
 
 
-async def download_link_video(url, folder, max_duration=None):
+async def download_link_video(url, folder, max_duration=None, progress=None):
     folder = Path(folder)
     args = download_args(url, folder, max_duration)
+    if progress and DOWNLOAD_SLOTS.locked(): await progress('download_queue')
     async with DOWNLOAD_SLOTS:
+        if progress: await progress('download')
         if shutil.disk_usage(folder).free < 256*1024*1024:
             raise ValueError('Media size or disk limit')
         for attempt in range(2):
             try:
-                await run_downloader(args, folder)
+                await run_downloader(args, folder, progress)
                 break
             except (RuntimeError, asyncio.TimeoutError) as exc:
-                if attempt or any(marker in str(exc).lower() for marker in RESTRICTED):
+                if attempt or isinstance(exc, asyncio.TimeoutError) or any(marker in str(exc).lower() for marker in RESTRICTED):
                     raise
                 for partial in folder.glob('media.*'):
                     if partial.is_file():
@@ -113,17 +173,18 @@ async def video_thumbnail(path):
     return None
 
 
-async def send_link_video(bot, path, chat_id, *, reply_parameters=None, message_thread_id=None, caption=None):
+async def send_link_video(bot, path, chat_id, *, reply_parameters=None, message_thread_id=None, caption=None, progress=None):
     path = Path(path)
     if shutil.disk_usage(path.parent).free < path.stat().st_size + 256*1024*1024:
         raise ValueError('Media size or disk limit')
-    path, meta = await prepare_video(path, True)
+    path, meta = await prepare_video(path, True, quick=True, progress=progress)
     size = path.stat().st_size
     if not 0 < size <= MAX_SIZE:
         raise ValueError('Media size or format')
     thumb = await video_thumbnail(path)
+    if progress: await progress('sending',0)
     if size <= BOT_API_LIMIT:
-        kwargs = dict(chat_id=chat_id,video=FSInputFile(path), supports_streaming=True,
+        kwargs = dict(chat_id=chat_id,video=ProgressFile(path,progress) if progress else FSInputFile(path), supports_streaming=True,
                       width=meta['width'], height=meta['height'], duration=max(1,math.ceil(meta['duration'])),
                       caption=caption,parse_mode=None,reply_parameters=reply_parameters,
                       message_thread_id=message_thread_id,request_timeout=300)
@@ -156,6 +217,10 @@ async def send_link_video(bot, path, chat_id, *, reply_parameters=None, message_
                                     h=meta['height'],supports_streaming=True)])
         if thumb:
             options['thumb'] = str(thumb)
+        if progress:
+            async def report(sent,total):
+                if total: await progress('sending',sent*100/total)
+            options['progress_callback']=report
         return await client.send_file(peer,str(path),**options)
     finally:
         await client.disconnect()

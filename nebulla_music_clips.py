@@ -14,7 +14,7 @@ import aiohttp
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from music_search import music_match_score, read_music_metadata, find_youtube_song, youtube_song_labels
 from nebulla_post_upload import MAX_SIZE
-from nebulla_link_video import download_link_video, send_link_video
+from nebulla_link_video import download_link_video, send_link_video, VideoProgress
 
 log = logging.getLogger('nebulla.music.clips')
 CLIP_SLOT = asyncio.Lock()
@@ -226,16 +226,15 @@ async def clip_callback(callback, db, owner_id):
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                 text='▶️ Відкрити кліп',url=url)]])
             try:
-                await status.edit_text('🎬 Завантажую кліп…')
+                progress=VideoProgress(status,'кліп')
+                await progress('download')
                 with tempfile.TemporaryDirectory(prefix='nebulla-clip-') as folder:
                     if direct:
                         path = Path(folder)/'clip.mp4'
                         await download_authorized(direct,path)
                     else:
-                        path = await download_link_video(url,Path(folder))
-                    try: await status.edit_text('🎬 Готую та надсилаю кліп…')
-                    except Exception: pass
-                    await send_link_video(bot,path,chat,caption=canonical[:1024],**options)
+                        path = await download_link_video(url,Path(folder),progress=progress)
+                    await send_link_video(bot,path,chat,caption=canonical[:1024],progress=progress,**options)
                 try: await status.delete()
                 except Exception: pass
             except Exception:
