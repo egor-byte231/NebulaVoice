@@ -2,15 +2,17 @@
 Description=Nebulla independent owner monitoring API
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=Guestmaxtop
 SupplementaryGroups=systemd-journal
 WorkingDirectory=/home/Guestmaxtop/NebulaVoice
-ExecStart=/home/Guestmaxtop/NebulaVoice/.venv/bin/python /home/Guestmaxtop/NebulaVoice/nebulla_monitor_server.py --token-file /home/Guestmaxtop/.nebulla-monitor/token --archive /var/lib/nebulla-monitor/journal.db
+ExecStart=/home/Guestmaxtop/NebulaVoice/.venv/bin/python /home/Guestmaxtop/NebulaVoice/nebulla_monitor_server.py --token-file /home/Guestmaxtop/.nebulla-monitor/token --archive /var/lib/nebulla-monitor/journal.db --port 8782
 Restart=always
-RestartSec=3
+RestartSec=5
 UMask=0077
 StateDirectory=nebulla-monitor
 StateDirectoryMode=0700

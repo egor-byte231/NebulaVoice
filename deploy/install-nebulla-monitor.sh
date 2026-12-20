@@ -21,6 +21,7 @@ if [[ -d /etc/nginx/snippets ]]; then
 fi
 systemctl daemon-reload
 systemctl enable nebulla-monitor.service
+systemctl reset-failed nebulla-monitor.service
 systemctl restart nebulla-monitor.service
 # Check the actual HTTP listener, not only systemd's transient active state.
 if ! .venv/bin/python - <<'PY_CHECK'
@@ -29,7 +30,7 @@ import urllib.request
 import urllib.error
 for _ in range(30):
     try:
-        urllib.request.urlopen("http://127.0.0.1:8781/v1/snapshot", timeout=1).close()
+        urllib.request.urlopen("http://127.0.0.1:8782/v1/snapshot", timeout=1).close()
     except urllib.error.HTTPError as error:
         if error.code == 401:
             raise SystemExit(0)

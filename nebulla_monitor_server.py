@@ -576,7 +576,7 @@ def main():
     parser.add_argument("--db",default=str(BASE/"state.db"))
     parser.add_argument("--commands",default=str(BASE/"monitor-events.db"))
     parser.add_argument("--archive",default=str(BASE/"monitor-journal.db"))
-    parser.add_argument("--port",type=int,default=8781)
+    parser.add_argument("--port",type=int,default=8782)
     args=parser.parse_args()
     token=Path(args.token_file).read_text().strip()
     web.run_app(make_app(token,args.db,args.commands,archive_path=args.archive),host="127.0.0.1",port=args.port,access_log=None)

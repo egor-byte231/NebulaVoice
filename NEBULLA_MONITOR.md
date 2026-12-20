@@ -20,11 +20,11 @@ API-подій. Монітор не залежить від стану бота.
 (команда читає власницький ключ, не виводить його):
 
 ```bash
-curl -fsS -H "Authorization: Bearer $(cat ~/.nebulla-monitor/token)" http://127.0.0.1:8781/v1/snapshot
+curl -fsS -H "Authorization: Bearer $(cat ~/.nebulla-monitor/token)" http://127.0.0.1:8782/v1/snapshot
 ```
 
 ### HTTPS
-Служба слухає виключно 127.0.0.1:8781. Не відкривати цей порт назовні.
+Служба слухає виключно 127.0.0.1:8782. Не відкривати цей порт назовні.
 В уже чинному HTTPS server block Nginx (на якому розміщений Mini App)
 додати один рядок:
 
@@ -34,7 +34,7 @@ include /etc/nginx/snippets/nebulla-monitor.conf;
 
 Installer копіює snippet, але не змінює невідомий діючий vhost.
 Якщо використовується інший проксі, створити аналогічний маршрут
-`/nebulla-monitor/` → `http://127.0.0.1:8781/`, зберігати Authorization,
+`/nebulla-monitor/` → `http://127.0.0.1:8782/`, зберігати Authorization,
 вимкнути буферизацію SSE; timeout > 60 с. Для Nginx:
 
 ```bash
@@ -103,3 +103,5 @@ debug APK; новий runner може підписати його іншим к�
 ## Оновлення оптимізованого монітора
 
 Після git pull виконайте sudo bash deploy/install-nebulla-monitor.sh (створює приватний StateDirectory та перезапускає лише nebulla-monitor). Бот перезапускати не потрібно. Ключ та HTTPS URL незмінні.
+
+Порт 8781 використовується основним ботом на Azure VPS; монітор використовує окремий loopback-порт 8782. Після встановлення нового snippet виконайте sudo nginx -t && sudo systemctl reload nginx. Зовнішня HTTPS URL не змінюється.
