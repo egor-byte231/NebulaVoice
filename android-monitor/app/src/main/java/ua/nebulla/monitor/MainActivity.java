@@ -34,6 +34,16 @@ public final class MainActivity extends Activity {
     private double rendered=-1;
     private File pendingFile;
     private JSONArray notes=new JSONArray();
+    private String groupSelected=null,groupPeriod="day",groupSearch="";
+    private int groupFilter=0;
+    private JSONObject groupDetails=null,groupHeader=null;
+    private long groupLastFetch=0;
+    private int groupGeneration=0;
+    private boolean groupLoading=false;
+    private String groupError="";
+    private final android.util.LruCache<String,Bitmap> avatarCache=new android.util.LruCache<>(48);
+    private final Set<String> avatarPending=new HashSet<>();
+    private final java.util.concurrent.ExecutorService avatarPool=java.util.concurrent.Executors.newFixedThreadPool(3);
     private void loadNotes(){
         try{notes=new JSONArray(getPreferences(MODE_PRIVATE).getString("notes:"+Secrets.url(this),"[]"));}catch(Exception e){notes=new JSONArray();}
     }
@@ -162,7 +172,7 @@ public final class MainActivity extends Activity {
         }catch(Exception e){toast("Не вдалося запустити монітор. Відкрий налаштування.");}
     }
     private void settings(){
-        showingSettings=true;buildNav();body.removeAllViews();ScrollView ss=new ScrollView(this);body.addView(ss,new LinearLayout.LayoutParams(-1,-1));LinearLayout l=vertical();l.setPadding(dp(18),dp(8),dp(18),dp(18));ss.addView(l);
+        groupSelected=null;groupGeneration++;showingSettings=true;buildNav();body.removeAllViews();ScrollView ss=new ScrollView(this);body.addView(ss,new LinearLayout.LayoutParams(-1,-1));LinearLayout l=vertical();l.setPadding(dp(18),dp(8),dp(18),dp(18));ss.addView(l);
         l.addView(strong("Підключення до VPS",26,WHITE));space(l,10);
         l.addView(text("Потрібні HTTPS-адреса монітора та окремий ключ власника з сервера. Ключ бота не вводь.",14,MUTED));space(l,17);
         LinearLayout c=card(l);c.addView(text("HTTPS URL",12,MUTED));
@@ -187,11 +197,12 @@ public final class MainActivity extends Activity {
         space(l,12);l.addView(text("Android може обмежувати роботу у фоні. VPS зберігає незалежний журнал; історію можна копіювати після повторного підключення.",13,MUTED));
     }
     private void showTab(int target,boolean animate){
-        loadNotes();showingSettings=false;tab=target;rendered=-1;paused=false;buildNav();body.removeAllViews();
+        groupSelected=null;groupGeneration++;groupLoading=false;loadNotes();showingSettings=false;tab=target;rendered=-1;paused=false;buildNav();body.removeAllViews();
         panel=vertical();panel.setPadding(dp(16),dp(4),dp(16),dp(5));body.addView(panel,new LinearLayout.LayoutParams(-1,-2));
         String[] headings={"Стан інфраструктури","Журнал наживо","Текстові моделі","Активність груп","Помилки та попередження"};
         panel.addView(strong(headings[tab],24,WHITE));streamText=text("",12,MUTED);panel.addView(streamText);space(panel,9);
         LinearLayout tools=horizontal();weight(tools,button("Копіювати все",this::copyAll,false));weight(tools,button("За період",this::chooseRange,false));panel.addView(tools);
+        if(tab==3)groupListControls();
         if(tab==1||tab==4){
             space(panel,8);LinearLayout switches=horizontal();
             if(tab==4){
@@ -221,6 +232,7 @@ public final class MainActivity extends Activity {
         if(showingSettings||streamText==null)return;
         JSONObject snap=MonitorService.snapshot;
         streamText.setText(MonitorService.streamStatus+"  ·  "+(snap.has("ts")?"Оновлено "+formatTime(snap.optDouble("ts")):"Очікування даних"));
+        if(tab==3&&groupSelected!=null){fetchGroup(false);return;}
         if(tab==1||tab==4){
             if((paused&&!force)||adapter==null)return;List<JSONObject> source=MonitorService.logCopy();List<JSONObject> filtered=new ArrayList<>();
             for(JSONObject e:source)if(matches(e))filtered.add(e);filtered.addAll(sortedNotes());filtered.sort(NEWEST_FIRST);
@@ -274,18 +286,159 @@ public final class MainActivity extends Activity {
         }
         unavailable(snap);
     }
+    private String groupName(JSONObject g){
+        String title=value(g,"title");return title.equals("—")||title.trim().isEmpty()?"Група "+g.optString("chat"):title;
+    }
+    private String groupStatus(JSONObject g){return g.isNull("present")?"Статус невідомий":g.optBoolean("present")?"Бот присутній":"Бот відсутній";}
+    private void groupListControls(){
+        space(panel,8);EditText search=new EditText(this);search.setSingleLine(true);search.setTextSize(15);search.setTextColor(WHITE);
+        search.setHintTextColor(MUTED);search.setHint("Пошук за назвою, @username або ID");search.setText(groupSearch);search.setPadding(dp(13),dp(9),dp(13),dp(9));search.setBackground(bg(CARD,LINE,12));panel.addView(search);
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int st,int count,int after){}
+            public void onTextChanged(CharSequence s,int st,int before,int count){groupSearch=s.toString();if(content!=null&&tab==3&&groupSelected==null)refresh(true);}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        space(panel,7);LinearLayout filters=horizontal();String[] labels={"Усі","Присутній","Відсутній","Невідомі"};
+        for(int i=0;i<labels.length;i++){final int k=i;weight(filters,button(labels[i],()->{groupFilter=k;showTab(3,false);},groupFilter==i));}panel.addView(filters);
+    }
+    private void setAvatar(ImageView view,JSONObject g){
+        if(!g.optBoolean("avatar"))return;
+        String chat=g.optString("chat"),url=Secrets.url(this),key=url+chat+":"+g.optString("metadata_at");
+        Bitmap cached=avatarCache.get(key);if(cached!=null){view.setImageBitmap(cached);return;}
+        if(!avatarPending.add(key))return;
+        avatarPool.execute(()->{
+            Bitmap result=null;HttpsURLConnection c=null;
+            try{
+                if(!chat.matches("-[0-9]+"))throw new IOException();
+                c=(HttpsURLConnection)new URL(url+"v1/groups/"+chat+"/avatar").openConnection();
+                c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(8000);
+                c.setRequestProperty("Authorization","Bearer "+Secrets.token(this));
+                if(c.getResponseCode()==200){try(InputStream in=c.getInputStream()){result=BitmapFactory.decodeStream(in);}}
+            }catch(Exception ignored){}finally{if(c!=null)c.disconnect();}
+            Bitmap image=result;ui.post(()->{avatarPending.remove(key);if(image!=null&&url.equals(Secrets.url(this))){avatarCache.put(key,image);view.setImageBitmap(image);
+                if(tab==3&&groupSelected==null&&!view.isAttachedToWindow())refresh(true);}});
+        });
+    }
+    private View avatar(JSONObject g,int size){
+        FrameLayout f=new FrameLayout(this);f.setBackground(bg(0xff35244e,0,size/2));f.setClipToOutline(true);
+        TextView initial=strong(groupName(g).substring(0,1).toUpperCase(Locale.ROOT),size/2f,PURPLE);initial.setGravity(Gravity.CENTER);f.addView(initial,new FrameLayout.LayoutParams(-1,-1));
+        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);f.addView(image,new FrameLayout.LayoutParams(-1,-1));setAvatar(image,g);return f;
+    }
     private void groups(JSONObject snap){
         JSONArray list=snap.optJSONArray("groups");if(list==null)return;
-        LinearLayout total=card(content);total.addView(text("Сьогодні · "+snap.optString("day")+" UTC",12,MUTED));long received=0,replied=0,failed=0,active=0;
-        for(int i=0;i<list.length();i++){JSONObject g=list.optJSONObject(i);if(g!=null){received+=g.optLong("received");replied+=g.optLong("replied");failed+=g.optLong("failed");if(g.optBoolean("present"))active++;}}
-        pair(total,"Групи (відомі / присутній)",list.length()+" / "+active);pair(total,"Отримано команд",String.valueOf(received));pair(total,"З відповіддю",String.valueOf(replied));pair(total,"Помилки виконання",String.valueOf(failed));
-        for(int i=0;i<list.length();i++){JSONObject g=list.optJSONObject(i);if(g==null)continue;String key="group:"+g.optString("chat");boolean open=expanded.contains(key);LinearLayout c=card(content);c.addView(strong((open?"▾ ":"▸ ")+g.optString("chat"),16,WHITE));space(c,5);
-            c.addView(text((g.isNull("present")?"Немає статусу":g.optBoolean("present")?"Бот присутній":"Бот відсутній")+" · "+g.optLong("received")+" команд",12,MUTED));
-            c.setOnClickListener(v->{if(!expanded.add(key))expanded.remove(key);refresh(true);});
-            if(open){space(c,8);pair(c,"ШІ-запити",value(g,"requests"));pair(c,"Токени",value(g,"tokens"));pair(c,"Голосові / кружечки",value(g,"voices")+" / "+value(g,"circles"));pair(c,"З відповіддю / мовчки",value(g,"replied")+" / "+value(g,"silent"));pair(c,"Помилки",value(g,"failed"));
-                JSONArray cmd=g.optJSONArray("commands");if(cmd!=null)for(int j=0;j<cmd.length();j++){JSONObject q=cmd.optJSONObject(j);if(q!=null)pair(c,q.optString("name"),q.optLong("received")+" · "+q.optLong("replied")+" відп. · "+q.optLong("failed")+" пом.");}}
+        List<JSONObject> rows=new ArrayList<>();int active=0;
+        for(int i=0;i<list.length();i++){JSONObject g=list.optJSONObject(i);if(g!=null){rows.add(g);if(g.optBoolean("present"))active++;}}
+        rows.sort(Comparator.comparing((JSONObject g)->!g.optBoolean("present")).thenComparing(g->groupName(g).toLowerCase(Locale.ROOT)));
+        LinearLayout total=card(content);pair(total,"Відомі групи / бот присутній",rows.size()+" / "+active);
+        String query=groupSearch.trim().toLowerCase(Locale.ROOT);int shown=0;
+        for(JSONObject g:rows){
+            if(groupFilter==1&&!g.optBoolean("present")||groupFilter==2&&(g.isNull("present")||g.optBoolean("present"))||groupFilter==3&&!g.isNull("present"))continue;
+            if(!query.isEmpty()&&!(groupName(g)+" "+g.optString("chat")+" @"+g.optString("username","")).toLowerCase(Locale.ROOT).contains(query))continue;
+            shown++;LinearLayout c=card(content);LinearLayout row=horizontal();row.addView(avatar(g,48),new LinearLayout.LayoutParams(dp(48),dp(48)));
+            LinearLayout label=vertical();label.setPadding(dp(12),0,dp(6),0);label.addView(strong(groupName(g),16,WHITE));
+            label.addView(text(groupStatus(g),12,g.optBoolean("present")?GREEN:MUTED));label.addView(text(g.optString("chat"),11,MUTED));row.addView(label,new LinearLayout.LayoutParams(0,-2,1));row.addView(strong("›",24,PURPLE));c.addView(row);
+            c.setOnClickListener(v->openGroup(g));
         }
-        unavailable(snap);
+        if(shown==0)content.addView(text("Груп не знайдено",15,MUTED));
+    }
+    private void openGroup(JSONObject g){
+        groupSelected=g.optString("chat");groupHeader=g;groupPeriod="day";groupDetails=null;groupError="";groupLoading=false;groupLastFetch=0;groupGeneration++;
+        body.removeAllViews();panel=vertical();panel.setPadding(dp(16),dp(4),dp(16),dp(8));body.addView(panel);
+        LinearLayout top=horizontal();top.addView(button("‹ Назад",()->showTab(3,true),false));TextView head=strong(groupName(g),20,WHITE);head.setPadding(dp(12),0,0,0);top.addView(head,new LinearLayout.LayoutParams(0,-2,1));panel.addView(top);space(panel,8);
+        LinearLayout controls=horizontal();weight(controls,button("Копіювати звіт",()->{if(groupDetails==null)toast("Дані ще не надійшли");else copyOrSave(groupDetails.toString());},false));
+        weight(controls,button("Оновити",()->fetchGroup(true),false));panel.addView(controls);space(panel,8);
+        LinearLayout periods=horizontal();String[] labels={"День","Тиждень","Місяць","Весь час"},keys={"day","week","month","all"};
+        for(int k=0;k<keys.length;k++){final int index=k;weight(periods,button(labels[k],()->{
+            if(groupPeriod.equals(keys[index]))return;groupPeriod=keys[index];groupGeneration++;groupLoading=false;groupDetails=null;groupError="";
+            for(int n=0;n<periods.getChildCount();n++)periods.getChildAt(n).setBackground(bg(n==index?0xff59419a:CARD,n==index?PURPLE:LINE,13));
+            renderGroup(false);fetchGroup(true);
+        },k==0));}panel.addView(periods);
+        scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();content.setPadding(dp(16),dp(4),dp(16),dp(14));scroll.addView(content);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        renderGroup(false);body.setAlpha(.5f);body.animate().alpha(1f).setDuration(180).start();fetchGroup(true);
+    }
+    @Override protected void onDestroy(){groupGeneration++;avatarPool.shutdownNow();super.onDestroy();}
+    @Override public void onBackPressed(){if(tab==3&&groupSelected!=null){showTab(3,true);return;}super.onBackPressed();}
+    private void fetchGroup(boolean force){
+        if(groupSelected==null||groupLoading||!Secrets.configured(this))return;
+        if(!force&&SystemClock.elapsedRealtime()-groupLastFetch<10000)return;
+        groupLoading=true;groupLastFetch=SystemClock.elapsedRealtime();final int generation=groupGeneration;
+        final String chat=groupSelected,period=groupPeriod,url=Secrets.url(this);
+        new Thread(()->{
+            JSONObject data=null;String error="";HttpsURLConnection c=null;
+            try{
+                if(!chat.matches("-[0-9]+"))throw new IOException();
+                c=(HttpsURLConnection)new URL(url+"v1/groups/"+chat+"?period="+period).openConnection();
+                c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setRequestProperty("Authorization","Bearer "+Secrets.token(this));
+                int status=c.getResponseCode();if(status!=200)throw new IOException("HTTP "+status);
+                try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>4000000)throw new IOException();out.write(b,0,n);}data=new JSONObject(out.toString("UTF-8"));
+                }
+            }catch(Exception e){error="Не вдалося отримати статистику"+(e.getMessage()!=null&&e.getMessage().startsWith("HTTP")?" · "+e.getMessage():"")+". Перевір оновлення API на VPS.";}
+            finally{if(c!=null)c.disconnect();}
+            final JSONObject result=data;final String failure=error;
+            ui.post(()->{
+                if(isFinishing()||generation!=groupGeneration||!url.equals(Secrets.url(this))||groupSelected==null)return;
+                groupLoading=false;boolean changed=!failure.equals(groupError)||result!=null&&(groupDetails==null||!result.toString().equals(groupDetails.toString()));
+                groupError=failure;if(result!=null)groupDetails=result;if(changed||groupDetails==null)renderGroup(true);
+            });
+        },"group-stats").start();
+    }
+    private void renderGroup(boolean preserve){
+        if(groupSelected==null||content==null)return;
+        int y=preserve?scroll.getScrollY():0;content.removeAllViews();JSONObject g=groupDetails==null?groupHeader:groupDetails;
+        LinearLayout h=card(content);LinearLayout row=horizontal();row.addView(avatar(g,64),new LinearLayout.LayoutParams(dp(64),dp(64)));
+        LinearLayout title=vertical();title.setPadding(dp(12),0,0,0);title.addView(strong(groupName(g),19,WHITE));title.addView(text(groupStatus(g),13,g.optBoolean("present")?GREEN:MUTED));title.addView(text(g.optString("chat"),12,MUTED));row.addView(title,new LinearLayout.LayoutParams(0,-2,1));h.addView(row);
+        String link=g.optString("link","");if(link.matches("https://t\\.me/[A-Za-z0-9_+/-]+")){space(h,10);h.addView(button("Відкрити чат у Telegram ↗",()->{
+            try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(link)));}catch(Exception e){clip(link);}
+        },false));}
+        if(!groupError.isEmpty()){space(h,8);h.addView(text(groupError,13,AMBER));}
+        if(groupDetails==null){space(h,8);h.addView(text(groupError.isEmpty()?"Завантажую статистику…":"Натисни «Оновити» для повторної спроби",14,MUTED));return;}
+        JSONObject t=g.optJSONObject("totals");if(t==null)return;
+        h.addView(text((g.isNull("start")?"Уся доступна історія":g.optString("start")+" — "+g.optString("end"))+" · UTC",12,MUTED));
+        LinearLayout summary=card(content);summary.addView(strong("Активність",19,WHITE));space(summary,6);
+        metricRow(summary,t,"Повідомлення (соц. облік)","historical_messages","Активні (соц. облік)","historical_active");
+        metricRow(summary,t,"Отримано (новий облік)","messages","Активні (новий облік)","active_users");
+        metricRow(summary,t,"Команди","received","Запити ШІ","requests");
+        metricRow(summary,t,"Токени ШІ","tokens","Помилки команд","failed");
+        pair(summary,"Учасники в локальному реєстрі",value(g,"roster_present")+" / "+value(g,"roster_known"));
+        JSONArray series=g.optJSONArray("activity");if(series!=null&&series.length()>0){
+            LinearLayout c=card(content);c.addView(strong("Динаміка активності",18,WHITE));c.addView(text("Фіолетовий — повідомлення (соц. облік) · зелений — команди · блакитний — запити ШІ. Лише дні з записами; довгі періоди згруповані.",11,MUTED));
+            c.addView(new GroupChart(this,series),new LinearLayout.LayoutParams(-1,dp(132)));
+            c.addView(text(series.optJSONObject(0).optString("day")+" — "+series.optJSONObject(series.length()-1).optString("day"),11,MUTED));
+        }
+        section(t,"Команди та відповіді",new String[]{"Отримано","З відповіддю","Мовчазні","Помилки"},new String[]{"received","replied","silent","failed"});
+        JSONArray commands=g.optJSONArray("commands");if(commands!=null&&commands.length()>0){LinearLayout c=card(content);c.addView(strong("Усі зафіксовані команди",18,WHITE));for(int i=0;i<commands.length();i++){JSONObject q=commands.optJSONObject(i);if(q!=null)pair(c,q.optString("name"),value(q,"received")+" · "+value(q,"replied")+" відп. · "+value(q,"failed")+" пом.");}}
+        section(t,"ШІ та транскрипції",new String[]{"Запити","Токени","Успішно завершені","Невдалі","Спроби API","Голосові (облік бота)","Кружечки (облік бота)","Отримані голосові","Отримані кружечки","Збережені результати транскрипцій","Збережені відповіді ШІ"},new String[]{"requests","tokens","ai_completed","ai_failed","ai_attempts","voices","circles","voice_received","circle_received","completed_transcripts","completed_text"});
+        JSONArray models=g.optJSONArray("models");if(models!=null&&models.length()>0){LinearLayout c=card(content);c.addView(strong("Обрані моделі ШІ",18,WHITE));for(int i=0;i<models.length();i++){JSONObject m=models.optJSONObject(i);if(m!=null)pair(c,m.optString("name"),value(m,"count"));}}
+        section(t,"Модерація",new String[]{"Команди модерації","Бани","Розбани","Зміни обмежень","Видалення (API-операції)","Закріплення","Помилки API бота","Записи журналу модерації"},new String[]{"moderation_commands","bans","unbans","restrictions","deletions","pins","bot_api_errors","moderation_log"});
+        JSONArray mod=g.optJSONArray("moderation");if(mod!=null&&mod.length()>0){LinearLayout c=card(content);c.addView(strong("Дії за журналом модерації",18,WHITE));for(int i=0;i<mod.length();i++){JSONObject m=mod.optJSONObject(i);if(m!=null)pair(c,m.optString("name"),value(m,"count"));}}
+        LinearLayout economy=card(content);economy.addView(strong("Економіка групи",18,WHITE));pair(economy,"Поточний бонусний баланс",value(g,"group_bonus"));
+        section(t,"Ігри та економіка",new String[]{"Команди ігор","Команди економіки"},new String[]{"game_commands","economy_commands"});
+        content.addView(text("Лічильники команд не є кількістю завершених партій або транзакцій. Глобальний баланс не належить окремому чату.",12,MUTED));space(content,8);
+        section(t,"Події групи",new String[]{"Вступи","Виходи","API надсилання ботом"},new String[]{"joins","leaves","bot_sends"});
+        LinearLayout coverage=card(content);coverage.addView(strong("Покриття даних",17,WHITE));coverage.addView(text("— означає відсутність вимірювань. Дані до початку обліку та пропуски під час простою не відновлюються.",13,MUTED));JSONObject cv=g.optJSONObject("coverage");if(cv!=null){
+            String[] keys={"overview","tokens","commands","activity","social_messages","mod_log","completed_transcripts","completed_text"},labels={"ШІ / аудіо","Токени","Команди","Новий облік активності","Соціальні повідомлення","Журнал модерації","Транскрипції","Відповіді ШІ"};
+            for(int i=0;i<keys.length;i++)pair(coverage,labels[i],value(cv,keys[i]));}
+        ScrollView current=scroll;current.post(()->{if(current==scroll)current.scrollTo(0,y);});
+    }
+    private void metricRow(LinearLayout parent,JSONObject t,String a,String ak,String b,String bk){
+        LinearLayout row=horizontal();String[] labels={a,b},keys={ak,bk};
+        for(int k=0;k<2;k++){LinearLayout box=vertical();box.setPadding(dp(11),dp(10),dp(11),dp(10));box.setBackground(bg(0xff221a32,LINE,12));box.addView(text(labels[k],12,MUTED));box.addView(strong(value(t,keys[k]),23,keys[k].equals("failed")?AMBER:PURPLE));weight(row,box);}parent.addView(row);space(parent,6);
+    }
+    private void section(JSONObject t,String heading,String[] labels,String[] keys){
+        LinearLayout c=card(content);c.addView(strong(heading,18,WHITE));for(int i=0;i<keys.length;i++)pair(c,labels[i],value(t,keys[i]));
+    }
+    private final class GroupChart extends View{
+        final JSONArray data;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        GroupChart(Context c,JSONArray data){super(c);this.data=data;}
+        @Override protected void onDraw(Canvas canvas){
+            int n=data.length(),step=Math.max(1,(n+59)/60),count=(n+step-1)/step;float[][] values=new float[count][3];float max=1;
+            String[] keys={"historical_messages","received","requests"};int[] colors={PURPLE,GREEN,0xff75b9ff};
+            for(int i=0;i<n;i++){JSONObject row=data.optJSONObject(i);if(row==null)continue;for(int k=0;k<3;k++){values[i/step][k]+=row.optLong(keys[k]);max=Math.max(max,values[i/step][k]);}}
+            float bottom=getHeight()-dp(8),height=bottom-dp(8),w=(float)getWidth()/count;
+            p.setColor(LINE);for(int i=0;i<=4;i++)canvas.drawLine(0,bottom-height*i/4,getWidth(),bottom-height*i/4,p);
+            for(int i=0;i<count;i++)for(int k=0;k<3;k++){float x=i*w+k*w/3;p.setColor(colors[k]);canvas.drawRect(x,bottom-height*values[i][k]/max,x+Math.max(1,w/3-1),bottom,p);}
+        }
     }
     private void unavailable(JSONObject snap){JSONArray a=snap.optJSONArray("unavailable");if(a!=null&&a.length()>0){LinearLayout c=card(content);c.addView(text("Частина таблиць ще недоступна: "+a.toString()+". Нульові значення для них не підтверджено.",12,AMBER));}}
     private String scope(){if(tab==0)return "server";if(tab==2)return "ai";if(tab==3)return "groups";if(tab==4)return errorTab==0?"errors_ai":"errors_bot";return logTab==1?"ai":logTab==2?"groups":logTab==3?"bot":"all";}

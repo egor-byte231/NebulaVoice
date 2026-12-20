@@ -8,6 +8,7 @@ from unittest.mock import patch
 from aiohttp.test_utils import AioHTTPTestCase
 from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer
 from nebulla_monitor_events import record_command,command_middleware,monitor_send
+from nebulla_monitor_groups import record_activity,record_operation,record_ai,group_detail,_save_meta,day
 
 class MonitorTests(unittest.TestCase):
     def test_redact_and_preserve_traceback(self):
@@ -45,6 +46,33 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(data["groups"][0]["received"],2)
             self.assertEqual(data["groups"][0]["replied"],1)
             self.assertIn("performance",data["unavailable"])
+    def test_group_periods_and_privacy(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=Path(d)/"state.db"; events=Path(d)/"events.db"
+            with sqlite3.connect(state) as con:
+                con.execute("CREATE TABLE group_overview_daily(day,chat,voices,circles,requests)")
+                con.execute("CREATE TABLE text_group_usage(day,chat,tokens)")
+                con.execute("INSERT INTO group_overview_daily VALUES('2020-01-01',-3,2,1,5)")
+                con.execute("INSERT INTO text_group_usage VALUES('2020-01-01',-3,100)")
+            record_activity(-3,"Test group","testgroup",123,"message",path=events)
+            record_activity(-3,"Test group","testgroup",123,"voice_received",path=events)
+            record_activity(-3,"Test group","testgroup",456,"message",path=events)
+            record_command(-3,"/game","replied",.1,events)
+            record_operation(-3,"bans",path=events)
+            record_ai(-3,dict(attempts=[1,2]),"Groq 1",events)
+            _save_meta(-3,"Test group","testgroup",None,"photo",b'abc',events)
+            daily=group_detail(state,events,-3,"day")
+            alltime=group_detail(state,events,-3,"all")
+            self.assertEqual(daily["totals"]["messages"],3)
+            self.assertEqual(daily["totals"]["active_users"],2)
+            self.assertEqual(daily["totals"]["game_commands"],1)
+            self.assertEqual(daily["totals"]["bans"],1)
+            self.assertEqual(daily["totals"]["requests"],0)
+            self.assertEqual(alltime["totals"]["requests"],5)
+            self.assertEqual(alltime["totals"]["tokens"],100)
+            self.assertEqual(alltime["link"],"https://t.me/testgroup")
+            self.assertNotIn("uid",json.dumps(alltime))
+            self.assertIsNone(group_detail(state,events,-999,"week")["totals"]["messages"])
     def test_ring_gap(self):
         async def run():
             ring=LogBuffer(2)
@@ -63,10 +91,16 @@ class HttpTests(AioHTTPTestCase):
         await super().asyncTearDown()
         self.temp.cleanup()
     async def test_auth_and_range(self):
-        for endpoint in ("/v1/snapshot","/v1/logs","/v1/history"):
+        for endpoint in ("/v1/snapshot","/v1/logs","/v1/history","/v1/groups/-3","/v1/groups/-3/avatar"):
             async with self.client.get(endpoint) as response:self.assertEqual(response.status,401)
         async with self.client.get("/v1/snapshot",headers=self.headers) as response:
             self.assertEqual(response.status,200);data=await response.json();self.assertIn("system",data)
+        record_activity(-3,"Test group","testgroup",123,"message",path=Path(self.temp.name)/"commands.db")
+        for period in ("day","week","month","all"):
+            async with self.client.get("/v1/groups/-3?period="+period,headers=self.headers) as response:
+                self.assertEqual(response.status,200); self.assertEqual((await response.json())["totals"]["messages"],1)
+        async with self.client.get("/v1/groups/-3?period=bad",headers=self.headers) as response:self.assertEqual(response.status,400)
+        async with self.client.get("/v1/groups/-999",headers=self.headers) as response:self.assertEqual(response.status,404)
         async with self.client.get("/v1/history?scope=all&since=1000&until=999",headers=self.headers) as response:
             self.assertEqual(response.status,400)
 

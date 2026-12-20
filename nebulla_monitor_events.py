@@ -7,6 +7,9 @@ import logging
 import re
 import sqlite3
 import time
+import nebulla_monitor_groups as groups
+
+_group = contextvars.ContextVar('monitor_group', default=None)
 
 _active = contextvars.ContextVar("monitor_command", default=None)
 LOG = logging.getLogger("nebulla.monitor")
@@ -33,28 +36,47 @@ def command_middleware(classify):
     async def middleware(handler, event, data):
         if getattr(getattr(event,"chat",None),"type",None) not in ("group","supergroup"):
             return await handler(event,data)
+        chat=event.chat.id
+        group_token=_group.set(chat)
         try:
-            key = classify(getattr(event,"text",None) or "")
-        except Exception:
-            key = None
-        if not key or not SAFE_ID.fullmatch(key):
-            return await handler(event,data)
-        state = dict(chat=event.chat.id, sent=False, failed=False, active=True)
-        token = _active.set(state)
-        start = time.monotonic()
-        try:
-            return await handler(event,data)
-        except BaseException:
-            state["failed"] = True
-            raise
-        finally:
-            state["active"] = False
-            _active.reset(token)
-            status = "failed" if state["failed"] else "replied" if state["sent"] else "silent"
+            user=getattr(event,"from_user",None)
+            kind=getattr(event,"content_type",None)
+            service=kind in ("new_chat_members","left_chat_member","new_chat_title","new_chat_photo",
+                             "delete_chat_photo","group_chat_created","supergroup_chat_created",
+                             "pinned_message","migrate_to_chat_id","migrate_from_chat_id")
+            observed="service" if service or getattr(user,"is_bot",False) else (
+                "voice_received" if kind=="voice" else "circle_received" if kind=="video_note" else "message")
             try:
-                await asyncio.to_thread(record_command,event.chat.id,key,status,time.monotonic()-start)
+                await asyncio.to_thread(groups.record_activity,chat,event.chat.title or str(chat),
+                    getattr(event.chat,"username",None),getattr(user,"id",None) if user and not user.is_bot else None,
+                    observed,len(getattr(event,"new_chat_members",None) or []),int(bool(getattr(event,"left_chat_member",None))))
+                groups.schedule_metadata(data.get("bot"),chat)
             except Exception:
-                LOG.warning("Monitor counter unavailable")
+                LOG.warning("Monitor activity counter unavailable")
+            try:
+                key = classify(getattr(event,"text",None) or "")
+            except Exception:
+                key = None
+            if not key or not SAFE_ID.fullmatch(key):
+                return await handler(event,data)
+            state = dict(chat=chat, sent=False, failed=False, active=True)
+            token = _active.set(state)
+            start = time.monotonic()
+            try:
+                return await handler(event,data)
+            except BaseException:
+                state["failed"] = True
+                raise
+            finally:
+                state["active"] = False
+                _active.reset(token)
+                status = "failed" if state["failed"] else "replied" if state["sent"] else "silent"
+                try:
+                    await asyncio.to_thread(record_command,chat,key,status,time.monotonic()-start)
+                except Exception:
+                    LOG.warning("Monitor counter unavailable")
+        finally:
+            _group.reset(group_token)
     return middleware
 
 async def monitor_send(make_request, bot, method):
@@ -63,12 +85,21 @@ async def monitor_send(make_request, bot, method):
                 and type(method).__name__.startswith(("SendMessage","SendPhoto","SendVideo","SendAudio",
                     "SendVoice","SendDocument","SendAnimation","SendSticker","SendMediaGroup",
                     "SendVideoNote","SendPoll","SendDice","CopyMessage","ForwardMessage","EditMessage")))
+    chat=getattr(method,"chat_id",None)
+    name=type(method).__name__
+    tracked=isinstance(chat,int) and chat<0 and (name in groups.OPS or name.startswith(groups.SEND))
     try:
         result = await make_request(bot,method)
     except Exception:
         if relevant:
             state["failed"] = True
+        if tracked:
+            try: await asyncio.to_thread(groups.record_operation,chat,"bot_api_errors")
+            except Exception: pass
         raise
+    if tracked:
+        try: await asyncio.to_thread(groups.record_operation,chat,groups.OPS.get(name,"bot_sends"))
+        except Exception: pass
     if relevant:
         state["sent"] = True
     return result
@@ -93,6 +124,8 @@ def log_text_diagnostic(diagnostic):
     selected=str(diagnostic.get("selected","")).partition(" • ")[0]
     if not SAFE_ID.fullmatch(selected): selected="none"
     attempts=diagnostic.get("attempts",[])
+    try: groups.record_ai(_group.get(),diagnostic,selected)
+    except Exception: pass
     emit("text",number=number,route=selected,status="failed" if diagnostic.get("status")=="failed" else "completed",
          attempts=len(attempts),ms=elapsed)
     for attempt in attempts:

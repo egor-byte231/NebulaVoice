@@ -19,6 +19,7 @@ from urllib.parse import quote,quote_plus
 from aiohttp import web
 from dotenv import dotenv_values
 from nebulla_text_providers import NEW_TEXT_ROUTES
+import nebulla_monitor_groups as group_stats
 
 BASE = Path(__file__).resolve().parent
 SAFE_NAME = re.compile(r"[\w./!+ -]{1,90}\Z")
@@ -227,6 +228,9 @@ def stats(db_path,command_path):
         g=group(chat)
         for k,v in zip(("received","replied","silent","failed"),(n,r,s,f)): g[k]+=v
         g["commands"].append(dict(name=key,received=n,replied=r,silent=s,failed=f))
+    meta=group_stats.metadata(command_path,db_path)
+    for chat in group_stats.known_groups(db_path,command_path):
+        group(chat).update(meta.get(chat,{}))
     return dict(day=day,text_requests=data.get("overview",[(None,)])[0][0],text_requests_total=data.get("overview_total",[(None,)])[0][0],models=models,groups=sorted(groups.values(),key=lambda g:(g["present"] is not True,-g["received"],-g["requests"])),
         unavailable=err+ce)
 
@@ -279,6 +283,24 @@ def make_app(token,db_path,command_path,collect=True):
                 daily=await asyncio.to_thread(stats,db_path,command_path)
                 cached=dict(ts=time.time(),system=system,**daily)
         return web.json_response(cached,headers={"Cache-Control":"no-store"})
+    async def group_detail(request):
+        try:
+            chat=int(request.match_info["chat"])
+            period=request.query.get("period","day")
+            if not -10**16<chat<0 or period not in ("day","week","month","all"): raise ValueError()
+        except ValueError: return web.Response(status=400)
+        if chat not in await asyncio.to_thread(group_stats.known_groups,db_path,command_path):
+            return web.Response(status=404)
+        result=await asyncio.to_thread(group_stats.group_detail,db_path,command_path,chat,period)
+        return web.json_response(result,headers={"Cache-Control":"no-store"})
+    async def group_avatar(request):
+        try:
+            chat=int(request.match_info["chat"])
+            if not -10**16<chat<0: raise ValueError()
+        except ValueError: return web.Response(status=400)
+        image=await asyncio.to_thread(group_stats.avatar,command_path,chat)
+        if not image: return web.Response(status=404)
+        return web.Response(body=image,content_type="image/jpeg",headers={"Cache-Control":"private, max-age=300"})
     async def history(request):
         nonlocal history_clients
         scope=request.query.get("scope","all")
@@ -345,6 +367,8 @@ def make_app(token,db_path,command_path,collect=True):
     app=web.Application(middlewares=[auth],client_max_size=1024)
     app.cleanup_ctx.append(lifecycle)
     app.router.add_get("/v1/snapshot",snapshot)
+    app.router.add_get("/v1/groups/{chat}",group_detail)
+    app.router.add_get("/v1/groups/{chat}/avatar",group_avatar)
     app.router.add_get("/v1/logs",stream)
     app.router.add_get("/v1/history",history)
     app[web.AppKey("buffer",LogBuffer)]=buffer
