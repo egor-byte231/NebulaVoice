@@ -191,7 +191,6 @@ MOD_LEVELS = {
 COMMAND_LEVELS.update(MOD_LEVELS)
 DISABLED_LEVEL = 6  # A command state, never an administrator rank.
 DISABLABLE_COMMANDS = frozenset({'!мут','!бан','варн','!розмут','!розбан','-варн'})
-DISABLED_MESSAGE = '⛔ Цю команду вимкнено в налаштуваннях чату.'
 
 def valid_command_level(key,value):
     return type(value) is int and (minimum_level(key)<=value<=5 or
@@ -396,6 +395,10 @@ async def command_gate(handler,event,data):
     if key=='!репорт': return await handler(event,data)
     if key in FAST_ACTIONS:
         if event.sender_chat or not event.from_user:
+            try:
+                if command_levels(event.chat.id).get(key)==DISABLED_LEVEL: return
+            except Exception:
+                return  # Do not respond before the command state can be verified.
             return await event.reply('Виконай команду від свого імені.')
         from nebulla_test_moderation import handle
         return await handle(event)
@@ -404,7 +407,7 @@ async def command_gate(handler,event,data):
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
         if required==DISABLED_LEVEL:
-            return await event.reply(DISABLED_MESSAGE)
+            return  # Disabled commands are silently ignored.
         if required and (event.sender_chat or not event.from_user or await user_level(event.bot,event.chat.id,event.from_user.id)<required):
             if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')

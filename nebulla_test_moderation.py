@@ -11,7 +11,7 @@ from aiogram.types import ChatPermissions, InlineKeyboardMarkup, InlineKeyboardB
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from nebulla_profile_links import profile_link
-from nebulla_admin_levels import enabled, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, chat_lock, FAST_ACTIONS, bot_rights_error, sync_chat_owner, stored, minimum_level, moderation_match, mention, DISABLED_LEVEL, DISABLED_MESSAGE
+from nebulla_admin_levels import enabled, MOD_LEVELS, command_key, command_levels, effective_level, schema, target_user, hierarchy_allows, chat_lock, FAST_ACTIONS, bot_rights_error, sync_chat_owner, stored, minimum_level, moderation_match, mention, DISABLED_LEVEL
 
 def tables(db):
     schema(db)
@@ -249,7 +249,7 @@ async def fast_checks(message, db, key, rest):
     rank = effective_level(db,actor,chat)
     required = max(minimum_level(key),command_levels(chat)[key])
     if required==DISABLED_LEVEL:
-        raise ValueError(DISABLED_MESSAGE)
+        return None
     if rank < required or target is None:
         raise ValueError(f'⛔ Потрібен рівень {required} або вище.')
     if error:
@@ -276,9 +276,11 @@ async def handle(message):
                 tables(db)
                 required=command_levels(chat)[key]
                 if required==DISABLED_LEVEL:
-                    return await message.reply(DISABLED_MESSAGE)
+                    return  # Disabled commands are silently ignored.
                 if key in FAST_ACTIONS:
-                    actor,target,group=await fast_checks(message,db,key,rest)
+                    checks=await fast_checks(message,db,key,rest)
+                    if checks is None: return
+                    actor,target,group=checks
                 else:
                     actor=await bot.get_chat_member(chat,actor_id)
                     rank=effective_level(db,actor,chat)

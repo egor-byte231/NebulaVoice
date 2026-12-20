@@ -69,7 +69,7 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
         scope=dict(enabled=l.enabled,command_key=l.command_key,MOD_LEVELS=l.MOD_LEVELS,
                    moderation_match=l.moderation_match,time=time,chat_lock=l.chat_lock,
                    closing=closing,sqlite3=sqlite3,tables=Mock(),command_levels=l.command_levels,
-                   DISABLED_LEVEL=l.DISABLED_LEVEL,DISABLED_MESSAGE=l.DISABLED_MESSAGE,
+                   DISABLED_LEVEL=l.DISABLED_LEVEL,
                    logging=logging,FAST_ACTIONS=l.FAST_ACTIONS)
         mod.handle=extract('nebulla_test_moderation.py','handle',scope)
         with patch.dict('sys.modules',{'nebulla_test_moderation':mod}):
@@ -77,12 +77,19 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
                          '/unmute @username','/unban @username','-варн @username'):
                 msg.text=text
                 await l.command_gate(handler,msg,{})
-                self.assertEqual(msg.reply.await_args.args[0],l.DISABLED_MESSAGE)
+                msg.reply.assert_not_awaited()
+            # Anonymous administrators must not get a denial message either.
+            msg.sender_chat=Obj(id=-42)
+            for key in l.DISABLABLE_COMMANDS:
+                msg.text=key+' @username'
+                await l.command_gate(handler,msg,{})
+                msg.reply.assert_not_awaited()
+            msg.sender_chat=None
             # Direct entry into the moderation executor is also blocked.
             for key in l.DISABLABLE_COMMANDS:
                 msg.text=key+' @username'
                 await mod.handle(msg)
-                self.assertEqual(msg.reply.await_args.args[0],l.DISABLED_MESSAGE)
+                msg.reply.assert_not_awaited()
         handler.assert_not_awaited()
         bot.get_chat_member.assert_not_awaited()
         bot.get_chat_administrators.assert_not_awaited()
