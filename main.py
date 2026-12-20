@@ -11019,90 +11019,100 @@ dp.callback_query.middleware(group_feature_gate)
 async def main():
     global history_session
     session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+    tasks=[]
+    cloud_ready=False
+    identity=None
     try:
         await local_initialize(session)
-    except BaseException:
-        await session.close()
-        raise
-    cloud_ready=True
-    history_session=session
-    global smart_moderation
-    try:
-        from smart_moderation import SmartModeration
-        smart_moderation = SmartModeration(bot, db, OWNER,
-            lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
-            text_day, is_premium=lambda chat: premium_until(chat)>time.time())
-        logging.info('Smart moderation pilot initialized')
-    except Exception:
-        smart_moderation = None
-        logging.exception('Smart moderation pilot unavailable; continuing normal bot startup')
-    global history_privacy
-    try:
-        me=await bot.get_me()
-        history_privacy='disabled' if me.can_read_all_group_messages else 'enabled' if me.can_read_all_group_messages is False else 'unknown'
-        logging.info('Telegram Privacy Mode: %s',history_privacy)
-    except Exception:
-        history_privacy='unknown'
-        logging.exception('Privacy Mode check failed')
-    try:
-        await miniapp.start()
-    except Exception:
-        logging.exception('Mini App startup failed')
-    db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
-    db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
-    db.commit()
-    logging.info('Local SQLite mode; cloud text worker disabled')
-    tasks=[asyncio.create_task(worker(i)) for i in range(40)]
-    from nebulla_admin_levels import owner_registry_worker
-    tasks.append(asyncio.create_task(owner_registry_worker(bot)))
-    from nebulla_call import cleanup_worker
-    tasks.append(asyncio.create_task(cleanup_worker(bot, db)))
-    tasks.append(asyncio.create_task(history_capture_worker()))
-    from nebulla_mtproto_members import initial_roster_sync
-    group_roster_schema()
-    import nebulla_identity
-    nebulla_identity.install(db)
-    tasks.append(asyncio.create_task(nebulla_identity.connect()))
-    tasks.append(asyncio.create_task(initial_roster_sync(bot, OWNER)))
-    tasks.append(asyncio.create_task(audio_queue_restore()))
-    tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
-    tasks.append(asyncio.create_task(music_queue_expiry()))
-    if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
-    from scheduled_d1_backup import monitor as scheduled_backup_monitor
-    tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
-    tasks.append(asyncio.create_task(quota_reset_monitor()))
-    from music_search import music_cache_alert_monitor
-    tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
-    tasks.append(asyncio.create_task(daily_report_monitor()))
-    tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
-    tasks.append(asyncio.create_task(advertising_monitor()))
-    tasks.append(asyncio.create_task(deletion_watch_monitor()))
-    tasks.append(asyncio.create_task(icebreaker_monitor()))
-    tasks.append(asyncio.create_task(join_protection.captcha_expiry_monitor(bot)))
-    from nebulla_test_moderation import short_punishment_monitor
-    tasks.append(asyncio.create_task(short_punishment_monitor(bot)))
-    tasks.append(asyncio.create_task(morning_monitor(session)))
-    from nebulla_social import social_task_monitor
-    tasks.append(asyncio.create_task(social_task_monitor(miniapp.query)))
-    if False:
-        await cloud_restore_reservations()
-        tasks.append(asyncio.create_task(cloud_reconcile()))
-    logging.info('INLINE startup: supported=%s updates=%s',(await bot.get_me()).supports_inline_queries,dp.resolve_used_update_types())
-    try:
+        cloud_ready=True
+        history_session=session
+        global smart_moderation
+        try:
+            from smart_moderation import SmartModeration
+            smart_moderation = SmartModeration(bot, db, OWNER,
+                lambda day, name, tokens, attempts: text_charge(day, name, tokens, attempts, category='moderation'),
+                text_day, is_premium=lambda chat: premium_until(chat)>time.time())
+            logging.info('Smart moderation pilot initialized')
+        except Exception:
+            smart_moderation = None
+            logging.exception('Smart moderation pilot unavailable; continuing normal bot startup')
+        global history_privacy
+        try:
+            me=await bot.get_me()
+            history_privacy='disabled' if me.can_read_all_group_messages else 'enabled' if me.can_read_all_group_messages is False else 'unknown'
+            logging.info('Telegram Privacy Mode: %s',history_privacy)
+        except Exception:
+            history_privacy='unknown'
+            logging.exception('Privacy Mode check failed')
+        try:
+            await miniapp.start()
+        except Exception:
+            logging.exception('Mini App startup failed')
+        db.execute('CREATE TABLE IF NOT EXISTS cloud_completed (id TEXT PRIMARY KEY)')
+        db.execute('CREATE TABLE IF NOT EXISTS cloud_pending (id TEXT PRIMARY KEY,chat INTEGER,day TEXT,budget INTEGER)')
+        db.commit()
+        logging.info('Local SQLite mode; cloud text worker disabled')
+        tasks.extend(asyncio.create_task(worker(i)) for i in range(40))
+        from nebulla_admin_levels import owner_registry_worker
+        tasks.append(asyncio.create_task(owner_registry_worker(bot)))
+        from nebulla_call import cleanup_worker
+        tasks.append(asyncio.create_task(cleanup_worker(bot, db)))
+        tasks.append(asyncio.create_task(history_capture_worker()))
+        from nebulla_mtproto_members import initial_roster_sync
+        group_roster_schema()
+        import nebulla_identity
+        identity=nebulla_identity
+        nebulla_identity.install(db)
+        tasks.append(asyncio.create_task(nebulla_identity.connect()))
+        tasks.append(asyncio.create_task(initial_roster_sync(bot, OWNER)))
+        tasks.append(asyncio.create_task(audio_queue_restore()))
+        tasks.extend(asyncio.create_task(music_queue_worker()) for _ in range(4))
+        tasks.append(asyncio.create_task(music_queue_expiry()))
+        if cloud_ready: tasks.append(asyncio.create_task(local_backup_monitor(session)))
+        from scheduled_d1_backup import monitor as scheduled_backup_monitor
+        tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
+        tasks.append(asyncio.create_task(quota_reset_monitor()))
+        from music_search import music_cache_alert_monitor
+        tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
+        tasks.append(asyncio.create_task(daily_report_monitor()))
+        tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
+        tasks.append(asyncio.create_task(advertising_monitor()))
+        tasks.append(asyncio.create_task(deletion_watch_monitor()))
+        tasks.append(asyncio.create_task(icebreaker_monitor()))
+        tasks.append(asyncio.create_task(join_protection.captcha_expiry_monitor(bot)))
+        from nebulla_test_moderation import short_punishment_monitor
+        tasks.append(asyncio.create_task(short_punishment_monitor(bot)))
+        tasks.append(asyncio.create_task(morning_monitor(session)))
+        from nebulla_social import social_task_monitor
+        tasks.append(asyncio.create_task(social_task_monitor(miniapp.query)))
+        if False:
+            await cloud_restore_reservations()
+            tasks.append(asyncio.create_task(cloud_reconcile()))
+        logging.info('INLINE startup: supported=%s updates=%s',(await bot.get_me()).supports_inline_queries,dp.resolve_used_update_types())
         if os.getenv('NEBULA_UPDATE_MODE', 'polling').lower() == 'webhook':
             from nebulla_webhook import run_webhook
             await run_webhook(dp, bot)
         else:
             await bot.delete_webhook(drop_pending_updates=False)
-            await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types())
+            await dp.start_polling(bot,handle_as_tasks=True,allowed_updates=dp.resolve_used_update_types(),close_bot_session=False)
     finally:
-        for task in tasks: task.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True)
-        await nebulla_identity.close()
-        await miniapp.close()
         try:
+            for task in tasks: task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+            if identity is not None:
+                try: await identity.close()
+                except Exception: logging.exception('Identity shutdown failed')
+            try: await miniapp.close()
+            except Exception: logging.exception('Mini App shutdown failed')
             if cloud_ready: await local_snapshot(session)
-        finally: await session.close()
+        finally:
+            history_session=None
+            try:
+                await session.close()
+            finally:
+                # Webhook cleanup (and late workers) may have closed/reopened
+                # aiogram's HTTP session. Close it once more after every worker.
+                await bot.session.close()
 async def azure_entrypoint():
     import fcntl
     with open('nebula-runtime.lock','a') as runtime_lock:

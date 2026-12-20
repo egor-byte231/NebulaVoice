@@ -3,6 +3,9 @@ import hashlib
 import html
 import json
 import logging
+import math
+import time
+from email.utils import parsedate_to_datetime
 import os
 import re
 import shutil
@@ -21,6 +24,9 @@ from aiogram.types import FSInputFile, Message
 AUDIUS = 'https://api.audius.co/v1'
 JAMENDO = 'https://api.jamendo.com/v3.0/tracks/'
 OPENVERSE = 'https://api.openverse.org/v1/audio/'
+_OPENVERSE_LOCK = asyncio.Lock()
+_openverse_retry_at = 0.0
+_openverse_failure = ''
 SEARCH_SLOTS = asyncio.Semaphore(4)
 QUERY_LOCKS = WeakValueDictionary()
 BOT_CREDIT = '<a href="https://t.me/Nebulavcbot">via by @Nebulavcbot</a>'
@@ -79,7 +85,50 @@ async def get_json(session, url, params, headers=None):
         return await response.json()
 
 
-async def openverse(session, query):
+class OpenverseBackoff(RuntimeError):
+    """Known provider outage: skip repeated requests during its cooldown."""
+
+
+def openverse_retry_delay(error):
+    if isinstance(error,aiohttp.ClientResponseError):
+        code=error.status
+        default=900 if code in (401,403,429) else 300 if code in (404,410) else 60 if 500<=code<=599 else 0
+        if not default:
+            return 0
+        header=(error.headers or {}).get('Retry-After','')
+        if header:
+            try:
+                delay=float(header)
+            except ValueError:
+                try: delay=parsedate_to_datetime(header).timestamp()-time.time()
+                except (ValueError,TypeError,OverflowError,OSError): delay=0
+            if math.isfinite(delay) and delay>0:
+                return max(default,delay)
+        return default
+    if isinstance(error,(aiohttp.ClientConnectionError,asyncio.TimeoutError)):
+        return 30
+    return 0
+
+
+async def openverse(session,query):
+    global _openverse_retry_at,_openverse_failure
+    async with _OPENVERSE_LOCK:
+        remaining=_openverse_retry_at-time.monotonic()
+        if remaining>0:
+            raise OpenverseBackoff(f'Openverse {_openverse_failure}; повтор через {math.ceil(remaining)} с')
+        try:
+            return await _openverse_search(session,query)
+        except (aiohttp.ClientError,asyncio.TimeoutError) as error:
+            delay=openverse_retry_delay(error)
+            if delay:
+                _openverse_retry_at=time.monotonic()+delay
+                _openverse_failure=f'HTTP {error.status}' if isinstance(error,aiohttp.ClientResponseError) else type(error).__name__
+                logging.warning('Openverse %s; retry paused for %ds',_openverse_failure,math.ceil(delay))
+                raise OpenverseBackoff(f'Openverse {_openverse_failure}; повтор через {math.ceil(delay)} с') from None
+            raise
+
+
+async def _openverse_search(session, query):
     token = os.getenv('OPENVERSE_ACCESS_TOKEN', '').strip()
     headers = {'Authorization': 'Bearer ' + token} if token else None
     data = await get_json(session, OPENVERSE, {'q': query, 'category': 'music', 'page_size': 8}, headers)
@@ -866,7 +915,9 @@ async def download_music(message: Message, query: str, key, owner_id, reply_mark
             failed = []
             for provider, result in zip(searches, results):
                 if isinstance(result, Exception):
-                    logging.warning('Music search failed for %s (%s)', provider, type(result).__name__)
+                    if not isinstance(result,OpenverseBackoff):
+                        reason=f'HTTP {result.status}' if isinstance(result,aiohttp.ClientResponseError) else type(result).__name__
+                        logging.warning('Music search failed for %s (%s)',provider,reason)
                     failed.append(f'{provider} · пошук у каталозі: {music_error_detail(result)}')
                 else:
                     tracks.extend((provider, track) for track in result if track.page and track.title)
