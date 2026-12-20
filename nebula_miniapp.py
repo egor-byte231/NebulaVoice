@@ -44,6 +44,7 @@ class MiniApp:
         self.detector_requests = {}
         self.marriage_lock = asyncio.Lock()
         self.rent_task = None
+        self.group_digest_task = None
         self.marriage_batches = {}
 
     async def start(self):
@@ -117,8 +118,14 @@ class MiniApp:
             raise
         self.username = username
         self.rent_task = asyncio.create_task(self.rent_loop())
+        from nebulla_group_digest import monitor as group_digest_monitor
+        self.group_digest_task = asyncio.create_task(group_digest_monitor(self.bot))
 
     async def close(self):
+        if self.group_digest_task:
+            self.group_digest_task.cancel()
+            await asyncio.gather(self.group_digest_task, return_exceptions=True)
+            self.group_digest_task = None
         batches=list(self.marriage_batches.values())
         self.marriage_batches.clear()
         for batch in batches:

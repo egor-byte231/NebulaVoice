@@ -49,7 +49,7 @@ async def selected_rp_photo(uid,name):
             if path.is_file(): return path
     return None
 
-TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
+from nebulla_group_digest import TIERS, achievement_list
 SHOP = {'shield':('🛡️ Космічний щит',400),'clown':('🤡 Клоун',250),'vip':('💎 VIP-значок',1000),'theme':('🎨 Космічна тема',500),'gift':('🎁 Подарунок',200),'mark':('☄️ Зоряне клеймо',250),'alarm':('⏰ Космічний будильник',100)}
 SHOP.update({"blackhole":("🕳️ Чорна діра",500),"mirror":("🪞 Дзеркало",600),"ghost":("👻 Привид",350),"cupid":("💘 Стріла Купідона",500),"freeze":("🧊 Заморозка",400),"crown":("👑 Корона",800),"antidote":("🧪 Антидот",450),"ufo":("🛸 НЛО",200),"mask":("🎭 Маска",300),"boost":("🚀 Прискорювач",750),"battery":("🔋 Батарея ШІ",500),"mic":("🎙️ Золотий мікрофон",1500),"musicpass":("🎵 Музичний пропуск",600),"planet":("🪐 Власна планета",3000),"aura":("🌈 Аура",2000),"title":("📜 Власний титул",2500),"rose":("🌹 Троянда",100),"bear":("🧸 Ведмедик",350),"ring":("💍 Обручка",2000),"star":("⭐ Іменна зірка",5000),"galaxy":("🌌 Галактика",10000),"trophy":("🏆 Золотий кубок",15000)})
 SHOP_CATEGORIES = {"shield":"Захист","clown":"Інтерактив","vip":"Персоналізація","theme":"Персоналізація","gift":"Подарунки","mark":"Інтерактив","alarm":"Інтерактив","blackhole":"Захист","mirror":"Захист","ghost":"Персоналізація","cupid":"Інтерактив","freeze":"Інтерактив","crown":"Персоналізація","antidote":"Захист","ufo":"Інтерактив","mask":"Персоналізація","boost":"Бонуси","battery":"Бонуси","mic":"Персоналізація","musicpass":"Бонуси","planet":"Персоналізація","aura":"Персоналізація","title":"Персоналізація","rose":"Подарунки","bear":"Подарунки","ring":"Подарунки","star":"Подарунки","galaxy":"Подарунки","trophy":"Подарунки"}
@@ -264,12 +264,7 @@ async def social_api(app, uid, payload):
         UNION SELECT CAST(at/86400 AS INTEGER) FROM social_messages WHERE author=? AND at>=?
         UNION SELECT day FROM social_active_days WHERE author=? AND day>?
     )""",(uid,release,uid,release,uid,release//86400)))[0]['n']
-    achievements=[]
-    for category,name,value in [('audio','🎙️ Транскрипції',counts.get('audio',0)),('text','🤖 Запити ШІ',counts.get('text',0)),('all','🌌 Дії в Nebulla',total),('days','🔥 Активні дні',days)]:
-        targets=[1,3,7,14,30,45,60,90,120,180] if category=='days' else [1,5,10,20,50,100,200,500,1000,2500]
-        for idx,target in enumerate(targets):
-            tier,reward=TIERS[idx//2]
-            achievements.append(dict(id=f'{category}:{target}',name=f'{name} · {target}',progress=min(value,target),target=target,tier=tier,reward=reward))
+    achievements=achievement_list(counts,days)
     task_day=weekly_date() if payload.get('period')=='weekly' else daily_date()
     target=task_target(task_day)
     tasks=await daily_tasks(q,uid,task_day)
