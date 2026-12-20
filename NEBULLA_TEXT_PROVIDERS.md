@@ -46,3 +46,21 @@ test for live calls, and /ai_status for per-route usage, performance and
 published quota descriptions. Actual quota is enforced by each provider
 and local usage is not a live balance. Live requests require keys and cannot
 be verified by offline tests.
+
+## Owner statistics and fallback
+
+Owner Panel → Text AI lists every text route in configuration order, with
+the new providers first. All rows start collapsed; open individual models
+to see UTC daily usage, measured API outcomes, latency, last result,
+cooldown and estimated or published quotas. Telegram /ai_status provides
+the same details per individual expandable button. A configured key is
+not proof that the upstream model is healthy.
+
+For live requests, new routes have a 6-second (simple) or 12-second
+(other) per-call timeout, and share a 12/20-second attempt budget before
+the established fallback routes. The overall request can still take
+longer, including queueing, an established fallback and quality checks.
+A timeout blocks a new route for three minutes; 401/403 from Vaaya pauses
+its shared key's routes for 15 minutes. A 404 remains a model-specific
+cooldown; it is not a reason to try a paid model. Check Vaaya's free
+activation at https://vaaya.ai/free-llm-api/key and LLM router permission.

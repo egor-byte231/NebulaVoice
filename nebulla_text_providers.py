@@ -93,3 +93,15 @@ def quota_description(name):
     if name.startswith("ModelScope "):
         return "Квота акаунта; перевірити"
     return None
+
+
+# Limit the total penalty from unstable new free routes before legacy fallbacks.
+NEW_TEXT_BUDGET_SIMPLE = 12.0
+NEW_TEXT_BUDGET_NORMAL = 20.0
+
+
+def live_text_timeout(name, simple, remaining):
+    if name not in NEW_ROUTE_NAMES:
+        return 20
+    # Short chat answers should not wait 20 seconds for each unavailable route.
+    return max(0.1, min(6 if simple else 12, remaining))

@@ -1,7 +1,8 @@
 from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
-    LOW_REASONING_ROUTES)
+    LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL)
+from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -4869,8 +4870,12 @@ def text_api_failure(name,status,headers=None):
     if status==429:
         for affected in rate_limit_routes(name):
             block('text:'+affected,text_retry_delay(headers or {}))
+    elif status in (401,403) and name.startswith('Vaaya '):
+        for affected in rate_limit_routes(name):
+            block('text:'+affected,900)
+    elif status==408 and name in NEW_ROUTE_NAMES: block('text:'+name,180)
     elif status==402 and name.startswith('SilvR '): block('text:'+name,1800)
-    elif status in (502,503,504) and (failures>=3 or name.startswith('SilvR ')):
+    elif status in (502,503,504) and (failures>=3 or name in NEW_ROUTE_NAMES):
         block('text:'+name,120)
     elif status in (401,403,404) or (name in NEW_ROUTE_NAMES and status in (400,402)):
         block('text:'+name,300)
@@ -5034,7 +5039,7 @@ async def run_load_test(message,config):
                         except Exception as e:
                             row['timeout' if isinstance(e,asyncio.TimeoutError) else 'errors']+=1
                             attempts.append(name+': '+type(e).__name__)
-                            text_api_failure(name,503)
+                            text_api_failure(name,408 if isinstance(e,asyncio.TimeoutError) and name in NEW_ROUTE_NAMES else 503)
                 finally:
                     active-=1
                     processing+=time.monotonic()-entered
@@ -5533,9 +5538,8 @@ async def owner_action(c:CallbackQuery):
         return
     if c.data=='owner:ai' or c.data.startswith('owner:ai:'):
         try:
-            pages=text_report_pages()
-            page=max(0,min(len(pages)-1,int(c.data.rsplit(':',1)[-1]) if c.data!='owner:ai' else 0))
-            await rich_stats_send(c.message,pages[page],edit=True,parse_mode='HTML',reply_markup=text_stats_menu(page,len(pages)))
+            body,menu=text_stats_view(c.data)
+            await rich_stats_send(c.message,body,edit=True,parse_mode='HTML',reply_markup=menu)
         except Exception as e:
             if 'message is not modified' not in str(e).lower():
                 logging.exception('Owner text statistics failed')
@@ -6034,6 +6038,7 @@ ensure_vireonix_stats()
 
 def ensure_text_performance():
     db.execute('CREATE TABLE IF NOT EXISTS text_performance (day TEXT, route TEXT, ok INTEGER, errors INTEGER, ms REAL, PRIMARY KEY(day,route))')
+    db.execute('CREATE TABLE IF NOT EXISTS text_last_status (route TEXT PRIMARY KEY, status TEXT, ts REAL)')
     db.commit()
 
 ensure_text_performance()
@@ -6044,25 +6049,30 @@ async def measured_text_post(session,name,url,**kwargs):
     started=time.monotonic()
     ok=False
     cancelled=False
+    status='Помилка API'
     try:
         async with session.post(url,**kwargs) as response:
+            status='HTTP '+str(response.status)
             if response.status==200:
                 data=await response.json()
                 choices=data.get('choices') or []
                 content=(choices[0].get('message') or {}).get('content') if choices else None
                 ok=bool(isinstance(content,str) and content.strip() and choices[0].get('finish_reason') not in ('length','max_tokens'))
+                status='HTTP 200 · OK' if ok else 'HTTP 200 · порожня або обрізана відповідь'
             yield response
     except asyncio.CancelledError:
         cancelled=True
         raise
-    except Exception:
+    except Exception as exc:
         ok=False
+        status='TimeoutError' if isinstance(exc,asyncio.TimeoutError) else 'Помилка API: '+type(exc).__name__
         raise
     finally:
         if not cancelled:
             try:
                 ensure_text_performance()
                 db.execute('INSERT INTO text_performance VALUES (?,?,?,?,?) ON CONFLICT(day,route) DO UPDATE SET ok=ok+excluded.ok,errors=errors+excluded.errors,ms=ms+excluded.ms',(day,name,int(ok),int(not ok),(time.monotonic()-started)*1000 if ok else 0))
+                db.execute('INSERT INTO text_last_status VALUES (?,?,?) ON CONFLICT(route) DO UPDATE SET status=excluded.status,ts=excluded.ts',(name,status,time.time()))
                 db.commit()
             except Exception:
                 logging.exception('Text performance statistics write failed')
@@ -6163,7 +6173,12 @@ async def text_diagnose(m:Message):
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
                 async with session.get(url.rsplit('/chat/completions',1)[0]+'/models',headers={'Authorization':'Bearer '+key},allow_redirects=False) as response:
                     lines.append(f'{route[0]}: HTTP {response.status}, ID: {model}')
-                    if response.status!=200: continue
+                    if response.status!=200:
+                        if route[0].startswith('Vaaya ') and response.status==403:
+                            lines.append('Перевір активацію Free LLM через GitHub та дозвіл LLM router.')
+                        elif response.status==404:
+                            lines.append('Каталог моделей недоступний; звір ID у кабінеті API.')
+                        continue
                     data=await response.json()
                     ids=[x.get('id','') for x in data.get('data',[]) if isinstance(x,dict)]
                     lines.append('Поточний ID: '+('знайдено' if model in ids else 'не знайдено'))
@@ -6476,56 +6491,51 @@ async def groups_page(c:CallbackQuery):
         await bot.send_message(c.message.chat.id,'⚠️ Помилка сторінки груп: '+type(e).__name__)
 
 
-def text_stats_menu(page=0,total=7):
-    page=max(0,min(total-1,page))
-    rows=[[InlineKeyboardButton(text='◀️',callback_data='owner:ai:'+str(max(0,page-1))),InlineKeyboardButton(text=f'{page+1}/{total} · 🔄',callback_data='owner:ai:'+str(page)),InlineKeyboardButton(text='▶️',callback_data='owner:ai:'+str(min(total-1,page+1)))],
+def text_model_stats():
+    day=text_day()
+    usage={n:(t,a) for n,t,a in db.execute('SELECT route,tokens,attempts FROM text_usage WHERE day=?',(day,))}
+    perf={n:(ok,errors,ms) for n,ok,errors,ms in db.execute('SELECT route,ok,errors,ms FROM text_performance WHERE day=?',(day,))}
+    last=dict(db.execute('SELECT route,status FROM text_last_status'))
+    return model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
+        lambda n:user_traffic_allowed(n) and (n!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1'),
+        time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}')
+
+
+def text_stats_menu(page=0,total=None,selected=None,models=None):
+    models=text_model_stats() if models is None else models
+    page,total,_=page_selection('owner:ai:'+str(page),len(models))
+    rows=[]
+    for i in range(page*PAGE_SIZE,min(len(models),(page+1)*PAGE_SIZE)):
+        row=models[i]
+        action=f'owner:ai:{page}' if selected==i else f'owner:ai:{page}:{i}'
+        rows.append([InlineKeyboardButton(text=('▾ ' if selected==i else '▸ ')+STATES[row['state']].split(' ')[0]+' '+row['name'],callback_data=action)])
+    rows.extend([[InlineKeyboardButton(text='◀️',callback_data='owner:ai:'+str(max(0,page-1))),InlineKeyboardButton(text=f'{page+1}/{total} · 🔄',callback_data='owner:ai:'+str(page)),InlineKeyboardButton(text='▶️',callback_data='owner:ai:'+str(min(total-1,page+1)))],
           [InlineKeyboardButton(text='📊 Vireonix',callback_data='owner:vireonix'),InlineKeyboardButton(text='🖥 Qwen',callback_data='localqwen:show')],
           [InlineKeyboardButton(text='🛡 SmartMod / Inferway',callback_data='owner:smartmod')],
-          [InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:back')]]
+          [InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:back')]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+
+def text_stats_view(action='owner:ai'):
+    models=text_model_stats()
+    page,total,selected=page_selection(action,len(models))
+    lines=[f'🤖 <b>Статистика текстового ШІ · {page+1}/{total}</b>',f'📅 {text_day()} UTC',
+           f'Токени: {sum(r["tokens"] for r in models)} | Спроби: {sum(r["attempts"] for r in models)}',
+           'Натисни на модель, щоб розгорнути або згорнути її статистику.']
+    if selected is not None:
+        row=models[selected]
+        lines.extend(['', '<b>'+html.escape(row['name'])+'</b>'])
+        lines.extend(html.escape(k)+': '+html.escape(str(v)) for k,v in model_pairs(row))
+        lines.append('Облік включає тести. Залишки квот — оцінки; — означає відсутність вимірювань.')
+    else:
+        lines.extend(['',text_report()])
+    return '\n'.join(lines),text_stats_menu(page,total,selected,models)
+
+
 def text_report_pages():
-    rows=list(db.execute('SELECT route,tokens,attempts FROM text_usage WHERE day=?',(text_day(),)))
-    usage={name:(t,a) for name,t,a in rows}
-    intro=text_report().split('\n\n<b>'+html.escape(TEXT_ROUTES[0][0])+' ·',1)[0]
-    intro=intro.split('\n\n<b>'+html.escape(TEXT_ROUTES[0][0])+' ·',1)[0]
-    # The first page contains only the overview, not the provider sections.
-    marker=' <b>'+html.escape(TEXT_ROUTES[0][0])+' ·'
-    first='\n<b>'+html.escape(TEXT_ROUTES[0][0])+' ·'
-    if first in intro: intro=intro.split(first,1)[0].rstrip()
-    pages=[intro.replace('Статистика текстового ШІ','Статистика ШІ · 1/5',1)]
-    groups=[[r for r in TEXT_ROUTES if r[0] in NEW_ROUTE_NAMES],
-            [r for r in TEXT_ROUTES if r[0].startswith('Groq ')],
-            [r for r in TEXT_ROUTES if r[0] not in NEW_ROUTE_NAMES and not r[0].startswith('Groq ')]]
-    total=1+2*len(groups)
-    pages[0]=pages[0].replace('1/5',f'1/{total}',1)
-    for i,routes in enumerate(groups,2):
-        lines=[f'<b>🤖 Провайдери · {i}/{total}</b>',f'Дата: {text_day()} UTC','API | Спроби | Токени | Залишок / квота']
-        for route in routes:
-            name=route[0]
-            key,url,model=text_config(route)
-            t,a=usage.get(name,(0,0))
-            status='⚪' if not key else '🟠' if blocked('text:'+name)>time.time() else '🟢'
-            quota=500000 if name.endswith(' ALLAM') else 200000 if name.startswith('Groq ') else None
-            left=str(max(0,quota-t)) if quota else (quota_description(name) or ('год.' if name=='Vireonix' else '—'))
-            if key and status!='🟠' and not user_traffic_allowed(name): status='🧪'
-            lines.append(html.escape(f'{status} {name} | {a} | {t} | {left}'))
-        lines.append('🟢 налаштовано · 🟠 пауза · ⚪ вимкнено · 🧪 лише тест')
-        lines.append('Залишки Groq — оцінка; облік включає тести.')
-        pages.append('\n'.join(lines))
-    ensure_text_performance()
-    perf={name:(ok,errors,ms) for name,ok,errors,ms in db.execute('SELECT route,ok,errors,ms FROM text_performance WHERE day=?',(text_day(),))}
-    for i,routes in enumerate(groups,2+len(groups)):
-        lines=[f'<b>📈 Продуктивність API · {i}/{total}</b>',f'Дата: {text_day()} UTC','API | Успіх | Час | Помилки']
-        for route in routes:
-            name=route[0]
-            ok,errors,ms=perf.get(name,(0,0,0))
-            rate=f'{100*ok/(ok+errors):.1f}%' if ok+errors else '—'
-            latency=f'{ms/ok:.0f} мс' if ok else '—'
-            lines.append(html.escape(f'{name} | {rate} | {latency} | {errors}'))
-        lines.append('Лише нові виміряні запити, включно з тестами. Час — середній для успішних API-відповідей; скасування не враховано.')
-        pages.append('\n'.join(lines))
-    return pages
+    models=text_model_stats()
+    _,total,_=page_selection('owner:ai',len(models))
+    return [text_stats_view(f'owner:ai:{page}')[0] for page in range(total)]
 
 def user_stats_lines():
     today=datetime.datetime.now(datetime.timezone.utc).date()
@@ -6549,30 +6559,13 @@ def text_report():
     usage_by_route={name:(t,a) for name,t,a in rows}
     lt,la=usage_by_route.get('Local Qwen',(0,0))
     lines.append(f'Локальний облік: {lt} токенів | {la} спроб')
-    for route in TEXT_ROUTES:
-        name=route[0]
-        key,url,model=text_config(route)
-        t,a=usage_by_route.get(name,(0,0))
-        status='Не налаштовано' if not key else 'Пауза' if blocked('text:'+name)>time.time() else 'Налаштовано'
-        quota=500000 if name.endswith(' ALLAM') else 200000 if name.startswith('Groq ') else None
-        details=f'Спроб: {a}\nТокени: {t}'
-        if quota:
-            remaining=max(0,quota-t)
-            details+=f'\nБазова квота: {quota}\nЗалишок (оцінка): {remaining}\nДоступно: {remaining/quota:.1%}'
-        elif quota_description(name):
-            details+='\n'+quota_description(name)
-        elif name=='Vireonix':
-            details+='\nПогодинна квота: окрема статистика Vireonix'
-        else:
-            details+='\nЛіміт API: невідомий'
-        lines.extend(['',f'<b>{html.escape(name)} · {html.escape(model[:100])}</b> · {status}',html.escape(details.replace('\n',' | '))])
-    lines.extend(['','<i>Добовий облік включає історичні дані резервних серверів і тести. Успішність та час API окремо не обліковуються цим звітом.</i>'])
+    lines.extend(['','<i>Облік включає тести та історичні дані. Деталі кожної моделі — окремо.</i>'])
     return '\n'.join(lines)
 @dp.message(Command('ai_status'),F.chat.type=='private',F.from_user.id==OWNER)
 async def text_status(m:Message):
     try:
-        pages=text_report_pages()
-        await rich_stats_send(m,pages[0],parse_mode='HTML',reply_markup=text_stats_menu(0,len(pages)))
+        body,menu=text_stats_view()
+        await rich_stats_send(m,body,parse_mode='HTML',reply_markup=menu)
     except Exception:
         logging.exception('Text statistics report failed')
         await m.answer('⚠️ Не вдалося сформувати статистику. Деталі записано в журнал.',reply_markup=text_stats_menu())
@@ -6867,9 +6860,9 @@ async def owner_panel_action(action, payload=None):
     if action.startswith('owner:music:') and action.rsplit(':',1)[-1] in MUSIC_STATS_PERIODS:
         return view(*music_stats_view(action.rsplit(':',1)[-1]))
     if action=='owner:ai' or re.fullmatch(r'owner:ai:[0-9]+',action):
-        pages=text_report_pages()
-        page=min(len(pages)-1,int(action.rsplit(':',1)[-1]) if action!='owner:ai' else 0)
-        return view(pages[page],text_stats_menu(page,len(pages)))
+        data=view(text_report())
+        data['text_ai']={'day':text_day(),'models':text_model_stats()}
+        return data
     if action=='owner:vireonix': return view(await vireonix_report())
     if action=='owner:questions':
         data=view(*question_settings_view())
@@ -8521,6 +8514,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     ordered=text_api_order(routes,m.message_id)
     ordered=sorted(ordered,key=route_priority)
     drafts_received=0
+    new_api_seconds=0.0
+    new_api_budget=NEW_TEXT_BUDGET_SIMPLE if simple else NEW_TEXT_BUDGET_NORMAL
     for route in ordered+[("Local Qwen",)]:
         if group and not group_enabled(chat): return
         name=route[0]
@@ -8528,6 +8523,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         key,url,model=('local','http://127.0.0.1:11434/api/chat','qwen3.5:2b') if local else text_config(route)
         if not key or not url or not model or (not local and not url.startswith('https://')) or blocked('text:'+name)>time.time(): continue
         if (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): continue
+        if name in NEW_ROUTE_NAMES and new_api_budget-new_api_seconds<1: continue
         if not local and not await text_api_pace(name): continue
         if (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): continue
         day=text_day()
@@ -8549,6 +8545,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         attempt['system_prompt_bytes']=len(messages[0]['content'].encode('utf-8'))
         diagnostic['attempts'].append(attempt)
         text_charge(day,name,0,1)
+        api_started=time.monotonic()
         try:
             if local:
                 local_messages=[dict(x) for x in messages]
@@ -8561,7 +8558,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                     attempt['status']='HTTP 200'
                     data={'usage':{'total_tokens':raw.get('prompt_eval_count',0)+raw.get('eval_count',0),'prompt_tokens':raw.get('prompt_eval_count'),'completion_tokens':raw.get('eval_count')},'choices':[{'message':raw['message'],'finish_reason':raw.get('done_reason')}]}
             else:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+                timeout=live_text_timeout(name,simple,new_api_budget-new_api_seconds)
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout,connect=min(timeout,4) if name in NEW_ROUTE_NAMES else None,ceil_threshold=100)) as session:
                     payload={'model':model,'messages':messages,'max_tokens':route_limit}
                     if name in LOW_REASONING_ROUTES:
                         payload['reasoning_effort']='low'
@@ -8619,10 +8617,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 attempt['status']='rejected: provider message'
                 continue
         except Exception as e:
-            text_api_failure(name,503)
+            text_api_failure(name,408 if isinstance(e,asyncio.TimeoutError) and name in NEW_ROUTE_NAMES else 503)
             attempt['status']='error: '+type(e).__name__
             logging.warning('Text AI %s: %s',name,type(e).__name__)
             continue
+        finally:
+            if name in NEW_ROUTE_NAMES: new_api_seconds+=time.monotonic()-api_started
         if icebreaker and re.search(r'(?i)\b(?:вста(?:ти|в|ла|ли|не|нуть)|встала?\s+б|встали\s+б|встать|встал[аи]?(?:\s+бы)?|прокину(?:тися|вся|лася)|проснуться)\s+(?:спати|спать|заснути|уснуть)\b',answer):
             attempt['status']='rejected: contradictory action'
             continue

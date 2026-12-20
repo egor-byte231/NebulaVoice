@@ -12,7 +12,9 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest -v test_nebulla_maps.py
       - run: python -m unittest -v test_nebulla_text_providers.py
+      - run: python -m unittest -v test_nebulla_text_stats.py
       - run: node test_nebulla_maps_ui.js
+      - run: node test_nebulla_owner_text_ui.js
       - name: Offline smoke tests
         env:
           BOT_TOKEN: '123456:TEST_TOKEN_NOT_REAL'
@@ -57,6 +59,16 @@ jobs:
               assert 'Статистика' in m.report()
               assert 'Статистика' in m.text_report()
               assert all(len(page)<4096 for page in m.text_report_pages())
+              rows=m.text_model_stats()
+              assert [r['name'] for r in rows[:8]]==[r[0] for r in m.NEW_TEXT_ROUTES]
+              collapsed,menu=m.text_stats_view('owner:ai')
+              assert rows[0]['name'] not in collapsed
+              assert menu.inline_keyboard[0][0].callback_data=='owner:ai:0:0'
+              expanded,menu=m.text_stats_view('owner:ai:0:0')
+              assert rows[0]['name'] in expanded and 'Спроби API' in expanded
+              assert menu.inline_keyboard[0][0].callback_data=='owner:ai:0'
+              data=asyncio.run(m.owner_panel_action('owner:ai'))
+              assert [r['name'] for r in data['text_ai']['models']]==[r['name'] for r in rows]
               assert len(m.report())<4096
               print('Offline smoke tests passed')
           PY

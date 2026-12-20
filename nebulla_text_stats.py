@@ -1,0 +1,72 @@
+"""Owner-only text API statistics; no credentials or provider response bodies."""
+import math
+from nebulla_text_providers import quota_description
+
+PAGE_SIZE = 8
+
+
+def model_stats(routes, usage, performance, last, config, cooldown, allowed, now,
+                local_slots=None):
+    rows = []
+    for route in [*routes, ('Local Qwen',)]:
+        name = route[0]
+        local = name == 'Local Qwen'
+        key, url, model = (True, 'local', 'qwen3.5:2b') if local else config(route)
+        remaining = max(0, math.ceil(cooldown('text:'+name)-now))
+        state = ('disabled' if not (key and url and model) or (not local and not url.startswith('https://'))
+                 else 'paused' if remaining else 'test' if not allowed(name)
+                 else 'local' if local else 'configured')
+        tokens, attempts = usage.get(name, (0, 0))
+        ok, errors, ms = performance.get(name, (0, 0, 0))
+        measured = ok + errors
+        quota = 500000 if name.endswith(' ALLAM') else 200000 if name.startswith('Groq ') else None
+        quota_note = (f'{quota:,} ток./добу; залишок ≈ {max(0, quota-tokens):,}'.replace(',', ' ')
+                      if quota else quota_description(name) or
+                      ('Погодинна квота; окремий звіт' if name == 'Vireonix' else
+                       'Локальний резерв' if local else 'Невідомий'))
+        shared = None
+        if name.startswith('SandBase '):
+            shared = f"Спроб усіх SandBase за UTC: {sum(a for n, (_, a) in usage.items() if n.startswith('SandBase '))}"
+        if name.startswith('Vaaya '):
+            shared = f"Токенів усіх Vaaya за UTC: {sum(t for n, (t, _) in usage.items() if n.startswith('Vaaya '))}; квота скидається за IST"
+        if name.startswith('SilvR '):
+            shared = 'Точний залишок у доларах доступний у кабінеті провайдера'
+        rows.append(dict(name=name, model=model, state=state, cooldown=remaining,
+                         tokens=tokens, attempts=attempts, ok=ok if measured else None,
+                         errors=errors if measured else None, rate=round(100*ok/measured, 1) if measured else None,
+                         latency=round(ms/ok) if ok else None, quota=quota_note,
+                         shared=shared, last=last.get(name),
+                         slots=local_slots if local else None))
+    return rows
+
+
+STATES = {'configured': '🟢 Налаштовано', 'paused': '🟠 Пауза',
+          'disabled': '⚪ Вимкнено', 'test': '🧪 Лише тест', 'local': '🖥 Локальний резерв'}
+
+
+def model_pairs(row):
+    def fmt(value, suffix=''):
+        return '—' if value is None else str(value)+suffix
+    pairs = [('ID моделі', row['model']), ('Стан', STATES[row['state']]),
+             ('Спроби API', str(row['attempts'])), ('Токени', str(row['tokens'])),
+             ('Успішні API-відповіді', fmt(row['ok'])), ('Помилки API', fmt(row['errors'])),
+             ('Успішність виміряних API', fmt(row['rate'], '%')),
+             ('Середній час успішних API', fmt(row['latency'], ' мс')),
+             ('Останній результат', row['last'] or '—'), ('Ліміт', row['quota'])]
+    if row['cooldown']:
+        pairs.append(('Пауза ще', fmt(row['cooldown'], ' с')))
+    if row['shared']:
+        pairs.append(('Спільна квота', row['shared']))
+    if row['slots']:
+        pairs.append(('Слоти', row['slots']))
+    return pairs
+
+
+def page_selection(action, count):
+    total = max(1, math.ceil(count/PAGE_SIZE))
+    parts = action.split(':')
+    page = min(total-1, int(parts[2])) if len(parts) > 2 and parts[2].isdecimal() else 0
+    selected = int(parts[3]) if len(parts) == 4 and parts[3].isdecimal() else None
+    if selected is not None and not page*PAGE_SIZE <= selected < min(count, (page+1)*PAGE_SIZE):
+        selected = None
+    return page, total, selected
