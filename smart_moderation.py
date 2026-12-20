@@ -380,6 +380,8 @@ class SmartModeration:
         if m.chat.type not in ("group","supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
         reported = not transcript and cmd in ("/report", "репорт", "!репорт")
+        if reported and await smartmod_rights_error(self.bot,chat):
+            return True  # A public report is silent without the bot's permissions.
         automatic = self.enabled(chat)
         report_enabled = bool(smart_settings(self.db, chat)["smartmod_report"])
         if reported and not report_enabled:
@@ -436,9 +438,7 @@ class SmartModeration:
             return bool(reporter)
         error=await smartmod_rights_error(self.bot,chat)
         if error:
-            if reporter:
-                await reporter.reply(error)
-            # Background triggers stay silent. Recheck on the next trigger.
+            # Both public reports and background triggers stay silent.
             return bool(reporter)
         # Rights lookup yields control; reserve only after rechecking concurrent work.
         if mid in self.inflight:
@@ -553,7 +553,7 @@ class SmartModeration:
                 self.checked[mid] = (verdict,time.monotonic(),action,reason,"report" if reported else "auto",applied or bool(previous and previous[5]))
                 while len(self.checked)>1000:
                     self.checked.popitem(last=False)
-            if reporter:
+            if reporter and not await smartmod_rights_error(self.bot,chat):
                 try:
                     await reporter.reply("🛡 Репорт перевірено.\n"+action+("" if telegram_status in ("administrator", "creator") else "\nПричина: "+reason), parse_mode=None, disable_web_page_preview=True)
                 except Exception:

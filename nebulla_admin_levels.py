@@ -273,13 +273,50 @@ def set_command_levels(uid,changes,chat):
 def set_command_level(uid,key,value,chat):
     set_command_levels(uid,{key:value},chat)
 
-async def user_level(bot,chat,uid):
-    if enabled(chat):
-        await sync_chat_owner(bot,chat)
-    member=await bot.get_chat_member(chat,uid)
+def internal_level_record(chat,uid):
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
         schema(db)
-        return effective_level(db,member,chat)
+        owner=db.execute('SELECT user_id FROM nebulla_chat_owner WHERE chat=?',(chat,)).fetchone()
+        return stored(db,uid,chat),owner[0] if owner else None
+
+async def user_level(bot,chat,uid):
+    # Assigned levels are Nebulla data, not Telegram administrator statuses.
+    rank,owner=internal_level_record(chat,uid)
+    if enabled(chat) and owner==uid:
+        # Only the automatic owner privilege needs live verification; never
+        # grant a former owner rank 5 from a stale record.
+        await sync_chat_owner(bot,chat)
+        rank,owner=internal_level_record(chat,uid)
+        return 5 if owner==uid else rank
+    return rank
+
+async def owner_registry_worker(bot):
+    """Discover group owners independently of users' command authorization."""
+    next_refresh={}
+    while True:
+        try:
+            with closing(sqlite3.connect('state.db',timeout=5)) as db:
+                schema(db)
+                chats={r[0] for r in db.execute('SELECT chat FROM nebulla_chat_owner')}
+                for table in ('nebulla_admin_levels','publication_membership','group_roster'):
+                    if db.execute('SELECT 1 FROM sqlite_master WHERE type="table" AND name=?',(table,)).fetchone():
+                        chats.update(r[0] for r in db.execute(f'SELECT DISTINCT chat FROM {table} WHERE chat<0'))
+                if db.execute('SELECT 1 FROM sqlite_master WHERE type="table" AND name="publication_membership"').fetchone():
+                    chats.difference_update(r[0] for r in db.execute('SELECT chat FROM publication_membership WHERE present=0'))
+            for chat in sorted(chats):
+                if not enabled(chat) or next_refresh.get(chat,0)>time.monotonic(): continue
+                try:
+                    await asyncio.wait_for(sync_chat_owner(bot,chat),timeout=5)
+                except Exception:
+                    next_refresh[chat]=time.monotonic()+180
+                    logging.info('Owner registry refresh unavailable chat=%s',chat)
+                else:
+                    next_refresh[chat]=time.monotonic()+900
+                await asyncio.sleep(.2)
+            next_refresh={chat:due for chat,due in next_refresh.items() if chat in chats}
+        except Exception:
+            logging.exception('Owner registry refresh failed')
+        await asyncio.sleep(15)
 
 def moderation_match(raw):
     for key in sorted(MOD_LEVELS,key=len,reverse=True):
@@ -376,7 +413,7 @@ RIGHTS_NOTICE_SLASH = frozenset({
     '/words','/words_settings','/words_stop','/stop','/leave','/extend','/lastword',
     '/info','/ai_on','/ai_off','/questions_on','/questions_off','/top_settings',
     '/morning_on','/morning_off','/smartmod_on','/smartmod_off','/smartmod_status',
-    '/lockjoin','/unlockjoin','/raidstats','/lockstats','/calltest','/aisettings_status',
+    '/lockjoin','/unlockjoin','/raidstats','/lockstats','/aisettings_status',
 })
 _TARGET_MOD_COMMANDS = frozenset({'!мут','!розмут','!бан','!розбан','варн','-варн','!кік','!видалити','!закріпити','!відкріпити','!очистити варни','!репорт','!історія покарань'})
 
@@ -386,18 +423,21 @@ def rights_notice_command(text,key=None,has_reply=False):
     first=raw.split(' ',1)[0].split('@',1)[0]
     if first in RIGHTS_NOTICE_SLASH: return True
     key=key or command_key(raw)
-    if key in ('panel','panel_only','+адмін','-адмін','калл','!стоп'): return True
-    if key not in MOD_LEVELS: return False
+    if key in ('panel','panel_only','+адмін','-адмін'): return True
+    if key not in MOD_LEVELS or key=='!репорт': return False
     if raw.startswith(('!','/','+','-')): return True
     _,rest=moderation_match(raw)
     if key in _TARGET_MOD_COMMANDS:
-        return bool(has_reply or (rest and (NAME.fullmatch(rest.split()[0]) or (key=='!розбан' and rest.isdigit()))))
-    # Do not mistake ordinary sentences starting with "правила", "інфо", etc. for commands.
-    return not rest
+        # Bare verbs and moderation words are often ordinary conversation,
+        # even in replies. Require a clear target or command-shaped argument.
+        return bool((rest and (NAME.fullmatch(rest.split()[0]) or (key=='!розбан' and rest.isdigit()))) or
+                    (has_reply and (not rest or (key in ('!мут','!бан') and re.match(r'^\d',rest)))))
+    # Public information words are not administration actions without a prefix.
+    return MOD_LEVELS[key]>0 and not rest
 
 def rights_notice_callback(data):
     return (data or '').startswith(('gamepick:','mafm:','mafcfg:','maft:','mafinvite:',
-        'td:','words:','wa:','nhist:','ncall:','jstats:','joininfo:','guardstats:','aiset:','channelact:'))
+        'td:','words:','wa:','nhist:','jstats:','joininfo:','guardstats:','aiset:','channelact:'))
 
 async def bot_rights_error(bot,chat,key):
     try:
@@ -451,6 +491,7 @@ async def command_gate(handler,event,data):
             if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception:
+        logging.warning('Nebulla command permission check unavailable chat=%s command=%s',event.chat.id,key,exc_info=True)
         if quiet or not notify: return
         return await event.reply('Не вдалося перевірити права.')
     if key in MOD_LEVELS:

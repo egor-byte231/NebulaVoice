@@ -116,6 +116,83 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
             rank.return_value=4
             self.assertFalse(await scope['ai_settings_actor_allowed'](bot,-42,user,'__command_permissions__'))
 
+    async def test_internal_rank_does_not_query_telegram_admin_status(self):
+        l=self.levels
+        with sqlite3.connect('state.db') as db:
+            l.schema(db)
+            db.execute('INSERT INTO nebulla_admin_levels VALUES(-42,10,2,0)')
+            db.execute('INSERT INTO nebulla_admin_levels VALUES(-42,11,3,0)')
+            db.execute('INSERT INTO nebulla_chat_owner VALUES(-42,99)')
+        bot=Obj(id=1,get_chat_member=AsyncMock(side_effect=RuntimeError('Telegram unavailable')),
+                get_chat_administrators=AsyncMock(side_effect=RuntimeError('Telegram unavailable')))
+        self.assertEqual(await l.user_level(bot,-42,10),2)
+        self.assertEqual(await l.user_level(bot,-42,11),3)
+        self.assertEqual(await l.user_level(bot,-42,12),0)
+        self.assertEqual(await l.user_level(bot,-43,12),0)
+        self.assertTrue(await l.group_permission(bot,-42,11,'калл'))
+        self.assertFalse(await l.group_permission(bot,-42,10,'калл'))
+        bot.get_chat_member.assert_not_awaited()
+        bot.get_chat_administrators.assert_not_awaited()
+        # A recorded owner's automatic rank is not granted if ownership cannot
+        # be confirmed, even if a stale database still names them owner.
+        with self.assertRaises(RuntimeError):
+            await l.user_level(bot,-42,99)
+        bot.get_chat_administrators.side_effect=None
+        bot.get_chat_administrators.return_value=[Obj(user=Obj(id=100),status='creator')]
+        self.assertEqual(await l.user_level(bot,-42,99),0)
+        self.assertEqual(await l.user_level(bot,-42,100),5)
+
+    async def test_call_low_rank_has_specific_denial_and_missing_bot_rights_stay_silent(self):
+        l=self.levels
+        with sqlite3.connect('state.db') as db:
+            l.schema(db)
+            db.execute('INSERT INTO nebulla_admin_levels VALUES(-42,10,2,0)')
+            db.execute('INSERT INTO nebulla_admin_levels VALUES(-42,11,3,0)')
+            db.execute('INSERT INTO nebulla_chat_owner VALUES(-42,99)')
+        bot=Obj(id=1,get_chat_member=AsyncMock(return_value=Obj(status='administrator')),
+                get_chat_administrators=AsyncMock(side_effect=RuntimeError('unavailable')))
+        msg=Obj(chat=Obj(id=-42,type='supergroup'),bot=bot,from_user=Obj(id=10),sender_chat=None,
+                reply=AsyncMock(),reply_to_message=None,text='Калл хто в пд')
+        handler=AsyncMock()
+        await l.command_gate(handler,msg,{})
+        msg.reply.assert_awaited_once_with('⛔ Потрібен рівень 3 або вище.')
+        handler.assert_not_awaited()
+        msg.reply.reset_mock()
+        msg.from_user.id=11
+        await l.command_gate(handler,msg,{})
+        handler.assert_awaited_once()
+        msg.reply.assert_not_awaited()
+        bot.get_chat_administrators.assert_not_awaited()
+        self.assertTrue(all(c.args==(-42,bot.id) for c in bot.get_chat_member.await_args_list))
+        bot.get_chat_member.return_value=Obj(status='member')
+        for text in ('Калл хто в пд','!калл всіх','!заклик привіт','!стоп','рег','анрег 5','/social','!ігнор'):
+            msg.text=text
+            await l.command_gate(handler,msg,{})
+        msg.reply.assert_not_awaited()
+        self.assertEqual(handler.await_count,1)
+        bot.get_chat_member.side_effect=RuntimeError('unavailable')
+        msg.text='Калл хто в пд'
+        await l.command_gate(handler,msg,{})
+        msg.reply.assert_not_awaited()
+        self.assertEqual(handler.await_count,1)
+
+    async def test_direct_call_and_public_report_are_silent_without_bot_admin(self):
+        scope=dict(logging=logging,settings=Mock(),message_allowed=AsyncMock())
+        run_call=extract('nebulla_call.py','run_call',scope)
+        bot=Obj(id=1,get_chat_member=AsyncMock(return_value=Obj(status='member')))
+        message=Obj(chat=Obj(id=-42,type='supergroup'),from_user=Obj(id=10,is_bot=False),
+                    sender_chat=None,bot=bot,reply=AsyncMock(),text='/report')
+        await run_call(message,'hello',None)
+        bot.get_chat_member.side_effect=RuntimeError('Telegram unavailable')
+        await run_call(message,'hello',None)
+        message.reply.assert_not_awaited()
+        scope['settings'].assert_not_called()
+        scope['message_allowed'].assert_not_awaited()
+        inspect_scope=dict(smartmod_rights_error=AsyncMock(return_value='missing'))
+        inspect=extract('smart_moderation.py','inspect',inspect_scope)
+        self.assertTrue(await inspect(Obj(bot=bot),message))
+        message.reply.assert_not_awaited()
+
     async def test_missing_bot_rights_only_for_games_and_admin_commands(self):
         l=self.levels
         bot=Obj(id=1,get_chat_member=AsyncMock(return_value=Obj(status='member')))
@@ -125,7 +202,7 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
         mod=ModuleType('nebulla_test_moderation')
         mod.handle=AsyncMock()
         with patch.dict('sys.modules',{'nebulla_test_moderation':mod}):
-            for text in ('шлюб','!ігнор','/social','бан був учора','мут це покарання','правила написали'):
+            for text in ('шлюб','!ігнор','/social','бан був учора','мут це покарання','правила написали','Калл кто в пд','!калл всіх','!заклик привіт','!стоп','рег','анрег 5'):
                 msg.text=text
                 await l.command_gate(handler,msg,{})
             msg.reply.assert_not_awaited()
@@ -148,13 +225,13 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
         class CallbackQuery(Obj): pass
         lookup=AsyncMock(return_value=(False,'missing'))
         scope=dict(Message=Message,CallbackQuery=CallbackQuery,nebulla_group_rights_details=lookup,
-                   GROUP_RIGHTS_NOTICE='missing',re=re)
+                   GROUP_RIGHTS_NOTICE='missing',re=re,_channel_actions={'call':(0,None,'call')})
         gate=extract('main.py','group_feature_gate',scope)
         chat=Obj(id=-42,type='supergroup')
         msg=Message(chat=chat,text='шлюб',reply=AsyncMock(),reply_to_message=None,new_chat_members=None,
                     left_chat_member=None,migrate_to_chat_id=None,migrate_from_chat_id=None,successful_payment=None)
         handler=AsyncMock()
-        for text in ('шлюб','!ігнор','Привіт','звичайне повідомлення'):
+        for text in ('шлюб','!ігнор','Привіт','звичайне повідомлення','Калл кто в пд','!калл всіх','!заклик привіт','!стоп','рег','анрег 5'):
             msg.text=text
             await gate(handler,msg,{})
         msg.reply.assert_not_awaited()
@@ -166,6 +243,11 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
         query=CallbackQuery(message=msg,data='rp:123',answer=AsyncMock())
         await gate(handler,query,{})
         query.answer.assert_awaited_once_with()
+        for callback in ('ncall:pin','channelact:call'):
+            query.answer.reset_mock()
+            query.data=callback
+            await gate(handler,query,{})
+            query.answer.assert_awaited_once_with()
         query.answer.reset_mock()
         query.data='gamepick:mafia:1'
         await gate(handler,query,{})

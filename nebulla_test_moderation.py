@@ -223,6 +223,13 @@ async def short_punishment_monitor(bot):
 
 async def fast_checks(message, db, key, rest):
     chat, bot, actor_id = message.chat.id, message.bot, message.from_user.id
+    required=max(minimum_level(key),command_levels(chat)[key])
+    if required==DISABLED_LEVEL: return None
+    recorded_owner=db.execute('SELECT user_id FROM nebulla_chat_owner WHERE chat=?',(chat,)).fetchone()
+    if recorded_owner and recorded_owner[0]!=actor_id and stored(db,actor_id,chat)<required:
+        raise ValueError(f'⛔ Потрібен рівень {required} або вище.')
+    # The remaining live checks protect the target and current owner during
+    # a real Telegram sanction; they do not assign internal admin ranks.
     actor_task = asyncio.create_task(bot.get_chat_member(chat, actor_id))
 
     async def lookup():

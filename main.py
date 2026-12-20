@@ -972,6 +972,10 @@ async def group_feature_gate(handler,event,data):
         return await handler(event,data)
     from nebulla_admin_levels import rights_notice_command, rights_notice_callback
     if isinstance(event,CallbackQuery):
+        if (event.data or '').startswith('channelact:'):
+            entry=_channel_actions.get(event.data.split(':',1)[1])
+            if entry and entry[2]=='call':
+                return await event.answer()
         if not rights_notice_callback(event.data):
             return await event.answer()
         if notice==GROUP_RIGHTS_NOTICE:
@@ -7198,7 +7202,7 @@ async def member_profile_rich_send(m, plain, rich, chart):
 @dp.message(F.chat.type.in_({'group','supergroup'}),F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('хто ти','кто ты','хто я','кто я')))
 async def member_profile_command(m:Message):
     from zoneinfo import ZoneInfo
-    from nebulla_admin_levels import schema, effective_level
+    from nebulla_admin_levels import schema, internal_level_record
     from nebulla_social import message_schema
     own=' '.join((m.text or '').strip().casefold().lstrip('!').split()) in ('хто я','кто я')
     target=m if own else m.reply_to_message
@@ -7223,12 +7227,13 @@ async def member_profile_command(m:Message):
     join_label=date_label(exact) if exact else 'невідомо'
     if not exact and roster and roster[1]:
         join_label='невідомо (перший запис '+date_label(roster[1])+')'
+    rank,recorded_owner=internal_level_record(chat,uid)
+    level=str(5 if recorded_owner==uid else rank)+'/5'
     try:
         member=await m.bot.get_chat_member(chat,uid)
-        level=str(effective_level(db,member,chat))+'/5'
         role={'creator':'Власник','administrator':'Адміністратор','member':'Учасник','restricted':'Обмежений учасник','left':'Вийшов','kicked':'Заблокований'}.get(str(getattr(member.status,'value',member.status)),'Невідомо')
     except TelegramAPIError:
-        level=role='невідомо'
+        role='невідомо'
     db.execute('CREATE TABLE IF NOT EXISTS nebulla_mod_warn(chat INTEGER,uid INTEGER,n INTEGER,PRIMARY KEY(chat,uid))')
     warn=db.execute('SELECT n FROM nebulla_mod_warn WHERE chat=? AND uid=?',(chat,uid)).fetchone()
     name=profile_link(uid,user.full_name,user.username or "")
@@ -11002,6 +11007,8 @@ async def main():
     db.commit()
     logging.info('Local SQLite mode; cloud text worker disabled')
     tasks=[asyncio.create_task(worker(i)) for i in range(40)]
+    from nebulla_admin_levels import owner_registry_worker
+    tasks.append(asyncio.create_task(owner_registry_worker(bot)))
     from nebulla_call import cleanup_worker
     tasks.append(asyncio.create_task(cleanup_worker(bot, db)))
     tasks.append(asyncio.create_task(history_capture_worker()))

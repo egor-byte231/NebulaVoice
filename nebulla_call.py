@@ -171,9 +171,18 @@ def call_error(stage, exc):
 async def run_call(message, text, db):
     if message.chat.type not in ("group", "supergroup"):
         return
-    if not await message_allowed(message,settings(db,message.chat.id)["access"]):
-        return
     chat_id = message.chat.id
+    # Called directly as well as through the shared command middleware.
+    # A missing bot permission must not result in a group warning.
+    try:
+        member = await message.bot.get_chat_member(chat_id, message.bot.id)
+    except Exception:
+        logging.info('Call skipped: bot rights unavailable chat=%s',chat_id)
+        return
+    if member.status not in ("administrator", "creator"):
+        return
+    if not await message_allowed(message,settings(db,chat_id)["access"]):
+        return
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
     cfg = settings(db, chat_id)
@@ -194,20 +203,10 @@ async def run_call(message, text, db):
                            (chat_id,run_id))
         await report_call(message,status,count,target,batches,errors,time.monotonic()-began,
                           optout_count,message_ids,stats)
-    try:
-        member = await message.bot.get_chat_member(chat_id, message.bot.id)
-    except Exception as exc:
-        errors.append(call_error("Перевірка прав бота",exc))
-        await report()
-        return await message.reply("⚠️ Не вдалося перевірити права бота. Перевірте налаштування групи.")
-    if member.status not in ("administrator", "creator"):
-        errors.append("Перевірка прав: бот не є адміністратором групи.")
-        await report()
-        return await message.reply("⚠️ Для закликів Nebulla потрібні права адміністратора групи. Надайте їх і повторіть команду.")
     if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
         errors.append("Перевірка прав: відсутнє право закріплення повідомлень.")
         await report()
-        return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
+        return
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
     schema(db)
