@@ -189,6 +189,17 @@ MOD_LEVELS = {
     '!змінити правила':4,'!статистика адмінів':5,'!журнал':5,
 }
 COMMAND_LEVELS.update(MOD_LEVELS)
+DISABLED_LEVEL = 6  # A command state, never an administrator rank.
+DISABLABLE_COMMANDS = frozenset({'!мут','!бан','варн','!розмут','!розбан','-варн'})
+DISABLED_MESSAGE = '⛔ Цю команду вимкнено в налаштуваннях чату.'
+
+def valid_command_level(key,value):
+    return type(value) is int and (minimum_level(key)<=value<=5 or
+        (key in DISABLABLE_COMMANDS and value==DISABLED_LEVEL))
+
+def command_level_label(value):
+    return 'Вимкнено' if value==DISABLED_LEVEL else str(value)
+
 def minimum_level(key):
     if key in ('+адмін','-адмін'): return 1
     if key in MOD_LEVELS and MOD_LEVELS[key]>0: return 1
@@ -218,11 +229,27 @@ def command_defaults():
     from nebulla_rp import ACTIONS
     return {**COMMAND_LEVELS, **{row[0]:0 for row in ACTIONS}}
 
+_COMMAND_LEVEL_SCHEMA = 'CREATE TABLE IF NOT EXISTS nebulla_command_levels(chat INTEGER,command TEXT,level INTEGER CHECK(level BETWEEN 0 AND 6),PRIMARY KEY(chat,command))'
+
+def command_level_schema(db):
+    db.execute(_COMMAND_LEVEL_SCHEMA)
+    sql=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='nebulla_command_levels'").fetchone()[0]
+    if 'BETWEEN 0 AND 5' in sql:
+        # Preserve every existing per-chat permission while widening the constraint.
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            sql=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='nebulla_command_levels'").fetchone()[0]
+            if 'BETWEEN 0 AND 5' in sql:
+                db.execute('ALTER TABLE nebulla_command_levels RENAME TO nebulla_command_levels_old')
+                db.execute(_COMMAND_LEVEL_SCHEMA)
+                db.execute('INSERT INTO nebulla_command_levels SELECT chat,command,level FROM nebulla_command_levels_old')
+                db.execute('DROP TABLE nebulla_command_levels_old')
+
 def command_levels(chat):
     if not enabled(chat): raise ValueError('Недоступно.')
     defaults=command_defaults()
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
-        db.execute('CREATE TABLE IF NOT EXISTS nebulla_command_levels(chat INTEGER,command TEXT,level INTEGER CHECK(level BETWEEN 0 AND 5),PRIMARY KEY(chat,command))')
+        command_level_schema(db)
         defaults.update({('варн' if k=='+варн' else k):v for k,v in db.execute('SELECT command,level FROM nebulla_command_levels WHERE chat=?',(chat,)) if k in defaults or k=='+варн'})
     return defaults
 
@@ -232,7 +259,7 @@ def set_command_levels(uid,changes,chat):
     if not isinstance(changes,dict) or len(changes)>len(defaults):
         raise ValueError('Некоректний список змін.')
     for key,value in changes.items():
-        if key not in defaults or type(value) is not int or not minimum_level(key)<=value<=5:
+        if key not in defaults or not valid_command_level(key,value):
             raise ValueError('Некоректна команда або рівень: '+str(key))
     command_levels(chat)
     with closing(sqlite3.connect('state.db',timeout=5)) as db:
@@ -298,7 +325,7 @@ async def group_permission(bot,chat,uid,command=None,minimum=1,owner_only=False)
                 return (await bot.get_chat_member(chat,uid)).status=='creator'
             rank=await user_level(bot,chat,uid)
             required=command_levels(chat).get(command,minimum) if command else minimum
-            return rank >= (5 if owner_only else required)
+            return rank >= required  # DISABLED_LEVEL is above every possible rank.
         member=await bot.get_chat_member(chat,uid)
         return member.status=='creator' if owner_only else member.status in ('creator','administrator')
     except Exception:
@@ -376,6 +403,8 @@ async def command_gate(handler,event,data):
     quiet=quiet_social_text(event.text)
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
+        if required==DISABLED_LEVEL:
+            return await event.reply(DISABLED_MESSAGE)
         if required and (event.sender_chat or not event.from_user or await user_level(event.bot,event.chat.id,event.from_user.id)<required):
             if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')

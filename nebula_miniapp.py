@@ -548,7 +548,7 @@ class MiniApp:
             if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
-        from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants
+        from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants, DISABLABLE_COMMANDS, DISABLED_LEVEL, chat_lock
         if action in ('punishment_defaults','punishment_defaults_save'):
             if readonly or not enabled(chat): raise web.HTTPForbidden()
             from nebulla_test_moderation import punishment_defaults, set_punishment_defaults
@@ -568,10 +568,12 @@ class MiniApp:
             if action!='command_levels':
                 try:
                     changes=payload.get('changes') if action=='command_levels_save' else {payload.get('key'):payload.get('value')}
-                    set_command_levels(uid,changes,chat)
+                    async with chat_lock(chat):
+                        if not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
+                        set_command_levels(uid,changes,chat)
                 except (ValueError,TypeError) as exc: return web.json_response({'error':str(exc)},status=400)
             defaults=command_defaults()
-            return web.json_response({'levels':command_levels(chat),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults}})
+            return web.json_response({'levels':command_levels(chat),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults},'disablable':sorted(DISABLABLE_COMMANDS),'disabled_level':DISABLED_LEVEL})
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')

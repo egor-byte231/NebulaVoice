@@ -9,6 +9,7 @@ from pathlib import Path
 CONFIG = {
     'chat_manager_options': 'chat',
     'chat_manager_disabled': 'chat',
+    'nebulla_command_levels': 'chat',
     'chat_manager_log': 'chat',
     'text_groups': 'chat',
     'text_disabled': 'chat',
