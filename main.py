@@ -5646,101 +5646,33 @@ async def audio_has_speech(path):
         logging.warning('Speech detection unavailable',exc_info=True)
         return None
 
-azure_video_slots=asyncio.Semaphore(8)
+azure_video_slots=asyncio.Semaphore(2)
 async def azure_video(m,status,url):
     if not enabled(): return await mark_disabled(status)
-    from aiogram.types import FSInputFile, ReplyParameters
+    from aiogram.types import ReplyParameters
+    from nebulla_link_video import download_link_video, send_link_video
     async with azure_video_slots:
         try:
             reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
             target={'chat_id':m.chat.id,'reply_parameters':reply}
-            if m.is_topic_message and m.message_thread_id is not None: target['message_thread_id']=m.message_thread_id
-            with tempfile.TemporaryDirectory() as folder:
-                downloader=str(Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp') if (Path(__file__).resolve().parent / '.venv' / 'bin' / 'yt-dlp').is_file() else 'yt-dlp'
-                args=[downloader,'--ignore-config','--no-playlist','--max-filesize','25M','--socket-timeout','15','--match-filter','duration <= 300']
-                # Use the configured browser session for ordinary YouTube authentication.
-                from urllib.parse import urlsplit
-                host=(urlsplit(url).hostname or '').lower()
-                if host in ('youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','youtu.be'):
-                    profile=os.getenv('YOUTUBE_FIREFOX_PROFILE','').strip()
-                    if profile:
-                        profile_path=Path(profile).expanduser().resolve()
-                        if not (profile_path/'cookies.sqlite').is_file():
-                            raise RuntimeError('YouTube Firefox profile unavailable')
-                        args+=['--cookies-from-browser',f'firefox:{profile_path}']
-                        logging.info('YouTube video authentication: configured Firefox profile')
-                args+=['-f','bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best','--merge-output-format','mp4','--remux-video','mp4']
-                args+=['-o',str(Path(folder)/'media.%(ext)s'),'--',url]
-                for attempt in range(3):
-                    try:
-                        proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
-                        try:
-                            _,err=await asyncio.wait_for(proc.communicate(),180)
-                            if proc.returncode:
-                                lines=err.decode(errors='replace').splitlines()
-                                detail=next((line for line in reversed(lines) if line.lstrip().startswith('ERROR:')), '\n'.join(lines[-3:]))
-                                raise RuntimeError(diag_safe(detail or f'yt-dlp exit code {proc.returncode}'))
-                        finally:
-                            if proc.returncode is None:
-                                proc.kill()
-                                await proc.wait()
-                        break
-                    except (RuntimeError, asyncio.TimeoutError) as exc:
-                        logging.warning('Media download attempt %s/3: %s',attempt+1,diag_safe(exc))
-                        if any(marker in str(exc).lower() for marker in ('drm protected','sign in to confirm','login_required','login required','private video','members-only','not available in your country')) or attempt==2: raise
-                        for partial in Path(folder).glob('media.*'):
-                            if partial.is_file(): partial.unlink()
-                        await asyncio.sleep(2**attempt)
-                files=list(Path(folder).glob('media.mp4'))
-                if len(files)!=1 or files[0].stat().st_size>25*1024*1024: raise ValueError('Media size or format')
-                reply=ReplyParameters(message_id=m.message_id,allow_sending_without_reply=True)
-                target={'chat_id':m.chat.id,'reply_parameters':reply}
-                if m.is_topic_message and m.message_thread_id is not None:
-                    target['message_thread_id']=m.message_thread_id
-                # Telegram may not extract a preview from some downloaded MP4 files.
-                # Upload a fresh JPEG thumbnail alongside the original video.
-                thumbnail=Path(folder)/'preview.jpg'
-                video_options={}
-                for offset in ('1','0'):
-                    try:
-                        thumbnail.unlink(missing_ok=True)
-                        thumb_proc=await asyncio.create_subprocess_exec(
-                            'ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y',
-                            '-ss',offset,'-i',str(files[0]),'-map','0:v:0','-an',
-                            '-frames:v','1','-vf','scale=320:320:force_original_aspect_ratio=decrease,setsar=1',
-                            '-c:v','mjpeg','-q:v','5','-threads','1',str(thumbnail),
-                            stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-                        try:
-                            code=await asyncio.wait_for(thumb_proc.wait(),15)
-                        finally:
-                            if thumb_proc.returncode is None:
-                                thumb_proc.kill()
-                                await thumb_proc.wait()
-                        if code==0 and thumbnail.is_file() and 0<thumbnail.stat().st_size<200000:
-                            video_options['thumbnail']=FSInputFile(thumbnail)
-                            logging.info('Video thumbnail generated: %s bytes',thumbnail.stat().st_size)
-                            break
-                    except (OSError,asyncio.TimeoutError):
-                        logging.warning('Video thumbnail generation failed at offset %s',offset)
-                if not video_options:
-                    logging.warning('Video thumbnail unavailable; sending original video')
-                try:
-                    await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**video_options,**target)
-                except TelegramBadRequest as exc:
-                    if not video_options or not any(word in str(exc).lower() for word in ('thumbnail','thumb','image_process_failed')):
-                        raise
-                    logging.warning('Telegram rejected video thumbnail; retrying without thumbnail')
-                    await bot.send_video(video=FSInputFile(files[0]),supports_streaming=True,**target)
-                try: await status.delete()
+            if m.is_topic_message and m.message_thread_id is not None:
+                target['message_thread_id']=m.message_thread_id
+            with tempfile.TemporaryDirectory(prefix='nebulla-link-video-') as folder:
+                path=await download_link_video(url,Path(folder),max_duration=300)
+                try: await status.edit_text('⏳ Готую та надсилаю відео…')
                 except Exception: pass
+                await send_link_video(bot,path,**target)
+            try: await status.delete()
+            except Exception: pass
         except Exception as e:
             logging.warning('Azure media failed: %s',diag_safe(e))
-            if 'drm protected' in str(e).lower():
+            detail=str(e).lower()
+            if 'drm protected' in detail:
                 return await status.edit_text('⚠️ Це медіа захищене DRM.')
-            if any(marker in str(e).lower() for marker in ('sign in to confirm','login_required','login required')):
-                return await status.edit_text('⚠️ YouTube вимагає авторизацію. Відкрий відео за оригінальним посиланням.')
-            if 'media size or format' in str(e).lower():
-                return await status.edit_text('⚠️ Відео перевищує 25 МБ або має непідтримуваний формат.')
+            if any(marker in detail for marker in ('sign in to confirm','login_required','login required','private video','members-only','not available in your country','copyright','age-restricted')):
+                return await status.edit_text('⚠️ Джерело обмежує доступ до відео. Відкрий оригінальне посилання.')
+            if 'media size or' in detail:
+                return await status.edit_text('⚠️ Відео перевищує ліміт Telegram у 2000 МБ, не поміщається на сервері або має непідтримуваний формат.')
             return await status.edit_text('⚠️ Не вдалося завантажити медіа.')
 
 async def process_voice_inner(m,status,failures,selected,local_media=None,local_duration=None):

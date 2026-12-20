@@ -8,13 +8,13 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import aiohttp
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from music_search import music_match_score, read_music_metadata, find_youtube_song, youtube_song_labels
-from nebulla_post_upload import stage, MAX_SIZE
+from nebulla_post_upload import MAX_SIZE
+from nebulla_link_video import download_link_video, send_link_video
 
 log = logging.getLogger('nebulla.music.clips')
 CLIP_SLOT = asyncio.Lock()
@@ -218,30 +218,30 @@ async def clip_callback(callback, db, owner_id):
                     meta = {'title':title,'performer':performer}
             canonical = ' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
             direct = authorized_video(query, canonical)
-            if direct:
+            vid = None if direct else await find_official_video(query,meta)
+            if not direct and not vid:
+                await status.edit_text('Не вдалося знайти відповідний офіційний кліп.')
+                return
+            url = direct or ('https://www.youtube.com/watch?v='+vid)
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text='▶️ Відкрити кліп',url=url)]])
+            try:
                 await status.edit_text('🎬 Завантажую кліп…')
                 with tempfile.TemporaryDirectory(prefix='nebulla-clip-') as folder:
-                    path = Path(folder)/'clip.mp4'
-                    size = await download_authorized(direct,path)
-                    entry = dict(path=path, directory=Path(folder), owner=owner_id,
-                                 kind='video', name='clip.mp4', size=size, optimize=True, busy=True)
-                    await stage(SimpleNamespace(bot=bot), entry)
-                    if entry.get('state') != 'ready':
-                        raise RuntimeError('Video staging failed')
-                    # The upload already appears in the owner's DM. For a group, copy it once.
-                    if chat != owner_id:
-                        await bot.copy_message(chat_id=chat, from_chat_id=owner_id, message_id=entry['mid'],
-                                               caption=canonical[:1024], parse_mode=None, **options)
-                await status.delete()
-                return
-            vid = await find_official_video(query,meta)
-            if vid:
-                keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                    text='▶️ Відкрити кліп',url='https://www.youtube.com/watch?v='+vid)]])
-                await status.edit_text('🎬 '+canonical+'\nЗнайдено кліп. Файл із дозволеного джерела недоступний; можна переглянути його за посиланням.',
+                    if direct:
+                        path = Path(folder)/'clip.mp4'
+                        await download_authorized(direct,path)
+                    else:
+                        path = await download_link_video(url,Path(folder))
+                    try: await status.edit_text('🎬 Готую та надсилаю кліп…')
+                    except Exception: pass
+                    await send_link_video(bot,path,chat,caption=canonical[:1024],**options)
+                try: await status.delete()
+                except Exception: pass
+            except Exception:
+                log.exception('Clip download or delivery failed')
+                await status.edit_text('🎬 '+canonical+'\nНе вдалося завантажити або надіслати кліп. Можна відкрити оригінал.',
                                        parse_mode=None,reply_markup=keyboard)
-            else:
-                await status.edit_text('Не вдалося знайти відповідний офіційний кліп.')
         except Exception:
             log.exception('Owner clip action failed')
             try:
