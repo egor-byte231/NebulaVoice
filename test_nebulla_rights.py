@@ -39,29 +39,30 @@ class Rights(unittest.IsolatedAsyncioTestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    async def test_plain_rp_denied_silently(self):
+    async def test_plain_rp_allowed_without_bot_admin(self):
         for text in ('Привет','Доброе утро','Добрий ранок','Привіт','Дякую','Спасибо','Добраніч'):
             self.m.text=text
             for target in (None,Obj()):
                 self.m.reply_to_message=target
                 await levels.command_gate(self.handler,self.m,{})
-        self.handler.assert_not_awaited()
+        self.assertEqual(self.handler.await_count,14)
         self.m.reply.assert_not_awaited()
+        self.bot.get_chat_member.assert_not_awaited()
 
     async def test_explicit_and_public_access(self):
         for text in ('!привіт','обнять @someuser','/game'):
             self.m.text=text
             await levels.command_gate(self.handler,self.m,{})
-        self.handler.assert_not_awaited()
+        self.assertEqual(self.handler.await_count,2)
         self.assertEqual(self.m.reply.await_count,1)
-        for text in ('/help','хто я','просто текст'):
+        for text in ('/help','хто я','просто текст','/social','зп','баланс','!рп'):
             self.m.text=text
             await levels.command_gate(self.handler,self.m,{})
-        self.assertEqual(self.handler.await_count,3)
+        self.assertEqual(self.handler.await_count,9)
         self.bot.get_chat_member.return_value=Obj(status='administrator')
         self.m.text='Привет'
         await levels.command_gate(self.handler,self.m,{})
-        self.assertEqual(self.handler.await_count,4)
+        self.assertEqual(self.handler.await_count,10)
 
     async def test_partial_permissions_inner_gate(self):
         m=Message.model_validate(dict(message_id=3,date=1,chat=dict(id=-42,type='supergroup'),text='Доброе утро'))
@@ -74,6 +75,21 @@ class Rights(unittest.IsolatedAsyncioTestCase):
             lookup.return_value=(True,'')
             await gate(self.handler,m,{})
             self.handler.assert_awaited_once()
+
+    async def test_public_social_rp_and_music_clip_inner_gate(self):
+        gate=self.main.group_feature_gate
+        lookup=AsyncMock(return_value=(False,'missing'))
+        m=Message.model_validate(dict(message_id=3,date=1,chat=dict(id=-42,type='supergroup'),text='/social'))
+        with patch.dict(gate.__globals__,nebulla_group_rights_details=lookup):
+            for name,module in (('social_webapp_command','main'),('social_group_money','main'),('rp_message','nebulla_rp'),
+                                ('marriage_message','nebulla_rp'),('adopt','nebulla_rp')):
+                await gate(self.handler,m,{'handler':Obj(callback=Obj(__name__=name,__module__=module))})
+            for prefix in ('musicclip:','rp:','mar:','adopt:'):
+                event=CallbackQuery.model_validate(dict(id='1',from_user=dict(id=22,is_bot=False,first_name='Test'),
+                         chat_instance='x',message=m.model_dump(),data=prefix+'1'))
+                await gate(self.handler,event,{})
+            self.assertEqual(self.handler.await_count,9)
+            lookup.assert_not_awaited()
 
     async def test_settings_and_restrictions(self):
         self.m.text='!налаштування чату'

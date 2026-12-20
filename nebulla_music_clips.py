@@ -213,11 +213,18 @@ async def clip_callback(callback, db):
                     options['message_thread_id'] = message.message_thread_id
             bot = callback.bot
             if options.get('reply_parameters'):
+                # Respond before downloading, even when Telegram refuses a
+                # normal send because the bot is restricted in this group.
+                try:
+                    status = await asyncio.wait_for(bot.send_message(chat, '🎬 Шукаю кліп…', **options),timeout=5)
+                except Exception as exc:
+                    log.warning('Clip status delivery failed chat=%s type=%s',chat,type(exc).__name__)
+                    await callback.answer('Не можу надіслати повідомлення в цей чат. Перевір дозволи надсилання повідомлень.',show_alert=True)
+                    return
                 await callback.answer('Шукаю кліп…')
-                status = await bot.send_message(chat, '🎬 Шукаю кліп…', **options)
             else:
                 try:
-                    status=await bot.send_message(user_id,'🎬 Шукаю кліп…')
+                    status=await asyncio.wait_for(bot.send_message(user_id,'🎬 Шукаю кліп…'),timeout=5)
                 except Exception:
                     await callback.answer('Відкрий особистий чат із Nebulla та натисни /start, щоб отримати кліп.',show_alert=True)
                     return

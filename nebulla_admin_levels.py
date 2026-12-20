@@ -398,7 +398,15 @@ def command_key(raw):
     return None
 
 # Preserve public functions that do not need Telegram administrator rights.
-NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я','рег','анрег'}
+NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я','рег','анрег','/social','зп','баланс','!рп','!ігнор рп','!зняти ігнор рп',
+              'шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'}
+
+def needs_bot_admin(key):
+    if key in NO_BOT_ADMIN:
+        return False
+    from nebulla_rp import ACTIONS
+    return not any(key==row[0] for row in ACTIONS)
+
 def quiet_social_text(text):
     """Bare RP phrases can be ordinary conversation, even in a reply."""
     from nebulla_rp import ALIASES
@@ -485,7 +493,7 @@ async def command_gate(handler,event,data):
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
         if required==DISABLED_LEVEL:
             return  # Disabled commands are silently ignored.
-        if key not in NO_BOT_ADMIN:
+        if needs_bot_admin(key):
             error=await bot_rights_error(event.bot,event.chat.id,key)
             if error:
                 if not notify: return

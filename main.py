@@ -956,8 +956,14 @@ async def group_feature_gate(handler,event,data):
     if isinstance(event,Message):
         if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id or event.migrate_from_chat_id or event.successful_payment:
             return await handler(event,data)
-        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','group_ai_control','premium_offer','music_webapp_command','member_profile_command') or module in ('music_playlists','music_karaoke','nebulla_recognition') or (module=='watermark_detector' and name=='launch'):
+        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','social_webapp_command','social_group_money','group_ai_control','premium_offer','music_webapp_command','member_profile_command') or module in ('music_playlists','music_karaoke','nebulla_recognition') or (module=='watermark_detector' and name=='launch'):
             return await handler(event,data)
+        if module=='nebulla_rp' and name in ('rp_message','marriage_message','marriage_date','adopt'):
+            # Sending RP actions and managing one's own family do not require
+            # bot moderation powers. Keep group-wide RP controls privileged.
+            raw=' '.join((event.text or '').casefold().lstrip('!').split())
+            if raw not in ('вимкнути рп','увімкнути рп'):
+                return await handler(event,data)
         if name=='text_message':
             raw=(event.text or '').strip()
             # Registering/opt-out changes only the sender's local preference.
@@ -970,7 +976,7 @@ async def group_feature_gate(handler,event,data):
                 keys=entry[5].keys() if entry[3]=='__batch__' else (entry[3],)
                 if all(k in _AI_NO_BOT_ADMIN for k in keys):
                     return await handler(event,data)
-        if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait','socialtop:','quota_premium')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+        if (event.data or '').startswith(('helpnav:','med:','mpl:','rec_dl:','inline_wait','socialtop:','quota_premium','musicclip:','rp:','mar:','adopt:')) or module in ('music_playlists','music_karaoke','nebulla_recognition'):
             return await handler(event,data)
     ok,notice=await nebulla_group_rights_details(msg.chat.id,force=True)
     if ok:

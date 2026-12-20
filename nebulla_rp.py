@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
+from contextlib import closing
 from aiogram import F
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 
@@ -396,6 +397,36 @@ def link(uid,name,*,notify=False):
     return profile_link(uid,name,notify=notify)
 marriage_service=None
 
+def recent_group_rp_target(chat,username,path='state.db'):
+    """Only use a uniquely observed current-group member on Telegram lookup failure."""
+    try:
+        with closing(sqlite3.connect(path,timeout=1)) as conn:
+            rows=conn.execute("""SELECT user_id,name FROM group_roster
+                WHERE chat=? AND lower(username)=? AND present=1 AND last_seen>=?
+                LIMIT 2""",(chat,username.lower(),time.time()-7*86400)).fetchall()
+            return rows[0] if len(rows)==1 else None
+    except sqlite3.Error:
+        return None
+
+async def resolve_rp_username(bot,chat,username):
+    with db() as c:
+        rows=c.execute('SELECT id,name FROM users WHERE username=?',(username.lower(),)).fetchall()
+    local=recent_group_rp_target(chat,username)
+    candidate=local or (rows[0] if len(rows)==1 else None)
+    if not candidate:
+        return None
+    try:
+        member=await bot.get_chat_member(chat,candidate[0])
+    except Exception:
+        # getChatMember for another user is not guaranteed for non-admin bots.
+        # Never use an unrelated global RP user as the fallback.
+        return local
+    if member.status in ('left','kicked') or (member.status=='restricted' and not getattr(member,'is_member',False)):
+        return None
+    if (member.user.username or '').lower()==username.lower():
+        return (member.user.id,member.user.full_name)
+    return None
+
 def install(dp):
     cooldown={}
     async def owned_photo(uid,name):
@@ -691,7 +722,6 @@ def install(dp):
             if raw in ('!ігнор рп','!зняти ігнор рп'):
                 put('ignore:'+str(u.id),int(raw=='!ігнор рп'))
                 return await m.answer('Налаштування збережено.')
-            member=await m.bot.get_chat_member(m.chat.id,u.id)
             from nebulla_admin_levels import group_permission
             if not await group_permission(m.bot,m.chat.id,u.id,minimum=5): return await m.answer('Лише адміністратор.')
             put('disabled:'+str(m.chat.id),int(raw=='!вимкнути рп'))
@@ -704,14 +734,7 @@ def install(dp):
         i=ALIASES[match.group(1)]
         target=None
         if match.group(2):
-            with db() as c:
-                rows=c.execute('SELECT id,name FROM users WHERE username=?',(match.group(2)[1:],)).fetchall()
-            if len(rows)==1:
-                try:
-                    member=await m.bot.get_chat_member(m.chat.id,rows[0][0])
-                    if member.status not in ('left','kicked') and (member.user.username or '').lower()==match.group(2)[1:]:
-                        target=(member.user.id,member.user.full_name)
-                except Exception: pass
+            target=await resolve_rp_username(m.bot,m.chat.id,match.group(2)[1:])
         elif m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.sender_chat:
             v=m.reply_to_message.from_user
             target=(v.id,v.full_name)
