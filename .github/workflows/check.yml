@@ -14,6 +14,7 @@ jobs:
       - run: python -m unittest -v test_nebulla_text_providers.py
       - run: python -m unittest -v test_nebulla_text_stats.py
       - run: python -m unittest -v test_nebulla_text_diagnostics.py
+      - run: python -m unittest -v test_silent_add.py
       - run: node test_nebulla_maps_ui.js
       - run: node test_nebulla_owner_text_ui.js
       - name: Offline smoke tests

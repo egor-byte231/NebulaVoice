@@ -402,6 +402,9 @@ async def chat_manager_moderation(handler,event,data):
 
 @dp.message(F.chat.type.in_({'group','supergroup'}), F.new_chat_members)
 async def chat_manager_welcome(m):
+    if (m.from_user and any(user.id==m.bot.id for user in m.new_chat_members or [])
+            and silent_add_enabled(m.from_user.id)):
+        return
     from nebulla_chat_flags import option
     if not option(m.chat.id,'welcome_enabled',1): return
     template=option(m.chat.id,'welcome_text','')
@@ -1040,8 +1043,7 @@ async def server_status(m:Message):
     await rich_stats_send(m,await server_status_text(),reply=True)
 
 def silent_add_allowed(user_id):
-    extra_ids=os.getenv('NEBULA_SILENT_ADD_USER_IDS','').replace(',',' ').split()
-    return user_id in (1015195089,7804222921) or str(user_id) in extra_ids
+    return user_id in (OWNER,7804222921)
 
 def silent_add_enabled(user_id):
     if not silent_add_allowed(user_id):
@@ -1049,20 +1051,23 @@ def silent_add_enabled(user_id):
     db.execute('CREATE TABLE IF NOT EXISTS silent_add_users (user_id INTEGER PRIMARY KEY)')
     return db.execute('SELECT 1 FROM silent_add_users WHERE user_id=?',(user_id,)).fetchone() is not None
 
-def silent_add_keyboard(user_id):
+def silent_add_button(user_id, context='settings'):
     active=silent_add_enabled(user_id)
-    label='🤫 Тихий режим увімкнено · вимкнути' if active else '🤫 Увімкнути тихий режим'
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=label,callback_data='quiet_add:off' if active else 'quiet_add:on')
-    ]])
+    label='🤫 Тихий режим увімкнено · вимкнути' if active else '🤫 Додати у тихому режимі'
+    prefix='quiet_add:help:' if context=='help' else 'quiet_add:'
+    return InlineKeyboardButton(text=label,callback_data=prefix+('off' if active else 'on'))
 
-@dp.callback_query(F.data.in_({'quiet_add:on','quiet_add:off'}))
+def silent_add_keyboard(user_id):
+    rows=[[silent_add_button(user_id)]] if silent_add_allowed(user_id) else []
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+@dp.callback_query(F.data.in_({'quiet_add:on','quiet_add:off','quiet_add:help:on','quiet_add:help:off'}))
 async def silent_add_toggle(c:CallbackQuery):
     user_id=c.from_user.id
     chat=getattr(c.message,'chat',None)
     if not silent_add_allowed(user_id) or not chat or chat.type!='private' or chat.id!=user_id:
-        return await c.answer('Ця кнопка недоступна.',show_alert=True)
-    active=c.data=='quiet_add:on'
+        return await c.answer()
+    active=c.data.rsplit(':',1)[-1]=='on'
     previous=silent_add_enabled(user_id)
     if previous!=active:
         with db:
@@ -1070,9 +1075,16 @@ async def silent_add_toggle(c:CallbackQuery):
                 db.execute('INSERT OR IGNORE INTO silent_add_users VALUES (?)',(user_id,))
             else:
                 db.execute('DELETE FROM silent_add_users WHERE user_id=?',(user_id,))
-    await c.answer('Тихий режим увімкнено' if active else 'Тихий режим вимкнено')
-    if previous!=active:
-        await c.message.edit_reply_markup(reply_markup=silent_add_keyboard(user_id))
+    await c.answer('Тихий режим увімкнено. Тепер додай бота в групу.' if active else 'Тихий режим вимкнено')
+    if c.data.startswith('quiet_add:help:'):
+        _,keyboard=help_view('root',False,user_id,chat_id=chat.id)
+    else:
+        keyboard=silent_add_keyboard(user_id)
+    try:
+        # Keep the entire /help menu, even when toggling from a stale button.
+        await c.message.edit_reply_markup(reply_markup=keyboard)
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower(): raise
 
 @dp.message(Command('quiet_add'), F.chat.type=='private', lambda m: m.from_user and silent_add_allowed(m.from_user.id))
 async def private_silent_add_settings(m:Message):
@@ -1135,6 +1147,8 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         url='https://nebulla-mafia.duckdns.org/' + ('#'+section if section else '')
     if page=='root' or page=='games' or page in GAMES or page in HELP_LINKS:
         rows.append([InlineKeyboardButton(text='📖 Документація',url=url)])
+    if page=='root' and admin_chat is None and chat_id==user_id and user_id>0 and silent_add_allowed(user_id):
+        rows.append([silent_add_button(user_id,'help')])
     if page=='mini' and miniapp.username:
         context=f'g{abs(chat_id)}' if chat_id is not None and chat_id<0 else 'private'
         rows.append([InlineKeyboardButton(text='🚀 Відкрити Mini App',url=miniapp.link(context, user_id))])
@@ -1285,6 +1299,8 @@ async def music_private_open(m, launch=''):
 async def start(m:Message):
     global question_pending
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: question_pending=None
+    if m.chat.type in ('group','supergroup') and m.from_user and silent_add_enabled(m.from_user.id):
+        return
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
     if m.chat.type=='private' and len(parts)==2 and parts[1].startswith('maps_'):
@@ -1313,8 +1329,6 @@ async def start(m:Message):
             return await m.answer('Вхід підтверджено. Повернися до браузера.' if changed else 'Запит недійсний або вже підтверджений.')
         except sqlite3.Error:
             return await m.answer('Запит недійсний. Почни вхід у браузері ще раз.')
-    if m.chat.type in ('group','supergroup') and len(parts)==2 and parts[1].startswith('quiet_'):
-        return
     if m.chat.type=='private' and len(parts)==2 and re.fullmatch(r'b[0-9]+_g[0-9]+_[0-9a-f]+',parts[1]):
         try:
             result=await miniapp.redeem_start(m,parts[1])
@@ -1341,25 +1355,37 @@ def publication_membership(chat,present):
 
 @dp.my_chat_member()
 async def joined(event:ChatMemberUpdated):
-    if event.chat.type in ('group','supergroup'):
-        publication_membership(event.chat.id,publication_present(event.new_chat_member))
-        _group_rights_cache.pop(event.chat.id,None)
-        if event.old_chat_member.status in ('administrator','creator') and event.new_chat_member.status=='member':
-            logging.info('Nebulla admin rights removed in chat %s; restricted features paused',event.chat.id)
-        if event.new_chat_member.status in ('administrator','creator') and event.old_chat_member.status not in ('administrator','creator'):
-            from nebulla_mtproto_members import initial_roster_sync
-            group_roster_schema()
-            asyncio.create_task(initial_roster_sync(event.bot,OWNER,only_chat=event.chat.id))
-    if event.chat.type in ('group','supergroup') and event.old_chat_member.status in ('left','kicked') and event.new_chat_member.status in ('member','administrator'):
+    if event.chat.type not in ('group','supergroup'):
+        return
+    old,new=event.old_chat_member,event.new_chat_member
+    entered=(old.status in ('left','kicked') or
+             (old.status=='restricted' and not getattr(old,'is_member',False))) and publication_present(new)
+    quiet=entered and silent_add_enabled(event.from_user.id)
+    # Only new groups start without spontaneous questions/morning greetings.
+    # Preserve scheduled settings of chats which previously had Nebulla.
+    first_quiet_join=quiet and not db.execute('SELECT 1 FROM publication_membership WHERE chat=?',(event.chat.id,)).fetchone()
+    publication_membership(event.chat.id,publication_present(new))
+    _group_rights_cache.pop(event.chat.id,None)
+    if old.status in ('administrator','creator') and new.status=='member':
+        logging.info('Nebulla admin rights removed in chat %s; restricted features paused',event.chat.id)
+    if new.status in ('administrator','creator') and old.status not in ('administrator','creator'):
+        from nebulla_mtproto_members import initial_roster_sync
+        group_roster_schema()
+        asyncio.create_task(initial_roster_sync(event.bot,OWNER,only_chat=event.chat.id))
+    if entered:
         icebreaker_schema()
         with db:
             db.execute(
-                'INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,1,?,NULL) '
+                'INSERT INTO icebreaker_settings (chat,enabled,next_at,last_question) VALUES (?,?,?,NULL) '
                 'ON CONFLICT(chat) DO NOTHING',
-                (event.chat.id,time.time()+random.randint(300,600)),
+                (event.chat.id,int(not quiet),time.time()+random.randint(300,600)),
             )
+            if first_quiet_join:
+                db.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
+                db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(event.chat.id,))
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
-        if silent_add_enabled(event.from_user.id): return
+        if quiet:
+            return
         await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
