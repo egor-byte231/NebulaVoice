@@ -9,9 +9,10 @@ import sqlite3
 import time
 import nebulla_monitor_groups as groups
 try:
-    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
 except ImportError:  # Monitor-only test environments need not install aiogram.
     TelegramForbiddenError = ()
+    TelegramBadRequest = ()
 
 _group = contextvars.ContextVar('monitor_group', default=None)
 
@@ -36,16 +37,30 @@ def record_command(chat, command, status, seconds, path="monitor-events.db"):
             (day,chat,command,1,int(status=="replied"),int(status=="silent"),int(status=="failed")))
     emit("command", chat=chat, command=command, status=status, ms=round(seconds*1000))
 
+def _same_group_target(exc,chat):
+    if type(chat) is not int or chat>=0:
+        return False
+    target=getattr(getattr(exc,"method",None),"chat_id",None)
+    return (type(target) is int and target==chat) or (isinstance(target,str) and target==str(chat))
+
 def confirmed_group_departure(exc,chat):
     """Only Telegram's explicit removal response for this exact group."""
-    if not isinstance(exc,TelegramForbiddenError) or not isinstance(chat,int) or chat>=0:
-        return False
-    if getattr(getattr(exc,"method",None),"chat_id",None)!=chat:
+    if not isinstance(exc,TelegramForbiddenError) or not _same_group_target(exc,chat):
         return False
     reason=str(getattr(exc,"message","") or exc).casefold()
     return any(phrase in reason for phrase in ("bot was kicked from the supergroup chat",
         "bot was kicked from the group chat","bot is not a member of the supergroup chat",
         "bot is not a member of the group chat"))
+
+def inaccessible_group_update(exc,chat):
+    """Terminal delivery failure for this group, not a permission-check result."""
+    if confirmed_group_departure(exc,chat):
+        return True
+    if not isinstance(exc,TelegramBadRequest) or not _same_group_target(exc,chat):
+        return False
+    reason=str(getattr(exc,"message","") or exc).strip().casefold()
+    return reason in ("chat not found","bad request: chat not found",
+                      "telegram server says - bad request: chat not found")
 
 def mark_group_departed(chat,path="state.db"):
     # Preserve the roster and historical statistics. Telegram membership events
@@ -60,16 +75,21 @@ async def dispatch_group_event(handler,event,data,state=None):
         return await handler(event,data)
     except Exception as exc:
         chat=event.chat.id
-        if not confirmed_group_departure(exc,chat):
+        if not inaccessible_group_update(exc,chat):
             raise
         # A stale group update cannot be answered: acknowledge it instead of
         # returning HTTP 500 and forcing Telegram to redeliver the same update.
-        try:
-            changed=await asyncio.to_thread(mark_group_departed,chat)
-            if changed:
-                LOG.warning("Telegram confirmed bot removed from group chat=%s; group marked absent",chat)
-        except Exception:
-            LOG.warning("Unable to persist Telegram group absence chat=%s",chat)
+        if confirmed_group_departure(exc,chat):
+            try:
+                changed=await asyncio.to_thread(mark_group_departed,chat)
+                if changed:
+                    LOG.warning("Telegram confirmed bot removed from group chat=%s; group marked absent",chat)
+            except Exception:
+                LOG.warning("Unable to persist Telegram group absence chat=%s",chat)
+        else:
+            # Chat-not-found alone does not establish a membership transition.
+            # Keep group history and membership intact; do not retry stale updates.
+            LOG.info("Telegram chat not found chat=%s; group update acknowledged without reply",chat)
         if state is not None:
             state["failed"]=False
         return None

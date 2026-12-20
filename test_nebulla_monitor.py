@@ -147,6 +147,48 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(record.call_args.args[2],"replied")
         asyncio.run(run())
 
+    def test_chat_not_found_acknowledges_webhook_without_removing_membership(self):
+        class FakeBadRequest(Exception):
+            def __init__(self,chat,message):
+                self.method=SimpleNamespace(chat_id=chat)
+                self.message=message
+                super().__init__(message)
+        class SendMessage:
+            chat_id=-42
+        async def run():
+            event=SimpleNamespace(chat=SimpleNamespace(id=-42,type="supergroup",title="Test"),
+                     from_user=SimpleNamespace(id=123,is_bot=False),content_type="text",text="!бан")
+            error=FakeBadRequest(-42,"Bad Request: chat not found")
+            send=AsyncMock(side_effect=error)
+            async def handler(event,data):
+                try: raise ValueError("Потрібен рівень 3 або вище.")
+                except ValueError: return await monitor_send(send,None,SendMessage())
+            with (patch.object(monitor_events,"TelegramBadRequest",FakeBadRequest),
+                 patch.object(monitor_events.groups,"record_activity"),
+                 patch.object(monitor_events.groups,"schedule_metadata"),
+                 patch.object(monitor_events.groups,"record_operation") as op,
+                 patch.object(monitor_events,"record_command") as record,
+                 patch.object(monitor_events,"mark_group_departed") as mark):
+                middleware=command_middleware(lambda text:"!бан")
+                with self.assertLogs("nebulla.monitor",level="INFO") as logs:
+                    self.assertIsNone(await middleware(handler,event,{}))
+                self.assertIn("acknowledged without reply",logs.output[0])
+                self.assertEqual(send.await_count,1)
+                self.assertEqual(record.call_args.args[2],"silent")
+                self.assertEqual(op.call_args.args,(-42,"bot_api_errors"))
+                mark.assert_not_called()
+                self.assertTrue(monitor_events.inaccessible_group_update(FakeBadRequest("-42","chat not found"),-42))
+                for exc in (FakeBadRequest(-43,error.message),
+                            FakeBadRequest(-42,"Bad Request: message to be replied not found"),
+                            FakeBadRequest(-42,"Bad Request: not enough rights to restrict/unrestrict chat member"),
+                            FakeBadRequest(None,error.message),ValueError("chat not found")):
+                    with self.assertRaises(type(exc)):
+                        await middleware(AsyncMock(side_effect=exc),event,{})
+                send.side_effect=None;send.return_value=True
+                await middleware(handler,event,{})
+                self.assertEqual(record.call_args.args[2],"replied")
+        asyncio.run(run())
+
     def test_ring_gap(self):
         async def run():
             ring=LogBuffer(2)

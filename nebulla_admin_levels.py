@@ -444,8 +444,8 @@ async def bot_rights_error(bot,chat,key):
     try:
         member=await bot.get_chat_member(chat,bot.id)
     except Exception as exc:
-        from nebulla_monitor_events import confirmed_group_departure
-        if confirmed_group_departure(exc,chat): raise
+        from nebulla_monitor_events import inaccessible_group_update
+        if inaccessible_group_update(exc,chat): raise
         return '⚠️ Не вдалося перевірити права Nebulla в Telegram.'
     if member.status=='creator': return None
     if member.status!='administrator':
@@ -494,8 +494,8 @@ async def command_gate(handler,event,data):
             if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception as exc:
-        from nebulla_monitor_events import confirmed_group_departure
-        if confirmed_group_departure(exc,event.chat.id): raise
+        from nebulla_monitor_events import inaccessible_group_update
+        if inaccessible_group_update(exc,event.chat.id): raise
         logging.warning('Nebulla command permission check unavailable chat=%s command=%s',event.chat.id,key,exc_info=True)
         if quiet or not notify: return
         return await event.reply('Не вдалося перевірити права.')
