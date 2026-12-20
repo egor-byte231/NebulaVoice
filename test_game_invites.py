@@ -133,9 +133,9 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         scope=dict(sqlite3=sqlite3,db_path='mafia.db',datetime=Obj(now=lambda _:fixed),
                    ZoneInfo=ZoneInfo,time=time,random=random,json=json,logging=logging,
                    rooms={},owner=99,game_active=lambda _:False,select_invite_members=selector,
-                   GAME_INVITE_PHRASES=['test'],game_invite_body=lambda *a:'test',_invite_global_retry=0,
+                   GAME_INVITE_PHRASES=['test'],game_invite_body=lambda *a:'test',_invite_global_retry=0,_invite_membership_retry={},
                    invite_history=Mock(),escape=html.escape)
-        for name in ('invitation_chat_known_absent','invite_db','invites_enabled','invite_tick'):
+        for name in ('_invite_retry_schema','invite_retry_remaining','invitation_chat_known_absent','invite_db','invites_enabled','invite_tick'):
             install_function(MAFIA,name,scope)
         with scope['invite_db']() as db:
             db.executemany('INSERT INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',
@@ -175,7 +175,7 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         scope=dict(sqlite3=sqlite3,time=time,random=random,logging=logging,
                    _invite_global_retry=0,_invite_membership_retry={},invite_history=lambda chat:[],
                    TelegramBadRequest=TelegramBadRequest,TelegramForbiddenError=TelegramForbiddenError,TelegramRetryAfter=TelegramRetryAfter)
-        for name in ('invitation_chat_known_absent','invite_retry_delay','select_invite_members'):
+        for name in ('_invite_retry_schema','persist_invite_retry','clear_invite_retry','invite_retry_remaining','invite_membership_changed','invitation_chat_known_absent','invite_retry_delay','select_invite_members'):
             install_function(MAFIA,name,scope)
         select=scope['select_invite_members']
         bot=Obj(id=999,get_chat_member=AsyncMock(side_effect=TelegramBadRequest('chat not found')))
@@ -187,7 +187,17 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         bot.get_chat_member.side_effect=None
         bot.get_chat_member.return_value=Obj(status='member')
         self.assertEqual(await select(bot,-43),[(124,'B','')])
+        # A fresh process has no in-memory state, but the persisted cooldown remains.
         scope['_invite_membership_retry'].clear()
+        before=bot.get_chat_member.await_count
+        self.assertEqual(await select(bot,-42),[])
+        self.assertEqual(bot.get_chat_member.await_count,before)
+        # An actual rejoin clears the group cooldown and still calls the handler.
+        handler=AsyncMock()
+        event=Obj(chat=Obj(id=-42,type='supergroup'),old_chat_member=Obj(status='left'),new_chat_member=Obj(status='member'))
+        await scope['invite_membership_changed'](handler,event,{})
+        handler.assert_awaited_once()
+        self.assertEqual(await select(bot,-42),[(123,'A','')])
         bot.get_chat_member.side_effect=TelegramRetryAfter()
         with self.assertLogs(level='WARNING'):
             self.assertEqual(await select(bot,-42),[])
@@ -196,6 +206,12 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.get_chat_member.await_count,before)
         scope['_invite_membership_retry'].clear()
         scope['_invite_global_retry']=0
+        # The global flood-wait also persists after a restart or rejoin.
+        await scope['invite_membership_changed'](handler,event,{})
+        self.assertEqual(await select(bot,-42),[])
+        self.assertEqual(bot.get_chat_member.await_count,before)
+        scope['clear_invite_retry'](0)
+        scope['clear_invite_retry'](-42)
         bot.get_chat_member.side_effect=None
         bot.get_chat_member.return_value=Obj(status='left')
         self.assertEqual(await select(bot,-42),[])

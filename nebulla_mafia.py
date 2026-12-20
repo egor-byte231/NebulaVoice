@@ -99,6 +99,54 @@ def invite_history(chat, selected=None):
 _invite_membership_retry={}
 _invite_global_retry=0.0
 
+def _invite_retry_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS game_invite_retry (chat INTEGER PRIMARY KEY,until REAL NOT NULL,reason TEXT NOT NULL)")
+
+def persist_invite_retry(chat,delay,reason):
+    # Wall-clock deadlines survive a service restart. Chat 0 is the global
+    # Telegram flood-wait, never a real group.
+    try:
+        with sqlite3.connect('state.db',timeout=1) as db:
+            _invite_retry_schema(db)
+            db.execute("INSERT INTO game_invite_retry VALUES (?,?,?) ON CONFLICT(chat) DO UPDATE SET until=MAX(game_invite_retry.until,excluded.until),reason=excluded.reason",
+                       (chat,time.time()+delay,reason))
+    except sqlite3.Error:
+        # The in-memory deadline still protects this running process.
+        logging.warning('Cannot persist game invitation retry chat=%s',chat)
+
+def clear_invite_retry(chat):
+    _invite_membership_retry.pop(chat,None)
+    try:
+        with sqlite3.connect('state.db',timeout=1) as db:
+            _invite_retry_schema(db)
+            db.execute("DELETE FROM game_invite_retry WHERE chat=?",(chat,))
+    except sqlite3.Error:
+        logging.warning('Cannot clear game invitation retry chat=%s',chat)
+
+def invite_retry_remaining(chat):
+    now=time.monotonic()
+    remaining=max(0,_invite_global_retry-now,_invite_membership_retry.get(chat,0)-now)
+    try:
+        with sqlite3.connect('state.db',timeout=1) as db:
+            _invite_retry_schema(db)
+            row=db.execute("SELECT MAX(until) FROM game_invite_retry WHERE chat IN (0,?)",(chat,)).fetchone()
+            if row and row[0] is not None:
+                remaining=max(remaining,row[0]-time.time())
+    except sqlite3.Error:
+        pass
+    return max(0,remaining)
+
+async def invite_membership_changed(handler,event,data):
+    # A real Telegram membership transition clears only this group's retry,
+    # never the global flood-wait. Other handlers still receive the update.
+    old=getattr(event,"old_chat_member",None); new=getattr(event,"new_chat_member",None)
+    def present(member):
+        return member is not None and member.status not in ('left','kicked') and (
+            member.status!='restricted' or getattr(member,'is_member',False))
+    if not present(old) and present(new) and getattr(event.chat,'type',None) in ('group','supergroup'):
+        clear_invite_retry(event.chat.id)
+    return await handler(event,data)
+
 def invitation_chat_known_absent(db,chat):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_membership'").fetchone():
         return False
@@ -118,7 +166,7 @@ def invite_retry_delay(exc):
 async def select_invite_members(bot,chat):
     global _invite_global_retry
     now=time.monotonic()
-    if now<_invite_global_retry or now<_invite_membership_retry.get(chat,0):
+    if invite_retry_remaining(chat)>0:
         return []
     with sqlite3.connect('state.db') as roster:
         if invitation_chat_known_absent(roster,chat):
@@ -133,14 +181,17 @@ async def select_invite_members(bot,chat):
         own=await bot.get_chat_member(chat,bot.id)
         if own.status in ('left','kicked') or (own.status=='restricted' and not getattr(own,'is_member',False)):
             _invite_membership_retry[chat]=time.monotonic()+6*3600
+            persist_invite_retry(chat,6*3600,'not_member')
             logging.info('Game invitation skipped chat=%s: bot is not a member; retry in 6h',chat)
             return []
         admin=own.status in ('administrator','creator')
     except Exception as exc:
         delay=invite_retry_delay(exc)
         _invite_membership_retry[chat]=time.monotonic()+delay
+        persist_invite_retry(chat,delay,type(exc).__name__)
         if isinstance(exc,TelegramRetryAfter):
             _invite_global_retry=time.monotonic()+delay
+            persist_invite_retry(0,delay,"flood_wait")
         # Include the actual exception once, without a separate traceback for
         # an expected API failure. Genuine unexpected exceptions retain trace.
         if isinstance(exc,(TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter)):
@@ -149,7 +200,7 @@ async def select_invite_members(bot,chat):
             logging.warning('Game invitation membership check chat=%s retry=%ss: %s',chat,int(delay),type(exc).__name__,exc_info=True)
         return []
     else:
-        _invite_membership_retry.pop(chat,None)
+        clear_invite_retry(chat)
     recent=invite_history(chat)
     rank={uid:recent.index(uid) for uid in set(recent)}
     if admin:
@@ -178,6 +229,8 @@ async def select_invite_members(bot,chat):
             delay=invite_retry_delay(exc)
             _invite_global_retry=time.monotonic()+delay
             _invite_membership_retry[chat]=_invite_global_retry
+            persist_invite_retry(chat,delay,"member_flood_wait")
+            persist_invite_retry(0,delay,"flood_wait")
             logging.warning('Game invitation member lookup rate limited chat=%s retry=%ss',chat,int(delay))
             return []
         except Exception as exc:
@@ -187,6 +240,7 @@ async def select_invite_members(bot,chat):
         if len(selected)==3: break
     if not selected:
         _invite_membership_retry[chat]=time.monotonic()+5*60
+        persist_invite_retry(chat,5*60,'no_eligible_members')
         logging.warning('Mafia selection chat=%s candidates=%s rejected=%s API errors=%s',chat,len(candidates),rejected,errors)
     logging.info('Mafia selection chat=%s mode=%s selected=%s',chat,'api' if admin else 'roster',len(selected))
     return selected
@@ -478,7 +532,8 @@ def install(dp,owner):
         with sqlite3.connect('state.db') as roster:
             chats=[(chat,) for (chat,) in roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1 AND chat<0') if not invitation_chat_known_absent(roster,chat)]
         for (group,) in chats:
-            if time.monotonic()<_invite_global_retry: break
+            if invite_retry_remaining(0)>0: break
+            if invite_retry_remaining(group)>0: continue
             if not allowed(group,'game_invites') or game_active(group): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
@@ -1237,6 +1292,7 @@ def install(dp,owner):
                 await lobby_join(event)
                 return
         return await handler(event,data)
+    dp.my_chat_member.outer_middleware(invite_membership_changed)
     dp.message.outer_middleware(mafia_start_middleware)
     dp.include_router(multi)
     return multi_open, mafia_settings
