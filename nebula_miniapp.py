@@ -657,6 +657,8 @@ class MiniApp:
             c.execute('CREATE TABLE IF NOT EXISTS icebreaker_settings (chat INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,next_at REAL NOT NULL,last_question TEXT)')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_log (id INTEGER PRIMARY KEY,chat INTEGER,uid INTEGER,key TEXT,value TEXT,at INTEGER)')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
+            from nebulla_chat_flags import initialize_group_audio
+            initialize_group_audio(c,chat)
             c.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
             c.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER,kind TEXT,PRIMARY KEY(chat,kind))')
             c.execute('CREATE TABLE IF NOT EXISTS chat_manager_options (chat INTEGER,key TEXT,value TEXT,PRIMARY KEY(chat,key))')

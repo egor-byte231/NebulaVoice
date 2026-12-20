@@ -1330,7 +1330,9 @@ def publication_present(member):
     return member.status not in ('left','kicked') and (member.status!='restricted' or member.is_member)
 
 def publication_membership(chat,present):
+    from nebulla_chat_flags import initialize_group_audio
     with db:
+        if present: initialize_group_audio(db,chat)
         db.execute('INSERT OR REPLACE INTO publication_membership VALUES (?,?)',(chat,int(present)))
 
 @dp.my_chat_member()
@@ -9513,6 +9515,9 @@ def ai_settings_write(chat,key,value):
         db.execute('CREATE TABLE IF NOT EXISTS social_top_settings (chat INTEGER PRIMARY KEY,ttl INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO social_top_settings VALUES (?,?)',(chat,value))
     elif key in ('voice','circle','mafia','game_invites'):
+        if key in ('voice','circle'):
+            from nebulla_chat_flags import initialize_group_audio
+            initialize_group_audio(db,chat)
         db.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
         if value=='on': db.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
         else: db.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))

@@ -9,6 +9,7 @@ from pathlib import Path
 CONFIG = {
     'chat_manager_options': 'chat',
     'chat_manager_disabled': 'chat',
+    'chat_audio_initialized': 'chat',
     'nebulla_command_levels': 'chat',
     'chat_manager_log': 'chat',
     'text_groups': 'chat',
@@ -88,6 +89,11 @@ def migrate_chat(conn, old, new):
     if photo.exists():
         shutil.copyfile(photo, folder / (str(new)+'.jpg'))
     with conn:
+        # Preserve both enabled and disabled audio settings from the old chat,
+        # even if the new chat received its default-off flags before migration.
+        from nebulla_chat_flags import initialize_group_audio
+        initialize_group_audio(conn,old)
+        conn.execute("DELETE FROM chat_manager_disabled WHERE chat=? AND key IN ('voice','circle')",(new,))
         for table, column in CONFIG.items():
             cols = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
             if column not in cols:

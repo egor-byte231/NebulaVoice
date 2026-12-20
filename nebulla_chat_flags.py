@@ -1,7 +1,28 @@
 import sqlite3
 
+AUDIO_KEYS=('voice','circle')
+
+def initialize_group_audio(c,chat):
+    """Set defaults once, preserving known groups and later user choices."""
+    if chat>=0: return
+    c.execute('CREATE TABLE IF NOT EXISTS chat_audio_initialized (chat INTEGER PRIMARY KEY)')
+    if c.execute('SELECT 1 FROM chat_audio_initialized WHERE chat=?',(chat,)).fetchone(): return
+    # Acquire the write lock before inspecting state and seeding both switches.
+    if not c.execute('INSERT OR IGNORE INTO chat_audio_initialized VALUES (?)',(chat,)).rowcount: return
+    c.execute('CREATE TABLE IF NOT EXISTS chat_manager_disabled (chat INTEGER,key TEXT,PRIMARY KEY(chat,key))')
+    known=c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key IN (?,?)',(chat,*AUDIO_KEYS)).fetchone()
+    for table,where,args in (
+        ('publication_membership','chat=?',(chat,)),
+        ('chat_manager_log','chat=? AND key IN (?,?)',(chat,*AUDIO_KEYS)),
+    ):
+        if not known and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            known=c.execute(f'SELECT 1 FROM {table} WHERE {where} LIMIT 1',args).fetchone()
+    if not known:
+        c.executemany('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',((chat,key) for key in AUDIO_KEYS))
+
 def allowed(chat,key):
     with sqlite3.connect('state.db',timeout=5) as c:
+        if chat<0 and key in AUDIO_KEYS: initialize_group_audio(c,chat)
         if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_manager_disabled'").fetchone(): return True
         return not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key)).fetchone())
 
