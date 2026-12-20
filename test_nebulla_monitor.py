@@ -8,7 +8,7 @@ from unittest.mock import patch, AsyncMock
 from types import SimpleNamespace
 import nebulla_monitor_events as monitor_events
 from aiohttp.test_utils import AioHTTPTestCase
-from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer,journal_rows
+from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer,journal_rows,JournalArchive,collect_journal
 from nebulla_monitor_events import record_command,command_middleware,monitor_send
 from nebulla_monitor_groups import record_activity,record_operation,record_ai,group_detail,_save_meta,day
 
@@ -196,6 +196,49 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(record.call_args.args[2],"replied")
         asyncio.run(run())
 
+    def test_archive_restart_dedup_filters_and_checkpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"archive.db"
+            archive=JournalArchive(path);archive.initialize()
+            redact=Redactor(Path(d)/".env",("private-owner-secret",))
+            rows=[dict(MESSAGE="ERROR:root:Groq failed private-owner-secret",__CURSOR="one",__REALTIME_TIMESTAMP="1000000"),
+                  dict(MESSAGE="INFO:root:normal",__CURSOR="two",__REALTIME_TIMESTAMP="2000000")]
+            self.assertEqual(len(archive.append(rows,redact)),2)
+            self.assertEqual(archive.cursor(),"two")
+            restarted=JournalArchive(path);restarted.initialize()
+            self.assertEqual(restarted.cursor(),"two")
+            self.assertEqual(restarted.append(rows,redact),[])
+            self.assertEqual(restarted.high_water(),2)
+            errors=restarted.page("errors_ai",1,2,2,None)
+            self.assertEqual(len(errors),1)
+            self.assertNotIn("private-owner-secret",errors[0][2])
+            self.assertEqual(len(restarted.page("all",2,None,2,None)),1)
+            with self.assertRaises(ValueError):
+                restarted.append([dict(rows[0],__CURSOR="three"),{"MESSAGE":"invalid"}],redact)
+            self.assertEqual(restarted.cursor(),"two")
+            self.assertEqual(restarted.high_water(),2)
+
+    def test_single_catchup_and_follow_checkpoint(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as d:
+                archive=JournalArchive(Path(d)/"a.db");archive.initialize()
+                buffer=LogBuffer()
+                def process(cursor,message):
+                    stream=asyncio.StreamReader()
+                    stream.feed_data((json.dumps(dict(MESSAGE=message,__CURSOR=cursor,__REALTIME_TIMESTAMP="1000000"))+"\n").encode())
+                    stream.feed_eof()
+                    return SimpleNamespace(stdout=stream,returncode=0,wait=AsyncMock(return_value=0))
+                with patch("nebulla_monitor_server.asyncio.create_subprocess_exec",AsyncMock(side_effect=[process("old","old log"),process("new","new log")])) as spawn:
+                    self.assertEqual(await collect_journal(archive,buffer,Redactor(),None,False,False),0)
+                    self.assertEqual(await collect_journal(archive,buffer,Redactor(),archive.cursor(),True,True),0)
+                    self.assertEqual(spawn.await_count,2)
+                    self.assertIn("--follow",spawn.call_args.args)
+                    self.assertEqual(spawn.call_args.args[-2:],("--after-cursor","old"))
+                    self.assertEqual(archive.cursor(),"new")
+                    self.assertEqual(archive.high_water(),2)
+                    self.assertEqual(buffer.items[-1][1]["message"],"new log")
+        asyncio.run(run())
+
     def test_ring_gap(self):
         async def run():
             ring=LogBuffer(2)
@@ -213,6 +256,20 @@ class HttpTests(AioHTTPTestCase):
     async def asyncTearDown(self):
         await super().asyncTearDown()
         self.temp.cleanup()
+    async def test_history_uses_archive_without_spawning_journalctl(self):
+        archive=JournalArchive(Path(self.temp.name)/"monitor-journal.db")
+        archive.append([dict(MESSAGE="ERROR:root:Groq failure",__CURSOR=str(i),__REALTIME_TIMESTAMP=str((i+1)*1000000))
+                        for i in range(450)],Redactor())
+        with patch("nebulla_monitor_server.asyncio.create_subprocess_exec",AsyncMock(side_effect=AssertionError("history must not spawn journalctl"))) as spawn:
+            for endpoint,n in (("/v1/history",450),("/v1/history?scope=errors_ai&since=100&until=300",201),("/v1/history?scope=errors_bot",0)):
+                async with self.client.get(endpoint,headers=self.headers) as response:
+                    self.assertEqual(response.status,200)
+                    records=[json.loads(line) for line in (await response.text()).splitlines()]
+                    self.assertEqual(records[0],{"type":"begin"})
+                    self.assertEqual(records[-1],{"type":"end","count":n,"complete":True})
+                    self.assertEqual(len({event["journal_id"] for event in records[1:-1]}),n)
+            spawn.assert_not_awaited()
+
     async def test_auth_and_range(self):
         for endpoint in ("/v1/snapshot","/v1/logs","/v1/history","/v1/groups/-3","/v1/groups/-3/avatar"):
             async with self.client.get(endpoint) as response:self.assertEqual(response.status,401)
@@ -228,3 +285,4 @@ class HttpTests(AioHTTPTestCase):
             self.assertEqual(response.status,400)
 
 if __name__=="__main__":unittest.main()
+

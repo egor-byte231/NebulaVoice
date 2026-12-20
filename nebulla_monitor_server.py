@@ -7,6 +7,7 @@ import datetime
 import hmac
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -37,7 +38,7 @@ class Redactor:
         (r"(?i)\b(?:sk[-_]|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_\-]{10,}", "[API KEY REDACTED]"),
         (r"(?i)(https?://)[^/\s@]+:[^/\s@]+@", r"\1[AUTH REDACTED]@"),
         (r"(?i)([?&](?:[^=&\s]*(?:key|token|secret|password|signature|auth)[^=&\s]*)=)[^&\s]+", r"\1[REDACTED]"),
-        (r"(?i)([\"']?[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie|credential|session)[\w.-]*[\"']?\s*[:=]\s*)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)", r"\1[REDACTED]"),
+        (r"(?i)((?<![\w.-])[\"']?[\w.-]*(?:api[_-]?key|token|secret|password|authorization|cookie|credential|session)[\w.-]*[\"']?\s*[:=]\s*)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)", r"\1[REDACTED]"),
         (r"(?m)^[A-Za-z0-9+/=_-]{40,}$", "[OPAQUE DATA REDACTED]"),
     ]
     def __init__(self, path=None, extra=()):
@@ -191,14 +192,17 @@ async def journal_rows(stdout,live=False):
     task=None
     try:
         while True:
-            if task is None: task=asyncio.create_task(stdout.readline())
-            if live and assembly.pending is not None:
-                done,_=await asyncio.wait((task,),timeout=.4)
-                if not done:
-                    for row in assembly.flush(): yield row
-                    continue
-            line=await task
-            task=None
+            if task is None and not (live and assembly.pending is not None):
+                line=await stdout.readline()
+            else:
+                if task is None: task=asyncio.create_task(stdout.readline())
+                if live and assembly.pending is not None:
+                    done,_=await asyncio.wait((task,),timeout=.4)
+                    if not done:
+                        for row in assembly.flush(): yield row
+                        continue
+                line=await task
+                task=None
             if not line: break
             try:
                 row=json.loads(line)
@@ -211,27 +215,136 @@ async def journal_rows(stdout,live=False):
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
 
-async def read_journal(buffer,redactor):
-    cursor=None
+class JournalArchive:
+    """Monitor-owned, redacted, cursor-checkpointed journal. Never writes bot DBs."""
+    def __init__(self,path):
+        self.path=Path(path)
+        self.ready=False
+
+    def connect(self):
+        return sqlite3.connect(self.path,timeout=10)
+
+    def initialize(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, journal_id TEXT UNIQUE NOT NULL, ts REAL NOT NULL, category TEXT NOT NULL, level TEXT NOT NULL, payload TEXT NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS logs_time ON logs(ts,id)")
+            db.execute("CREATE TABLE IF NOT EXISTS checkpoint(id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT NOT NULL)")
+        self.path.chmod(0o600)
+
+    def cursor(self):
+        with self.connect() as db:
+            row=db.execute("SELECT cursor FROM checkpoint WHERE id=1").fetchone()
+            return row[0] if row else None
+
+    def append(self,rows,redactor):
+        events=[]
+        with self.connect() as db:
+            for row in rows:
+                event=parse_journal(row,redactor)
+                cursor=row.get("__CURSOR")
+                if not cursor or not event.get("journal_id"):
+                    raise ValueError("Journal row has no cursor")
+                result=db.execute("INSERT OR IGNORE INTO logs(journal_id,ts,category,level,payload) VALUES(?,?,?,?,?)",
+                                  (event["journal_id"],event["ts"],event["category"],event["level"],json.dumps(event,ensure_ascii=False)))
+                if result.rowcount: events.append(event)
+                # Same transaction as event: crashes cannot advance past unsaved logs.
+                db.execute("INSERT OR REPLACE INTO checkpoint VALUES(1,?)",(cursor,))
+        return events
+
+    def recent(self):
+        with self.connect() as db:
+            return [json.loads(row[0]) for row in reversed(db.execute("SELECT payload FROM logs ORDER BY id DESC LIMIT 150").fetchall())]
+
+    def high_water(self):
+        with self.connect() as db:
+            return db.execute("SELECT COALESCE(MAX(id),0) FROM logs").fetchone()[0]
+
+    def page(self,scope,since,until,watermark,after):
+        clauses=["id<=?"]; args=[watermark]
+        if since is not None: clauses.append("ts>=?"); args.append(since)
+        if until is not None: clauses.append("ts<=?"); args.append(until)
+        if after is not None: clauses.append("(ts,id)>(?,?)"); args.extend(after)
+        filters={"server":"category='system'","ai":"category='ai'","groups":"category='command'",
+                 "bot":"category NOT IN ('ai','command')",
+                 "errors_ai":"category='ai' AND level IN ('error','warning')",
+                 "errors_bot":"category!='ai' AND level IN ('error','warning')"}
+        if scope in filters: clauses.append(filters[scope])
+        with self.connect() as db:
+            return db.execute("SELECT ts,id,payload FROM logs WHERE "+" AND ".join(clauses)+" ORDER BY ts,id LIMIT 200",args).fetchall()
+
+async def collect_journal(archive,buffer,redactor,cursor,live,publish):
+    args=["journalctl","-u","nebulavoice.service","--output=json","--all","--no-pager",
+          "--output-fields=MESSAGE,PRIORITY,_PID,_BOOT_ID,_STREAM_ID,SYSLOG_IDENTIFIER"]
+    if live: args+=["--follow"]
+    args+=["-n","all"]
+    if cursor: args+=["--after-cursor",cursor]
+    proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.PIPE,
+                                               stderr=asyncio.subprocess.DEVNULL,limit=32*2**20)
+    rows=journal_rows(proc.stdout,live=live)
+    pending=None
+    batch=[]
+    async def flush():
+        if batch:
+            events=await asyncio.to_thread(archive.append,batch,redactor)
+            batch.clear()
+            if publish:
+                for event in events: await buffer.add(event)
+    try:
+        if not live:
+            async for row in rows:
+                batch.append(row)
+                if len(batch)>=200: await flush()
+        else:
+            while True:
+                if pending is None: pending=asyncio.create_task(anext(rows))
+                done,_=await asyncio.wait((pending,),timeout=.25 if batch else None)
+                if not done:
+                    await flush()
+                    continue
+                try: row=pending.result()
+                except StopAsyncIteration:
+                    pending=None
+                    break
+                pending=None
+                batch.append(row)
+                if len(batch)>=200: await flush()
+        await flush()
+        return await proc.wait()
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending,return_exceptions=True)
+        await rows.aclose()
+        if proc.returncode is None:
+            try: proc.terminate()
+            except ProcessLookupError: pass
+            await proc.wait()
+
+async def read_journal(buffer,redactor,archive):
+    first=True
     while True:
-        proc=None
         try:
-            args=["journalctl","-u","nebulavoice.service","--output=json","--all","--no-pager","--follow"]
-            args+=["--after-cursor",cursor] if cursor else ["-n","150"]
-            proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.PIPE,
-                                                     stderr=asyncio.subprocess.DEVNULL,limit=2**20)
-            async for row in journal_rows(proc.stdout,live=True):
-                try:
-                    cursor=row.get("__CURSOR") or cursor
-                    await buffer.add(parse_journal(row,redactor))
-                except (ValueError,TypeError): continue
-            if await proc.wait()!=0: cursor=None
+            cursor=await asyncio.to_thread(archive.cursor)
+            # One finite catch-up at startup/reconnect; never on an HTTP request.
+            code=await collect_journal(archive,buffer,redactor,cursor,False,not first)
+            if code and cursor:
+                # The checkpoint may have expired from journald. Rescan retained
+                # entries once; stable journal IDs keep the archive deduplicated.
+                code=await collect_journal(archive,buffer,redactor,None,False,not first)
+            if code: raise RuntimeError("journal catch-up failed")
+            if first:
+                for event in await asyncio.to_thread(archive.recent): await buffer.add(event)
+                first=False
+            archive.ready=True
+            cursor=await asyncio.to_thread(archive.cursor)
+            await collect_journal(archive,buffer,redactor,cursor,True,True)
         except asyncio.CancelledError: raise
-        except Exception: pass
-        finally:
-            if proc and proc.returncode is None:
-                proc.terminate()
-                await proc.wait()
+        except Exception as exc:
+            # Keep durable checkpoint on failure and retry rather than skipping entries.
+            # Never log exception contents, which might contain sensitive input.
+            logging.getLogger("nebulla.monitor.archive").warning("Journal collection failed: %s",type(exc).__name__)
         await buffer.add(dict(ts=time.time(),level="warning",category="system",
                               message="Журнал недоступний; повторне підключення"))
         await asyncio.sleep(5)
@@ -340,11 +453,12 @@ def scope_matches(event,scope):
             scope=="errors_ai" and category=="ai" and error or
             scope=="errors_bot" and category!="ai" and error)
 
-def make_app(token,db_path,command_path,collect=True):
+def make_app(token,db_path,command_path,collect=True,archive_path=None):
     if len(token)<48: raise ValueError("Monitor token too short")
     buffer=LogBuffer(); metrics=SystemMetrics(); snapshot_lock=asyncio.Lock()
     cached=None; clients=0; history_clients=0
     redactor=Redactor(extra=(token,))
+    archive=JournalArchive(archive_path or Path(command_path).with_name("monitor-journal.db"))
     @web.middleware
     async def auth(request,handler):
         supplied=request.headers.get("Authorization","")
@@ -383,36 +497,34 @@ def make_app(token,db_path,command_path,collect=True):
         scope=request.query.get("scope","all")
         if scope not in ("all","server","ai","groups","bot","errors_ai","errors_bot"):
             return web.Response(status=400)
-        args=["journalctl","-u","nebulavoice.service","--output=json","--all","--no-pager"]
-        limits=[]
+        limits={}
         for key in ("since","until"):
             value=request.query.get(key)
             if value is not None:
                 if not value.isdecimal() or not 0<int(value)<4102444800: return web.Response(status=400)
-                limits.append(int(value)); args += ["--"+key,"@"+value]
-        if len(limits)==2 and limits[0]>limits[1]: return web.Response(status=400)
+                limits[key]=int(value)
+        since,until=limits.get("since"),limits.get("until")
+        if since is not None and until is not None and since>until: return web.Response(status=400)
+        if not archive.ready: return web.Response(status=503,headers={"Retry-After":"5"})
         if history_clients>=1: return web.Response(status=429)
         history_clients+=1
-        proc=None
         response=web.StreamResponse(headers={"Content-Type":"application/x-ndjson; charset=utf-8","Cache-Control":"no-store","X-Accel-Buffering":"no"})
         try:
-            proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,limit=2**20)
+            ready=archive.ready
+            watermark=await asyncio.to_thread(archive.high_water)
             await response.prepare(request)
             await response.write(b'{"type":"begin"}\n')
-            count=0
-            async for row in journal_rows(proc.stdout):
-                try: event=parse_journal(row,redactor)
-                except (ValueError,TypeError): continue
-                if scope_matches(event,scope):
-                    await response.write((json.dumps(event,ensure_ascii=False)+"\n").encode())
-                    count+=1
-            code=await proc.wait()
-            await response.write((json.dumps({"type":"end","count":count,"complete":code==0})+"\n").encode())
+            count=0; after=None
+            while True:
+                page=await asyncio.to_thread(archive.page,scope,since,until,watermark,after)
+                if not page: break
+                await response.write(("".join(payload+"\n" for _,_,payload in page)).encode())
+                count+=len(page)
+                after=page[-1][:2]
+            await response.write((json.dumps({"type":"end","count":count,"complete":ready and archive.ready})+"\n").encode())
         except (ConnectionError,asyncio.CancelledError): pass
         finally:
             history_clients-=1
-            if proc and proc.returncode is None:
-                proc.terminate(); await proc.wait()
         return response
     async def stream(request):
         nonlocal clients
@@ -436,7 +548,9 @@ def make_app(token,db_path,command_path,collect=True):
         finally: clients-=1
         return response
     async def lifecycle(app):
-        task=asyncio.create_task(read_journal(buffer,redactor)) if collect else None
+        await asyncio.to_thread(archive.initialize)
+        archive.ready=not collect
+        task=asyncio.create_task(read_journal(buffer,redactor,archive)) if collect else None
         yield
         if task:
             task.cancel()
@@ -449,6 +563,7 @@ def make_app(token,db_path,command_path,collect=True):
     app.router.add_get("/v1/logs",stream)
     app.router.add_get("/v1/history",history)
     app[web.AppKey("buffer",LogBuffer)]=buffer
+    app[web.AppKey("archive",JournalArchive)]=archive
     return app
 
 def main():
@@ -456,8 +571,10 @@ def main():
     parser.add_argument("--token-file",required=True)
     parser.add_argument("--db",default=str(BASE/"state.db"))
     parser.add_argument("--commands",default=str(BASE/"monitor-events.db"))
+    parser.add_argument("--archive",default=str(BASE/"monitor-journal.db"))
     parser.add_argument("--port",type=int,default=8781)
     args=parser.parse_args()
     token=Path(args.token_file).read_text().strip()
-    web.run_app(make_app(token,args.db,args.commands),host="127.0.0.1",port=args.port,access_log=None)
+    web.run_app(make_app(token,args.db,args.commands,archive_path=args.archive),host="127.0.0.1",port=args.port,access_log=None)
 if __name__=="__main__": main()
+

@@ -8,10 +8,14 @@ Type=simple
 User=Guestmaxtop
 SupplementaryGroups=systemd-journal
 WorkingDirectory=/home/Guestmaxtop/NebulaVoice
-ExecStart=/home/Guestmaxtop/NebulaVoice/.venv/bin/python /home/Guestmaxtop/NebulaVoice/nebulla_monitor_server.py --token-file /home/Guestmaxtop/.nebulla-monitor/token
+ExecStart=/home/Guestmaxtop/NebulaVoice/.venv/bin/python /home/Guestmaxtop/NebulaVoice/nebulla_monitor_server.py --token-file /home/Guestmaxtop/.nebulla-monitor/token --archive /var/lib/nebulla-monitor/journal.db
 Restart=always
 RestartSec=3
 UMask=0077
+StateDirectory=nebulla-monitor
+StateDirectoryMode=0700
+Nice=10
+CPUWeight=20
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
@@ -24,3 +28,4 @@ ProtectControlGroups=true
 
 [Install]
 WantedBy=multi-user.target
+
