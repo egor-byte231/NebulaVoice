@@ -377,6 +377,8 @@ def command_key(raw):
         return 'panel'
     if raw.lstrip('!') in ('хто ти','кто ты'): return 'хто ти'
     if raw.lstrip('!') in ('хто я','кто я'): return 'хто я'
+    from nebulla_maps import maps_command_text
+    if first == '/maps' or maps_command_text(raw): return '/maps'
     if raw in PANEL_ONLY or first in PANEL_ONLY: return 'panel_only'
     if raw in ('!ігнор рп','ігнор рп','!зняти ігнор рп','зняти ігнор рп'): return '!'+raw.lstrip('!')
     aliases={'+админ':'+адмін','-админ':'-адмін','!ігнори':'!ігнор','!трек':'/track','!track':'/track',
@@ -398,7 +400,7 @@ def command_key(raw):
     return None
 
 # Preserve public functions that do not need Telegram administrator rights.
-NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я','рег','анрег','/social','зп','баланс','!рп','!ігнор рп','!зняти ігнор рп',
+NO_BOT_ADMIN={'/maps','/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я','рег','анрег','/social','зп','баланс','!рп','!ігнор рп','!зняти ігнор рп',
               'шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення'}
 
 def needs_bot_admin(key):

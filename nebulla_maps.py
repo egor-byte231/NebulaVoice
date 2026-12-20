@@ -30,7 +30,7 @@ MODES = {"overview", "transit", *MOTIS_MODES, *DIRECT_MODES}
 REQUIRED_TRANSIT_MODES = {"train","ferry","flight"}
 URBAN_FEEDERS = tuple(dict.fromkeys(m for k in ("tram","bus","metro","train") for m in MOTIS_MODES[k]))
 WINDOW = 86400
-TOKEN_RE = re.compile(r"maps_([1-9][0-9]{0,15})_([1-9][0-9]{0,15})_([0-9]{10})_([0-9a-f]{16})")
+TOKEN_RE = re.compile(r"maps_(0|[1-9][0-9]{0,15})_([1-9][0-9]{0,15})_([0-9]{10})_([0-9a-f]{16})")
 
 
 def enabled():
@@ -65,45 +65,87 @@ def validate_token(mini, token, uid, now=None):
         return None
     if not hmac.compare_digest(mini.sign(token.rsplit("_", 1)[0])[:16], m[4]):
         return None
-    return -int(m[1])
+    return -int(m[1])  # 0 is an authenticated bot-owner private launch, never a group.
+
+
+def bot_owner(mini, uid):
+    return type(uid) is int and uid > 0 and uid == getattr(mini, "owner_id", None)
 
 
 async def group_owner(mini, chat, uid):
     try:
         # A regular administrator must not count as a group owner.
-        return (await mini.bot.get_chat_member(chat, uid)).status == "creator"
-    except Exception:
+        return (await asyncio.wait_for(mini.bot.get_chat_member(chat, uid), 8)).status == "creator"
+    except Exception as exc:
+        LOG.warning("Nebulla Maps ownership check unavailable chat=%s uid=%s error=%s", chat, uid, type(exc).__name__)
         return False
+
+
+async def authorized_launch(mini, chat, uid):
+    if chat is None:
+        return False
+    if chat == 0:
+        return bot_owner(mini, uid)
+    return chat < 0 and await group_owner(mini, chat, uid)
+
+
+def maps_command_text(text):
+    return isinstance(text, str) and " ".join(text.strip().casefold().lstrip("!").split()) in (
+        "небулла мапс", "небула мапс", "nebulla maps", "nebula maps"
+    )
 
 
 async def open_group_maps(message, mini):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-    if not enabled() or message.chat.type not in ("group", "supergroup"):
-        return
+    chat = message.chat.id
     user = message.from_user
+    if message.chat.type not in ("group", "supergroup"):
+        return
     if not user or user.is_bot or message.sender_chat:
+        LOG.info("Nebulla Maps launch refused chat=%s reason=anonymous_or_channel", chat)
         return
-    if not await group_owner(mini, message.chat.id, user.id):
+    if not await group_owner(mini, chat, user.id):
+        LOG.info("Nebulla Maps launch refused chat=%s uid=%s reason=not_verified_creator", chat, user.id)
+        if bot_owner(mini, user.id):
+            return await message.reply("Відкрий Nebulla Maps командою /maps в особистих повідомленнях бота.")
         return
+    if not enabled():
+        LOG.warning("Nebulla Maps launch disabled chat=%s reason=feature_flag", chat)
+        return await message.reply("Nebulla Maps вимкнено в налаштуваннях сервера.")
     if not mini.url or not mini.username:
+        LOG.warning("Nebulla Maps launch unavailable chat=%s reason=miniapp_not_configured", chat)
         return await message.reply("Nebulla Maps ще не налаштовано.")
-    token = issue_token(mini, message.chat.id, user.id)
+    token = issue_token(mini, chat, user.id)
     url = f"https://t.me/{mini.username}?start={token}"
     await message.reply("🗺 Nebulla Maps · тест для власника групи", reply_markup=InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Відкрити Nebulla Maps", url=url)]]))
+    LOG.info("Nebulla Maps group launch issued chat=%s uid=%s", chat, user.id)
 
 
-async def open_private_maps(message, mini, token):
+async def open_private_maps(message, mini, token=None):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-    if not enabled() or message.chat.type != "private" or not message.from_user:
+    if message.chat.type != "private" or not message.from_user or message.from_user.is_bot:
         return
     uid = message.from_user.id
+    if token is None:
+        if not bot_owner(mini, uid):
+            LOG.info("Nebulla Maps direct private launch refused uid=%s reason=not_bot_owner", uid)
+            return await message.answer("Відкрий /maps у групі, власником якої ти є.")
+        token = issue_token(mini, 0, uid)
     chat = validate_token(mini, token, uid)
-    if not chat or not await group_owner(mini, chat, uid) or not mini.url:
-        return await message.answer("Доступ лише власнику групи. Відкрий Nebulla Maps з групи повторно.")
+    if not await authorized_launch(mini, chat, uid):
+        LOG.info("Nebulla Maps private launch refused uid=%s reason=invalid_or_unauthorized_context", uid)
+        return await message.answer("Доступ лише власнику бота або власнику групи. Відкрий Nebulla Maps повторно.")
+    if not enabled():
+        LOG.warning("Nebulla Maps private launch disabled uid=%s reason=feature_flag", uid)
+        return await message.answer("Nebulla Maps вимкнено в налаштуваннях сервера (NEBULLA_MAPS_ENABLED).")
+    if not mini.url:
+        LOG.warning("Nebulla Maps private launch unavailable uid=%s reason=miniapp_not_configured", uid)
+        return await message.answer("Nebulla Maps ще не налаштовано.")
     await message.answer("🗺 Nebulla Maps", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Відкрити карту", web_app=WebAppInfo(url=f"{mini.url}/maps?launch={token}"))
     ]]))
+    LOG.info("Nebulla Maps private launch issued uid=%s chat=%s", uid, chat)
 
 
 class Quotas:
@@ -811,7 +853,7 @@ class Maps:
             chat=validate_token(self.mini,payload.get("launch"),uid)
         except Exception:
             raise web.HTTPUnauthorized() from None
-        if not chat or not await group_owner(self.mini,chat,uid):
+        if not await authorized_launch(self.mini,chat,uid):
             raise web.HTTPForbidden()
         action=payload.get("action")
         if action=="status":

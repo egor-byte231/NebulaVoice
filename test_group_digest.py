@@ -64,6 +64,21 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
                          [(1,600),(2,425),(3,300),(4,180),(5,120)])
         self.assertEqual({r[0] for r in g.prepare(self.path,due)},{OTHER})
 
+    async def test_chat_retry_blocks_only_target_and_keeps_outbox(self):
+        from unittest.mock import patch
+        g.prepare(self.path,self.now)
+        due=self.now.replace(hour=21,minute=0)
+        rows=g.prepare(self.path,due)
+        self.assertEqual({row[0] for row in rows},{g.CHAT,OTHER})
+        with patch.object(g.clock,"time",return_value=due.timestamp()):
+            g.postpone_chat(self.path,g.CHAT,3600,"chat_unavailable")
+        self.assertEqual({row[0] for row in g.pending_only(self.path,due)},{OTHER})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM group_digest_outbox WHERE chat=? AND sent=0",(g.CHAT,)).fetchone()[0],2)
+        self.assertEqual({row[0] for row in g.pending_only(self.path,due.replace(hour=22))},{g.CHAT,OTHER})
+        g.clear_chat_retry(self.path,g.CHAT)
+        self.assertEqual({row[0] for row in g.pending_only(self.path,due)},{g.CHAT,OTHER})
+        self.assertEqual(g.digest_failure(Obj(message="Bad Request: chat not found")),("chat_unavailable",21600))
+
     async def test_digest_pagination_snapshot_and_rewards(self):
         due=self.now.replace(hour=21,minute=0)
         stamp=int(self.now.timestamp())

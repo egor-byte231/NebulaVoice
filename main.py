@@ -956,7 +956,7 @@ async def group_feature_gate(handler,event,data):
     if isinstance(event,Message):
         if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id or event.migrate_from_chat_id or event.successful_payment:
             return await handler(event,data)
-        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','social_webapp_command','social_group_money','group_ai_control','premium_offer','music_webapp_command','member_profile_command') or module in ('music_playlists','music_karaoke','nebulla_recognition') or (module=='watermark_detector' and name=='launch'):
+        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','social_webapp_command','social_group_money','group_ai_control','premium_offer','music_webapp_command','maps_webapp_command','member_profile_command') or module in ('music_playlists','music_karaoke','nebulla_recognition') or (module=='watermark_detector' and name=='launch'):
             return await handler(event,data)
         if module=='nebulla_rp' and name in ('rp_message','marriage_message','marriage_date','adopt'):
             # Sending RP actions and managing one's own family do not require
@@ -1030,7 +1030,7 @@ WELCOME = """🇺🇦 <b>Привіт! Я Nebulla</b> — український
 • Щоб налаштувати групу, її власник може написати <code>!налаштування чату</code>.
 
 🗺 <b>Nebulla Maps</b>
-Якщо сервіс увімкнено, власник групи може відкрити планувальник маршрутів командою /maps у групі.
+Якщо сервіс увімкнено, власник групи може відкрити планувальник маршрутів командою /maps у групі; власник бота — також у приватному чаті.
 
 ⭐ <b>Підписка й ліміти</b>
 /limit — перевірити ліміти · /premium — переглянути Premium · /paysupport — допомога з оплатою в приватному чаті.</blockquote>
@@ -1307,6 +1307,17 @@ async def music_private_open(m, launch=''):
     url=base+('?launch='+launch if launch else '')+'#login='+token
     await m.answer('🎧 Відкрий Nebulla Music у своєму акаунті.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🎧 Відкрити в браузері',url=url)]]))
 
+from nebulla_maps import maps_command_text
+
+@dp.message(Command('maps'), F.chat.type.in_({'private','group','supergroup'}))
+@dp.message(F.chat.type.in_({'private','group','supergroup'}), F.text.func(maps_command_text))
+async def maps_webapp_command(m: Message):
+    from nebulla_maps import open_group_maps, open_private_maps
+    if m.chat.type == 'private':
+        return await open_private_maps(m, miniapp)
+    await open_group_maps(m, miniapp)
+
+
 @dp.message(Command('start'))
 async def start(m:Message):
     global question_pending
@@ -1377,6 +1388,13 @@ async def joined(event:ChatMemberUpdated):
     # Preserve scheduled settings of chats which previously had Nebulla.
     first_quiet_join=quiet and not db.execute('SELECT 1 FROM publication_membership WHERE chat=?',(event.chat.id,)).fetchone()
     publication_membership(event.chat.id,publication_present(new))
+    if publication_present(new) and (entered or old.status!=new.status or old!=new):
+        try:
+            from nebulla_group_digest import clear_chat_retry, _WAKE as digest_wake
+            await asyncio.to_thread(clear_chat_retry,'state.db',event.chat.id)
+            digest_wake.set()
+        except Exception:
+            logging.warning('Group digest retry reset unavailable chat=%s',event.chat.id)
     _group_rights_cache.pop(event.chat.id,None)
     if old.status in ('administrator','creator') and new.status=='member':
         logging.info('Nebulla admin rights removed in chat %s; restricted features paused',event.chat.id)
@@ -5856,7 +5874,8 @@ async def process_voice_inner(m,status,failures,selected,local_media=None,local_
                     failures.append((NAMES[k],e))
                     continue
                 except Exception as e:
-                    logging.warning('Provider %s failed: %s',k,type(e).__name__)
+                    logging.warning('Audio provider %s failed: %s%s; trying another route',k,type(e).__name__,
+                        (' ('+str(e)+')') if isinstance(e,ValueError) and re.fullmatch(r'API HTTP [0-9]{3}',str(e)) else '')
                     block(k,60)
                     failures.append((NAMES[k],e))
                     continue
@@ -7387,11 +7406,6 @@ async def social_group_money(m:Message):
             message=f'💰 Твій баланс: {balance} N-Coins.'
     await m.reply(message,reply_markup=social_group_keyboard())
 
-@dp.message(Command('maps'), F.chat.type.in_({'group','supergroup'}))
-@dp.message(F.chat.type.in_({'group','supergroup'}), F.text.func(lambda t: bool(t) and ' '.join(t.strip().casefold().lstrip('!').split()) in ('небулла мапс','небула мапс','nebulla maps','nebula maps')))
-async def maps_webapp_command(m: Message):
-    from nebulla_maps import open_group_maps
-    await open_group_maps(m, miniapp)
 
 
 @dp.message(Command('social'))

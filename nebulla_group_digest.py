@@ -63,6 +63,7 @@ def schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_config (chat INTEGER PRIMARY KEY,started INTEGER NOT NULL,baseline INTEGER NOT NULL DEFAULT 0)")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_outbox (chat INTEGER NOT NULL,ref TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat,ref))")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_pages (chat INTEGER NOT NULL, ref TEXT NOT NULL, page INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,ref,page))")
+    db.execute("CREATE TABLE IF NOT EXISTS group_digest_retry (chat INTEGER PRIMARY KEY, retry_at INTEGER NOT NULL, reason TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS group_digest_achievements (chat INTEGER NOT NULL,uid INTEGER NOT NULL,achievement TEXT NOT NULL,PRIMARY KEY(chat,uid,achievement))")
 
 
@@ -245,8 +246,10 @@ def prepare(path,now):
 
 def pending(db,now):
     return db.execute("""SELECT chat,ref,body FROM group_digest_outbox
-        WHERE sent=0 AND retry_at<=? ORDER BY CASE WHEN ref LIKE 'achievement:%' THEN 0 ELSE 1 END,rowid LIMIT 20""",
-        (int(now.timestamp()),)).fetchall()
+        WHERE sent=0 AND retry_at<=? AND NOT EXISTS (
+            SELECT 1 FROM group_digest_retry r WHERE r.chat=group_digest_outbox.chat AND r.retry_at>?
+        ) ORDER BY CASE WHEN ref LIKE 'achievement:%' THEN 0 ELSE 1 END,rowid LIMIT 20""",
+        (int(now.timestamp()),int(now.timestamp()))).fetchall()
 
 
 def pending_only(path,now):
@@ -271,6 +274,32 @@ def postpone(path,chat,ref,delay=None):
         else:
             db.execute("UPDATE group_digest_outbox SET retry_at=? WHERE chat=? AND ref=?",
                        (int(clock.time()+delay),chat,ref))
+
+
+def postpone_chat(path, chat, delay, reason):
+    # One persisted circuit breaker for all reports (including new outbox rows).
+    # Never infer departure from chat-not-found; keep statistics, pages and rewards.
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        db.execute("""INSERT INTO group_digest_retry(chat,retry_at,reason) VALUES (?,?,?)
+            ON CONFLICT(chat) DO UPDATE SET retry_at=MAX(group_digest_retry.retry_at,excluded.retry_at),reason=excluded.reason""",
+            (chat,int(clock.time()+delay),reason))
+
+
+def clear_chat_retry(path, chat):
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        if has_table(db,'group_digest_retry'):
+            db.execute("DELETE FROM group_digest_retry WHERE chat=?",(chat,))
+
+
+def digest_failure(exc):
+    reason=str(getattr(exc,'message','') or exc).casefold()
+    if any(x in reason for x in ('chat not found','bot was kicked','bot is not a member','group chat was deactivated')):
+        return 'chat_unavailable',6*3600
+    if any(x in reason for x in ('not enough rights','have no rights',"bot can't send","not allowed to send","chat write forbidden")):
+        return 'send_permission',3600
+    if type(exc).__name__=='TelegramForbiddenError':
+        return 'forbidden',3600
+    return 'request_rejected',0
 
 
 async def day_before(q,uid,stamp):
@@ -346,7 +375,10 @@ async def monitor(bot,path='state.db'):
                 rows=await asyncio.to_thread(prepare,path,datetime.now(KYIV))
             else:
                 rows=await asyncio.to_thread(pending_only,path,datetime.now(KYIV))
+            deferred_chats=set()
             for chat,ref,body in rows:
+                if chat in deferred_chats:
+                    continue
                 try:
                     kwargs={}
                     if ref.startswith(('daily:','weekly:')):
@@ -359,10 +391,13 @@ async def monitor(bot,path='state.db'):
                     await asyncio.sleep(max(1,exc.retry_after))
                     break
                 except (TelegramForbiddenError,TelegramBadRequest) as exc:
-                    reason=str(getattr(exc,'message','')).casefold()
-                    terminal=any(x in reason for x in ('chat not found','bot was kicked','bot is not a member','not enough rights','have no rights',"bot can't send"))
-                    await asyncio.to_thread(postpone,path,chat,ref,None if terminal else 300)
-                    LOG.warning('Group digest unavailable chat=%s type=%s',chat,type(exc).__name__)
+                    reason,delay=digest_failure(exc)
+                    if delay:
+                        await asyncio.to_thread(postpone_chat,path,chat,delay,reason)
+                        deferred_chats.add(chat)
+                    else:
+                        await asyncio.to_thread(postpone,path,chat,ref,300)
+                    LOG.warning('Group digest unavailable chat=%s type=%s reason=%s retry=%ss',chat,type(exc).__name__,reason,delay or 300)
                 except Exception as exc:
                     await asyncio.to_thread(postpone,path,chat,ref,60)
                     LOG.warning('Group digest delivery deferred chat=%s type=%s',chat,type(exc).__name__)

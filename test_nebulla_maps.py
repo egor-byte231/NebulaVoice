@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 from types import SimpleNamespace
 import hashlib
 import hmac
@@ -23,6 +23,21 @@ class MapsTests(unittest.TestCase):
         self.assertIsNone(validate_token(mini,token,876543211,1800000010))
         self.assertIsNone(validate_token(mini,token,876543210,1800005000))
         self.assertIsNone(validate_token(mini,token[:-1]+("1" if token[-1]!="1" else "0"),876543210,1800000010))
+
+    def test_private_token_is_signed_uid_bound_and_expiring(self):
+        mini=Mini()
+        token=issue_token(mini,0,123,1800000000)
+        self.assertEqual(validate_token(mini,token,123,1800000001),0)
+        self.assertIsNone(validate_token(mini,token,124,1800000001))
+        self.assertIsNone(validate_token(mini,token,123,1800003601))
+        self.assertIsNone(validate_token(mini,token[:-1]+("1" if token[-1]!="1" else "0"),123,1800000001))
+
+    def test_maps_command_aliases(self):
+        from nebulla_maps import maps_command_text
+        for text in ("Небулла мапс","!небула мапс","  NEBULLA   MAPS  ","nebula maps"):
+            self.assertTrue(maps_command_text(text))
+        self.assertFalse(maps_command_text("небулла мапс що це"))
+        self.assertFalse(maps_command_text(None))
 
     def test_persistent_quota(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,6 +93,35 @@ class MapsTests(unittest.TestCase):
 
 
 class AsyncMapsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bot_owner_private_and_group_authorization(self):
+        from nebulla_maps import authorized_launch
+        get=AsyncMock(return_value=SimpleNamespace(status="creator"))
+        mini=SimpleNamespace(owner_id=123,bot=SimpleNamespace(get_chat_member=get))
+        self.assertTrue(await authorized_launch(mini,0,123))
+        self.assertFalse(await authorized_launch(mini,0,124))
+        self.assertFalse(await authorized_launch(mini,None,123))
+        self.assertFalse(await authorized_launch(mini,42,123))
+        get.assert_not_awaited()
+        self.assertTrue(await authorized_launch(mini,-1234,124))
+        get.assert_awaited_once_with(-1234,124)
+        get.return_value=SimpleNamespace(status="administrator")
+        self.assertFalse(await authorized_launch(mini,-1234,124))
+        get.side_effect=RuntimeError("Telegram unavailable")
+        self.assertFalse(await authorized_launch(mini,-1234,124))
+
+    async def test_private_api_checks_owner_even_with_valid_token(self):
+        from aiohttp import web
+        mini=Mini()
+        mini.owner_id=123
+        mini.authenticate=lambda data: ({"id":123},None)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"NEBULLA_MAPS_ENABLED":"1","NEBULLA_MAPS_DB":os.path.join(tmp,"usage.db")}):
+            maps=Maps(mini)
+            request=SimpleNamespace(json=AsyncMock(return_value={"initData":"stub","launch":issue_token(mini,0,123),"action":"status"}))
+            self.assertEqual((await maps.api(request)).status,200)
+            mini.owner_id=456
+            with self.assertRaises(web.HTTPForbidden):
+                await maps.api(request)
+
     async def test_only_creator(self):
         for status in ("creator","administrator","member"):
             async def get(*args): return SimpleNamespace(status=status)

@@ -233,6 +233,18 @@ async def select_invite_members(bot,chat):
             persist_invite_retry(0,delay,"flood_wait")
             logging.warning('Game invitation member lookup rate limited chat=%s retry=%ss',chat,int(delay))
             return []
+        except (TelegramBadRequest,TelegramForbiddenError) as exc:
+            # The bot may lose access between its own membership check and a
+            # candidate lookup. Stop the entire batch, not 200 failing calls.
+            if invite_retry_delay(exc)>=6*3600:
+                delay=invite_retry_delay(exc)
+                _invite_membership_retry[chat]=time.monotonic()+delay
+                persist_invite_retry(chat,delay,type(exc).__name__)
+                logging.warning('Game invitation candidate lookup unavailable chat=%s retry=%ss type=%s',chat,int(delay),type(exc).__name__)
+                return []
+            key=f'{type(exc).__name__}: {exc}'
+            errors[key]=errors.get(key,0)+1
+            continue
         except Exception as exc:
             key=f'{type(exc).__name__}: {exc}'
             errors[key]=errors.get(key,0)+1

@@ -29,6 +29,14 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("ordinary log",parse_journal({"MESSAGE":"ordinary log"},redact)["message"])
             self.assertTrue(scope_matches(event,"errors_ai"))
             self.assertFalse(scope_matches(event,"errors_bot"))
+    def test_maps_transport_errors_are_not_ai_errors(self):
+        event=parse_journal({"MESSAGE":"WARNING:nebulla_maps:Nebulla Maps upstream network error provider=Transitous"})
+        self.assertTrue(scope_matches(event,"errors_bot"))
+        self.assertFalse(scope_matches(event,"errors_ai"))
+        event=parse_journal({"MESSAGE":"WARNING:root:Audio provider groq1 failed: ValueError (API HTTP 400); trying another route"})
+        self.assertTrue(scope_matches(event,"errors_ai"))
+        self.assertFalse(scope_matches(event,"errors_bot"))
+
     def test_stable_journal_event_identity(self):
         row={"MESSAGE":"WARNING:root:retry","__REALTIME_TIMESTAMP":"1234567890000000","__CURSOR":"first"}
         event=parse_journal(row)

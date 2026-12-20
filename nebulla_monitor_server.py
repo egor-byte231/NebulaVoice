@@ -115,7 +115,10 @@ def _parse_journal(row,redact=None):
                             message=redact(f"{name} · {status} · {ms} мс"))
         except (ValueError,TypeError,KeyError): pass
     if match and match[2]=="aiogram.event": category="telegram"
-    if re.search(r"(?i)\b(?:text AI|text API|provider|SmartMod|AI request|text performance|Gemini|Groq|DeepSeek|SandBase|SilvR|Vaaya|Vireonix|OpenRouter|Qwen|Inferway|LLM)\b",raw):
+    # Maps routing providers are transport APIs, not language/audio AI.
+    if (match and match[2]=="nebulla_maps") or re.search(r"(?i)\bNebulla Maps\b",raw):
+        category="bot"
+    elif re.search(r"(?i)\b(?:text AI|text API|audio provider|provider|SmartMod|AI request|text performance|Gemini|Groq\d*|DeepSeek|SandBase|SilvR|Vaaya|Vireonix|OpenRouter|Qwen|Inferway|LLM)\b",raw):
         category="ai"
     if re.search(r"(?i)main process exited|failed with result|traceback \(most recent call last\)|uncaught exception",raw):
         level="error"
