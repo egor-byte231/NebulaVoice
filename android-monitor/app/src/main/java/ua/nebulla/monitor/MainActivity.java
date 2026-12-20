@@ -189,6 +189,15 @@ public final class MainActivity extends Activity {
         LinearLayout c=card(l);c.addView(text("HTTPS URL",12,MUTED));
         EditText url=new EditText(this);url.setTextColor(WHITE);url.setTextSize(15);url.setSingleLine(true);url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);url.setText(Secrets.url(this).isEmpty()?"https://nebullamusic.duckdns.org/nebulla-monitor":Secrets.url(this));c.addView(url);
         space(c,12);c.addView(text("Ключ монітора",12,MUTED));EditText key=new EditText(this);key.setTextColor(WHITE);key.setTextSize(15);key.setSingleLine(true);key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setHint(Secrets.configured(this)?"Введи для зміни":"64 символи");c.addView(key);
+        space(c,12);
+        LinearLayout keyHelp=vertical();keyHelp.setPadding(dp(12),dp(10),dp(12),dp(10));keyHelp.setBackground(bg(0xff211638,LINE,10));
+        keyHelp.addView(strong("Як дізнатися ключ?",14,PURPLE));space(keyHelp,6);
+        keyHelp.addView(text("Підключись до VPS через SSH під користувачем Guestmaxtop і виконай команду:",12,MUTED));space(keyHelp,8);
+        final String keyCommand="cat ~/.nebulla-monitor/token";
+        TextView commandText=text(keyCommand,13,WHITE);commandText.setTypeface(Typeface.MONOSPACE);commandText.setTextIsSelectable(true);keyHelp.addView(commandText);space(keyHelp,8);
+        keyHelp.addView(button("Копіювати команду",()->clip(keyCommand),false));space(keyHelp,8);
+        keyHelp.addView(text("Скопіюй отриманий 64-символьний ключ із термінала в поле вище. Не надсилай його в чат і не використовуй BOT_TOKEN.",12,MUTED));
+        c.addView(keyHelp);
         space(c,10);c.addView(button("Зберегти та підключити",()->{
             try{
                 String newUrl=Secrets.validate(url.getText().toString());
