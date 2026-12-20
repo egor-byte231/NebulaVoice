@@ -1,8 +1,10 @@
 import ast
 import unittest
+import sqlite3
 from pathlib import Path
 from nebulla_conversation import (conversational_intent, social_style, casual_temperature,
-    dialogue_context_policy, clarification_context, plain_greeting_response)
+    dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback,
+    wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer)
 
 class ConversationTests(unittest.TestCase):
     def test_laughter_and_typo_reactions(self):
@@ -18,10 +20,65 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("не відповідай образою", social_style("banter").casefold())
 
     def test_greetings_and_short_followups(self):
-        for text in ("привіт", "здарова", "як справи?", "добрий день"):
+        for text in ("привіт", "здарова", "добрий день", "добрий вечір"):
             self.assertEqual(conversational_intent(text), "greeting")
         for text in ("а ти?", "ого!", "та ну", "це точно", "сам такий", "дякую)"):
             self.assertEqual(conversational_intent(text), "reaction")
+
+    def test_checkins_are_not_greetings_or_clarifications(self):
+        for q in ("Шо робиш?", "Що робиш?", "шо ти робиш зараз", "чо робиш?", "что делаешь?", "чим займаєшся?", "Як справи?", "Як ти?", "Привіт, як справи?", "ти тут?"):
+            with self.subTest(q=q):
+                self.assertEqual(conversational_intent(q),"checkin")
+                self.assertEqual(dialogue_context_policy("checkin",replied=True),"fresh_social")
+                self.assertIsNone(plain_greeting_response(q))
+                self.assertTrue(checkin_fallback(q,1))
+        self.assertIn("з тобою",checkin_fallback("Шо робиш?",1))
+        self.assertIsNone(checkin_fallback("Шо робиш з базою даних?"))
+
+    def test_repeated_greetings_and_generic_support_cleaned(self):
+        draft="Привіт! Я тут, готовий чатитися. Чим можу допомогти?"
+        self.assertEqual(clean_social_reply(draft,"Шо робиш?","checkin"),"")
+        self.assertEqual(clean_social_reply("Привіт! Балакаю з тобою)","Шо робиш?","checkin"),"Балакаю з тобою)")
+        self.assertEqual(clean_social_reply("Привіт) Теж нормально!", "Привіт, як справи?", "checkin"),"Привіт) Теж нормально!")
+        self.assertEqual(clean_social_reply("Привіт) Навзаєм!","Привіт","greeting"),"Привіт) Навзаєм!")
+        self.assertEqual(clean_social_reply("Привіт!", "Ахахах", "laughter"),"")
+        self.assertEqual(clean_social_reply("Привіт!", "Напиши привітання",None),"Привіт!")
+        self.assertEqual(clean_social_reply("Точно. Чим можу допомогти?", "А ти?", "reaction"),"Точно.")
+
+    def test_followup_not_automatically_group_history(self):
+        for text in ("А ти?", "а чому так?", "продовжуй", "Скільки мені років?", "Як мене звати?"):
+            self.assertTrue(wants_recent_dialogue(text, conversational_intent(text)),text)
+            self.assertFalse(requests_chat_history(text),text)
+        self.assertFalse(requests_chat_history("Розкажи історію Франції"))
+        self.assertTrue(requests_chat_history("Проаналізуй історію нашого чату"))
+        self.assertTrue(requests_chat_history("Хто з чату найгрубіший?"))
+
+    def test_context_full_pairs_in_order_no_cross_chat_or_stale_history(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE text_dialogue_turns (chat INTEGER,message_id INTEGER,parent_id INTEGER,participant TEXT,utterance TEXT,answer TEXT,PRIMARY KEY(chat,message_id))')
+        db.executemany('INSERT INTO text_dialogue_turns VALUES (?,?,?,?,?,?)',[
+            (1,5,0,'Maks','Давня тема','Давня відповідь'),
+            (1,70,0,'Maks','Мене звати Максим','Приємно!'),
+            (1,76,70,'Maks','Мені 23','Зрозумів!'),
+            (1,83,76,'Maks','А ти?','Я ШІ'),
+            (1,99,83,'Maks','Репліка з майбутнього','Не показувати'),
+            (2,76,0,'Other','Секрет чужого чату','Не показувати'),
+            (-22,83,76,'Group','Стороння група','Не показувати')])
+        context,count=load_reply_dialogue(db,1,83,'Я Nebulla')
+        self.assertEqual(count,6)
+        for before,after in [("Мене звати Максим","Приємно!"),("Приємно!","Мені 23"),("Мені 23","Зрозумів!"),("Зрозумів!","А ти?"),("А ти?","Я Nebulla")]:
+            self.assertLess(context.index(before),context.index(after))
+        self.assertNotIn("Секрет", context)
+        self.assertNotIn("Не показувати",context)
+        self.assertNotIn("Я ШІ",context)
+        recent,count=recent_private_dialogue(db,1,90)
+        self.assertEqual(count,6)
+        self.assertIn("Мені 23",recent)
+        self.assertNotIn("Давня тема",recent)
+        self.assertNotIn("Репліка з майбутнього",recent)
+        self.assertEqual(recent_private_dialogue(db,-22,90),('',0))
+        self.assertEqual(recent_private_last_answer(db,1,90),'Я ШІ')
 
     def test_clarification_is_not_generic_reaction(self):
         for text in ("Що", "шо?", "чо?", "Що саме?", "в сенсі?", "в смысле", "??", "чому?"):
@@ -86,10 +143,17 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("await classify_history(question, replied, budget, reply)",source)
         self.assertIn("Цитована репліка іншого учасника",source)
         self.assertIn("await bot.send_chat_action(chat, 'typing')",source)
-        self.assertLess(source.index("if policy == 'fresh_social'"), source.index("while parent and parent not in seen"))
+        self.assertLess(source.index("if policy == 'fresh_social'"), source.index("previous, dialogue_count = load_reply_dialogue"))
         self.assertIn("await generate_text(m, question, '', group, diagnostic=diagnostic)", source)
         self.assertIn("SELECT participant,utterance FROM text_dialogue_turns", source)
         self.assertIn("clarification_context(reply_content", source)
+        self.assertIn("recent_private_dialogue(db, chat, m.message_id)", source)
+        generator=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="generate_text")
+        generated=ast.unparse(generator)
+        self.assertIn("answer = clean_social_reply(answer, question, cleanup_intent)",generated)
+        self.assertIn("checkin_fallback(question, m.message_id)",generated)
+        self.assertIn("not wants_recent_dialogue(question, social_intent)",generated)
+        self.assertIn("recent_private_last_answer(db, chat, m.message_id)",generated)
 
 if __name__=="__main__":
     unittest.main()

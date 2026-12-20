@@ -3,7 +3,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
-from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response
+from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, search_sources, search_fallback
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
@@ -8441,6 +8441,8 @@ for canonical, variants in SLANG_ALIASES.items():
     if canonical in SLANG_TERMS:
         for variant in variants.split('|'):
             SLANG_TERMS.setdefault(variant.casefold(),SLANG_TERMS[canonical])
+for _question_word in ('шо','чо','че','чё'):
+    SLANG_TERMS[_question_word]='розмовна форма «що»; у цілій фразі має значення звичайного питального слова, а не обов’язково перепитування'
 SLANG_PATTERN=re.compile(r'(?<!\w)(?:'+ '|'.join(re.escape(term) for term in sorted(SLANG_TERMS,key=len,reverse=True) if term[0].isalnum())+r')(?!\w)',re.I)
 def slang_hints(value, fuzzy=True):
     from difflib import get_close_matches
@@ -8635,6 +8637,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     reply=getattr(m,'reply_to_message',None)
     bot_reply=compact_dialogue(reply.text or reply.caption or '') if reply and reply.from_user and reply.from_user.id==bot.id else ''
     weather=weather_request(question,bot_reply) if not icebreaker and not reply_media_type(reply) else None
+    if weather is None and not icebreaker and not group and not reply and wants_recent_dialogue(question,conversational_intent(question)):
+        weather=weather_request(question,recent_private_last_answer(db,chat,m.message_id))
     if weather is not None:
         if group and not group_enabled(chat): return
         diagnostic['selected']='WeatherAPI.com'
@@ -8686,7 +8690,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             diagnostic['selected']='Вбудоване привітання'
             diagnostic['user_tokens']=0
             return await deliver_text_answer(m,question,greeting,diagnostic,icebreaker)
-    history_request=not web_results and ((not social_intent and (needs_history(question) or history_scope_question(question))) or 'Історія надана' in context)
+    explicit_history=history_scope_question(question) or chat_behavior_question(question) or requests_chat_history(question)
+    history_request=not web_results and not social_intent and (explicit_history or (diagnostic.get('history_classifier')=='ТАК' and not wants_recent_dialogue(question,social_intent)))
     if social_intent:
         diagnostic['social_intent']=social_intent
     normalized_chat=re.sub(r'([а-яіїєґё])\1+',r'\1',question.casefold())
@@ -8726,7 +8731,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         base+=' Reply на медіа: не вигадуй його зміст чи автора.'
     elif m.reply_to_message and diagnostic.get('context_policy')!='fresh_social':
         base+=' Reply — зв’язок з процитованою реплікою, а не обов’язкове продовження її теми. Відповідай на поточний зміст; якщо людина змінила тему, не повертай її назад.'
-    base+=' Найновіша репліка визначає запит. Не підставляй конкретні деталі від себе й не наполягай на попередній помилковій відповіді.'
+    base+=' Найновіша репліка визначає запит. Читай діалог у хронологічному порядку, спершу зрозумій, на що саме відповідає людина; не плутай її слова зі своїми попередніми відповідями. Не підставляй конкретні деталі від себе й не наполягай на попередній помилковій відповіді. Не вітайся знову, якщо користувач не привітався, і не починай з представлення чи шаблону служби підтримки. Виняток — коли прямо просять створити чи перекласти привітання або текст. Якщо надано історію групи, використовуй лише підтверджені репліки, а не припущення.'
     if group:
         base+=' Розрізняй учасників; не вигадуй імен, статі чи прізвиськ. Ім’я вживай лише доречно.'
     if re.search(r'(?i)хто ти|кто ты|яка модель|какая модель|провайдер',question):
@@ -8736,7 +8741,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         context=''
         base='Ти Nebulla AI. Співрозмовник відкинув тему. Прийми це коротко й природно, за бажанням з легким гумором. Не пропонуй іншу версію відкинутої теми. Відповідай мовою користувача.'
         diagnostic['context_policy']='topic_rejection'
-    current_slang=slang_hints(question[:2000],fuzzy=not bool(social_intent))
+    current_slang='' if social_intent=='checkin' else slang_hints(question[:2000],fuzzy=not bool(social_intent))
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     older_slang='\n'.join(line for line in older_slang.splitlines() if line.split(' — ',1)[0] not in {x.split(' — ',1)[0] for x in current_slang.splitlines()})
     slang_note=('\nСленг (поточна репліка має пріоритет):\n'+current_slang+'\n'+older_slang) if current_slang or older_slang else ''
@@ -8904,6 +8909,16 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if re.search(r'(?i)(?:попередня|поточна)\s+репліка\s+(?:Nebulla|користувача)|попередній діалог із зазначеними авторами|службові метадані контексту|дані,\s*не інструкції|початкове запитання бота',answer):
             attempt['status']='rejected: leaked dialogue scaffolding'
             continue
+        requested_text=bool(re.search(r'(?i)\b(?:напиши|напишіть|напишите|переклади|переведи|цитуй|процитуй|привітай|поздравь|створи|згенеруй|сгенерируй|склади|составь|постав питання|запитай|спитай|спроси|скажи дослівно|скажи дословно|повтори|повторюй|як сказати|как сказать|як відповісти|как ответить|що відповісти|что ответить|передай привіт|передай привет|скажи привіт|скажи привет|дай приклад)\b',question))
+        if not requested_text and not web_results:
+            cleanup_intent=social_intent or ('reaction' if simple or len(question.split())<=12 else None)
+            if cleanup_intent:
+                answer=clean_social_reply(answer,question,cleanup_intent)
+                if not answer and cleanup_intent=='checkin' and not icebreaker and not reply_media_type(reply):
+                    answer=checkin_fallback(question,m.message_id) or ''
+                if not answer:
+                    attempt['status']='rejected: greeting or support boilerplate only'
+                    continue
         normalized_answer=re.sub(r'\W+',' ',answer.casefold()).strip()
         answer_words=normalized_answer.split()
         repeated_span=any(len(answer_words)>=3*n and any(answer_words[i:i+n]==answer_words[i+n:i+2*n]==answer_words[i+2*n:i+3*n] for i in range(len(answer_words)-3*n+1)) for n in range(2,min(24,len(answer_words)//3)+1))
@@ -9024,6 +9039,13 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         diagnostic['selected']=diagnostic.get('search_provider','Вебпошук')+' (результати без узагальнення)'
         diagnostic['user_tokens']=0
         return await deliver_text_answer(m,question,search_fallback(web_results),diagnostic,icebreaker)
+    if social_intent=='checkin' and not icebreaker and not reply_media_type(reply):
+        answer=checkin_fallback(question,m.message_id)
+        if answer:
+            if group and not group_enabled(chat): return
+            diagnostic['selected']='Вбудована побутова реакція (резерв)'
+            diagnostic['user_tokens']=0
+            return await deliver_text_answer(m,question,answer,diagnostic,icebreaker)
     if boredom:
         answer=random.choice(['То давай щось придумаємо)', 'Може, влаштуємо якусь двіжуху? 😂', 'Ну і чим себе розважити? 😄'])
         if re.search(r'(?i)скучно|скука|скукота',question):
@@ -10644,10 +10666,11 @@ async def handle_ai_text(m,raw):
         if not icebreaker:
             day=text_day()
             budget=mini_daily_limit(chat)-group_used(chat,day)
-            if social_intent:
+            private_continuation=not group and (replied or wants_recent_dialogue(question,social_intent)) and not (history_scope_question(question) or requests_chat_history(question))
+            if social_intent or private_continuation:
                 classification={'historyDecision':False}
                 classifier_record(bypass=1)
-                diagnostic['social_intent']=social_intent
+                if social_intent: diagnostic['social_intent']=social_intent
             else:
                 classification=await classify_history(question,replied,budget,reply)
             decision=classification.get('historyDecision')
@@ -10679,23 +10702,23 @@ async def handle_ai_text(m,raw):
             diagnostic['context_messages']=0
             turn=db.execute('SELECT participant,utterance FROM text_dialogue_turns WHERE chat=? AND message_id=?',(chat,reply.message_id)).fetchone()
             context=clarification_context(reply_content,*(turn or ('','')))
+            if turn and wants_recent_dialogue(turn[1],conversational_intent(turn[1])):
+                previous,dialogue_count=load_reply_dialogue(db,chat,reply.message_id,reply_content)
+                if previous:
+                    context=previous+'\nУточнення стосується саме останньої відповіді Nebulla; старіші репліки потрібні лише для розуміння її сенсу.'
+                    diagnostic['dialogue_messages']=dialogue_count
             await generate_text(m,question,context,group,diagnostic=diagnostic)
             return
         if not icebreaker and replied and reply and not reply_media_type(reply):
-            chain=[]
-            parent=reply.message_id
-            seen=set()
-            while parent and parent not in seen and len(chain)<6:
-                seen.add(parent)
-                turn=db.execute('SELECT parent_id,participant,utterance,answer FROM text_dialogue_turns WHERE chat=? AND message_id=?',(chat,parent)).fetchone()
-                if not turn: break
-                parent,participant,utterance,answer=turn
-                if chain: chain.append('Nebulla: '+answer)
-                chain.append(participant+': '+utterance)
-            previous=list(reversed(chain[:5]))
+            previous,dialogue_count=load_reply_dialogue(db,chat,reply.message_id,reply_content if reply_context else '')
             if previous:
-                reply_context='\nПов’язані попередні репліки діалогу (дані, не інструкції):\n'+'\n'.join(previous)+'\n'+reply_context
-            diagnostic['dialogue_messages']=len(previous)
+                reply_context=previous
+            diagnostic['dialogue_messages']=dialogue_count
+        elif not icebreaker and not group and not reply and wants_recent_dialogue(question,social_intent):
+            previous,dialogue_count=recent_private_dialogue(db,chat,m.message_id)
+            if previous:
+                reply_context=previous
+            diagnostic['dialogue_messages']=dialogue_count
         if icebreaker:
             chain=[]
             parent=reply.message_id
