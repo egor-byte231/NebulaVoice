@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
-from nebulla_live_data import (WeatherRequest, WEATHER_SOURCE, WEATHER_ASK_CITY, WEATHER_URL, SEARCH_URL,
+from nebulla_live_data import (WeatherRequest, WEATHER_SOURCE, WEATHER_ASK_CITY, WEATHER_URL, SEARCH_URL, EXA_URL, SERPER_URL,
     weather_request, should_search, LiveData, LiveUnavailable, format_weather, search_context, search_sources, search_fallback)
 
 WEATHER = {
@@ -107,6 +107,37 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.call_args.kwargs['payload']['search_depth'],'basic')
         self.assertFalse(request.call_args.kwargs['payload']['include_raw_content'])
         self.assertIn('[1]',search_context(out));self.assertIn(out[-1]['url'],search_fallback(out))
+    async def test_exa_recurring_free_route(self):
+        response={'results':[{'title':'News','url':'https://example.com/news','highlights':['Current evidence','second excerpt']}]}
+        request=AsyncMock(return_value=response)
+        live=LiveData(request)
+        with patch.dict(os.environ,{'EXA_API_KEY':'fake'},clear=True):
+            result=await live.search('Пошукай актуальні новини')
+            await live.search('Пошукай загальну інформацію')
+        self.assertEqual(result[0]['provider'],'Exa')
+        self.assertIn('Current evidence',result[0]['content'])
+        self.assertEqual(request.await_args_list[0].args,('POST',EXA_URL))
+        self.assertEqual(request.await_args_list[0].kwargs['payload']['type'],'auto')
+        self.assertEqual(request.await_args_list[1].kwargs['payload']['type'],'lite')
+        self.assertEqual(request.call_args.kwargs['payload']['numResults'],4)
+        self.assertEqual(request.call_args.kwargs['payload']['contents'],{'highlights':True})
+
+    async def test_serper_works_without_tavily_and_fallback_cools_down(self):
+        response={'organic':[{'title':'News','link':'https://example.com/news','snippet':'Evidence'}]}
+        request=AsyncMock(side_effect=[LiveUnavailable('http_429'),response,response])
+        live=LiveData(request)
+        with patch.dict(os.environ,{'EXA_API_KEY':'fake','SERPER_API_KEY':'fake'},clear=True):
+            result=await live.search('Пошукай новини')
+            await live.search('Пошукай  новини')
+            await live.search('Пошукай іншу новину')
+        self.assertEqual(result[0]['provider'],'Serper')
+        self.assertEqual(result[0]['url'],'https://example.com/news')
+        self.assertEqual(request.await_count,3)
+        self.assertEqual(request.await_args_list[0].args,('POST',EXA_URL))
+        self.assertEqual(request.await_args_list[1].args,('POST',SERPER_URL))
+        self.assertEqual(request.await_args_list[2].args,('POST',SERPER_URL))
+        self.assertEqual(request.call_args.kwargs['payload']['num'],4)
+
     async def test_missing_key_and_invalid_response_fail_closed(self):
         request=AsyncMock(return_value={})
         live=LiveData(request)

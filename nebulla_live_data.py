@@ -18,6 +18,8 @@ WEATHER_SOURCE = 'Джерело: WeatherAPI.com (https://www.weatherapi.com/)'
 WEATHER_ASK_CITY = 'У якому місті перевірити погоду? Напиши назву міста.'
 WEATHER_URL = 'https://api.weatherapi.com/v1/forecast.json'
 SEARCH_URL = 'https://api.tavily.com/search'
+EXA_URL = 'https://api.exa.ai/search'
+SERPER_URL = 'https://google.serper.dev/search'
 
 # Properly handle common inflected names in Ukrainian/Russian, including the
 # reported Krakow/Warsaw exchange. All other names are passed to the geocoder.
@@ -114,6 +116,7 @@ class LiveData:
         self._clock = clock
         self._cache = OrderedDict()
         self._slots = asyncio.Semaphore(3)
+        self._search_cooldowns = {}
 
     async def _http(self, method, url, *, params=None, headers=None, payload=None):
         # Do not log request errors (weather key is in the query string).
@@ -123,7 +126,7 @@ class LiveData:
                     raise LiveUnavailable('http_'+str(response.status))
                 return await response.json()
 
-    async def _cached(self,key,call,ttl=300):
+    async def _cached(self,key,call,ttl=300,timeout=9):
         item=self._cache.get(key)
         if item and self._clock()-item[0]<ttl:
             self._cache.move_to_end(key)
@@ -143,7 +146,7 @@ class LiveData:
                     self._cache.popitem(last=False)
                 return result
         try:
-            return await asyncio.wait_for(run(),timeout=9)
+            return await asyncio.wait_for(run(),timeout=timeout)
         except LiveUnavailable:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
@@ -176,34 +179,76 @@ class LiveData:
             raise LiveUnavailable('weather_invalid_response') from None
 
     async def search(self, question):
-        key=os.getenv('TAVILY_API_KEY','').strip()
-        if not key:
+        # Prefer the recurring free Exa tier; Serper and Tavily are optional.
+        providers=[(name,os.getenv(env,'').strip()) for name,env in (
+            ('Exa','EXA_API_KEY'),('Serper','SERPER_API_KEY'),('Tavily','TAVILY_API_KEY'))]
+        providers=[(name,key) for name,key in providers if key]
+        if not providers:
             raise LiveUnavailable('search_not_configured')
-        # No chat transcript, usernames, Telegram IDs or API keys in the query.
+        # Only the current search query is sent, never archived chat history.
         query=clean_text(question,500)
-        async def fetch():
-            raw=await self._requester('POST',SEARCH_URL,headers={'Authorization':'Bearer '+key},payload={'query':query,'search_depth':'basic','max_results':4,'include_answer':False,'include_raw_content':False,'include_images':False})
+
+        async def fetch_provider(name,key):
+            if name=='Exa':
+                # Auto for time-sensitive requests, low-cost Lite for other searches.
+                is_current=bool(_CURRENT.search(query) or _ALWAYS_LIVE.search(query) or re.search(r'\b(?:новин\w*|новост\w*|news)\b',query,re.I))
+                raw=await self._requester('POST',EXA_URL,headers={'x-api-key':key},payload={
+                    'query':query,'type':'auto' if is_current else 'lite','numResults':4,
+                    'contents':{'highlights':True}})
+            elif name=='Serper':
+                raw=await self._requester('POST',SERPER_URL,headers={'X-API-KEY':key},payload={
+                    'q':query,'num':4,'hl':'uk' if re.search(r'[а-яіїєґё]',query,re.I) else 'en'})
+            else:
+                raw=await self._requester('POST',SEARCH_URL,headers={'Authorization':'Bearer '+key},payload={
+                    'query':query,'search_depth':'basic','max_results':4,'include_answer':False,
+                    'include_raw_content':False,'include_images':False})
             if not isinstance(raw,dict):
                 raise LiveUnavailable('search_invalid_response')
+            items=raw.get('organic' if name=='Serper' else 'results')
             results=[]
-            for result in raw.get('results') or [] if isinstance(raw.get('results'),list) else []:
+            for result in items if isinstance(items,list) else []:
                 if not isinstance(result,dict):
                     continue
-                url=str(result.get('url') or '')
+                url=str(result.get('link' if name=='Serper' else 'url') or '')
                 try:
                     p=urlsplit(url)
                     valid=p.scheme in ('http','https') and p.hostname and not p.username and not p.password
                 except ValueError:
                     valid=False
-                snippet=clean_text(result.get('content'),350)
+                if name=='Exa':
+                    highlights=result.get('highlights')
+                    body=' '.join(s for s in highlights if isinstance(s,str)) if isinstance(highlights,list) else ''
+                    if not body:
+                        body=result.get('text') or ''
+                else:
+                    body=result.get('snippet' if name=='Serper' else 'content')
+                snippet=clean_text(body,350)
                 if valid and len(url)<300 and not re.search(r'\s',url) and snippet and all(r['url']!=url for r in results):
-                    results.append({'title':clean_text(result.get('title'),100) or p.hostname,'url':url,'content':snippet})
+                    results.append({'title':clean_text(result.get('title'),100) or p.hostname,'url':url,'content':snippet,'provider':name})
                 if len(results)>=4:
                     break
             if not results:
                 raise LiveUnavailable('search_no_results')
             return results
-        return await self._cached(('search',query.casefold()),fetch)
+
+        async def fetch():
+            last_error='search_providers_cooldown'
+            for name,key in providers:
+                if self._search_cooldowns.get(name,0)>self._clock():
+                    continue
+                try:
+                    return await fetch_provider(name,key)
+                except LiveUnavailable as exc:
+                    # No more requests to an exhausted/unauthorized provider for five minutes.
+                    last_error=str(exc)
+                    cooldown=300 if last_error in ('http_401','http_402','http_403','http_429') else 30
+                except (aiohttp.ClientError,asyncio.TimeoutError,TypeError,ValueError):
+                    last_error='provider_unavailable'
+                    cooldown=30
+                self._search_cooldowns[name]=self._clock()+cooldown
+            raise LiveUnavailable(last_error)
+
+        return await self._cached(('search',tuple(name for name,key in providers),query.casefold()),fetch,timeout=12)
 
 
 def _number(value):
