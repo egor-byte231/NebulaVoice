@@ -37,14 +37,14 @@ public final class MonitorService extends Service {
     @Override public void onCreate(){
         super.onCreate();
         NotificationManager m=getSystemService(NotificationManager.class);
-        m.createNotificationChannel(new NotificationChannel("monitor","Nebulla Monitor",NotificationManager.IMPORTANCE_LOW));
+        m.createNotificationChannel(new NotificationChannel("monitor_silent","Nebulla Monitor — фоновий режим",NotificationManager.IMPORTANCE_MIN));
         m.createNotificationChannel(new NotificationChannel("alerts","Помилки Nebulla",NotificationManager.IMPORTANCE_HIGH));
     }
     private PendingIntent open(){return PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
     private Notification foreground(){
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,MonitorService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this,"monitor").setSmallIcon(ua.nebulla.monitor.R.drawable.ic_nebulla)
-            .setContentTitle("Nebulla Monitor").setContentText(status+" · "+streamStatus).setContentIntent(open())
+        return new Notification.Builder(this,"monitor_silent").setSmallIcon(ua.nebulla.monitor.R.drawable.ic_nebulla)
+            .setContentTitle("Nebulla Monitor").setContentText("Фоновий моніторинг").setSilent(true).setContentIntent(open())
             .setOngoing(true).addAction(new Notification.Action.Builder(null,"Зупинити",stop).build()).build();
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
@@ -91,7 +91,7 @@ public final class MonitorService extends Service {
                 if(Double.isFinite(cpu)){synchronized(MonitorService.class){cpuHistory.add((float)cpu);while(cpuHistory.size()>60)cpuHistory.removeFirst();}}
             }
         }catch(Exception e){if(alive.get()){if("VPS онлайн".equals(status))alert("Втрачено з'єднання","Моніторинг VPS тимчасово недоступний.");status="VPS недоступний";}}
-        finally{HttpsURLConnection c=pollConnection;pollConnection=null;if(c!=null)c.disconnect();if(alive.get()){changed();getSystemService(NotificationManager.class).notify(17,foreground());}}
+        finally{HttpsURLConnection c=pollConnection;pollConnection=null;if(c!=null)c.disconnect();if(alive.get()){changed();}}
     }
     private void streamLoop(){
         long delay=1500;
@@ -135,13 +135,7 @@ public final class MonitorService extends Service {
         }
     }
     private static synchronized void append(JSONObject item){logs.add(item);while(logs.size()>750)logs.removeFirst();}
-    private synchronized void alert(String title,String message){
-        if(System.currentTimeMillis()-lastAlert<20000)return;
-        lastAlert=System.currentTimeMillis();
-        try{getSystemService(NotificationManager.class).notify(18,new Notification.Builder(this,"alerts")
-            .setSmallIcon(ua.nebulla.monitor.R.drawable.ic_nebulla).setContentTitle(title).setContentText(message)
-            .setContentIntent(open()).setAutoCancel(true).build());}catch(SecurityException ignored){}
-    }
+    private synchronized void alert(String title,String message){ /* Errors remain in the in-app journal. */ }
     @Override public void onTimeout(int startId,int fgsType){stopSelf();}
     @Override public void onDestroy(){
         alive.set(false);notifications.removeCallbacks(pushChange);running=false;status="Моніторинг зупинено";streamStatus="Потік зупинено";
