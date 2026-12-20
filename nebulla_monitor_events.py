@@ -8,6 +8,10 @@ import re
 import sqlite3
 import time
 import nebulla_monitor_groups as groups
+try:
+    from aiogram.exceptions import TelegramForbiddenError
+except ImportError:  # Monitor-only test environments need not install aiogram.
+    TelegramForbiddenError = ()
 
 _group = contextvars.ContextVar('monitor_group', default=None)
 
@@ -31,6 +35,44 @@ def record_command(chat, command, status, seconds, path="monitor-events.db"):
             failed=failed+excluded.failed""",
             (day,chat,command,1,int(status=="replied"),int(status=="silent"),int(status=="failed")))
     emit("command", chat=chat, command=command, status=status, ms=round(seconds*1000))
+
+def confirmed_group_departure(exc,chat):
+    """Only Telegram's explicit removal response for this exact group."""
+    if not isinstance(exc,TelegramForbiddenError) or not isinstance(chat,int) or chat>=0:
+        return False
+    if getattr(getattr(exc,"method",None),"chat_id",None)!=chat:
+        return False
+    reason=str(getattr(exc,"message","") or exc).casefold()
+    return any(phrase in reason for phrase in ("bot was kicked from the supergroup chat",
+        "bot was kicked from the group chat","bot is not a member of the supergroup chat",
+        "bot is not a member of the group chat"))
+
+def mark_group_departed(chat,path="state.db"):
+    # Preserve the roster and historical statistics. Telegram membership events
+    # already restore this flag when the bot is added again.
+    with sqlite3.connect(path,timeout=2) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS publication_membership (chat INTEGER PRIMARY KEY,present INTEGER NOT NULL)")
+        cur=db.execute("INSERT INTO publication_membership VALUES (?,0) ON CONFLICT(chat) DO UPDATE SET present=0 WHERE present<>0",(chat,))
+        return bool(cur.rowcount)
+
+async def dispatch_group_event(handler,event,data,state=None):
+    try:
+        return await handler(event,data)
+    except Exception as exc:
+        chat=event.chat.id
+        if not confirmed_group_departure(exc,chat):
+            raise
+        # A stale group update cannot be answered: acknowledge it instead of
+        # returning HTTP 500 and forcing Telegram to redeliver the same update.
+        try:
+            changed=await asyncio.to_thread(mark_group_departed,chat)
+            if changed:
+                LOG.warning("Telegram confirmed bot removed from group chat=%s; group marked absent",chat)
+        except Exception:
+            LOG.warning("Unable to persist Telegram group absence chat=%s",chat)
+        if state is not None:
+            state["failed"]=False
+        return None
 
 def command_middleware(classify):
     async def middleware(handler, event, data):
@@ -58,12 +100,12 @@ def command_middleware(classify):
             except Exception:
                 key = None
             if not key or not SAFE_ID.fullmatch(key):
-                return await handler(event,data)
+                return await dispatch_group_event(handler,event,data)
             state = dict(chat=chat, sent=False, failed=False, active=True)
             token = _active.set(state)
             start = time.monotonic()
             try:
-                return await handler(event,data)
+                return await dispatch_group_event(handler,event,data,state)
             except BaseException:
                 state["failed"] = True
                 raise

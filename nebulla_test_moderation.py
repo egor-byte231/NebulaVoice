@@ -1,6 +1,7 @@
 """Test-only moderation commands. All member actions use live hierarchy checks."""
 import logging
 from nebulla_identity import ban_event
+from nebulla_monitor_events import confirmed_group_departure
 import asyncio
 import re
 import html
@@ -468,7 +469,9 @@ async def handle(message):
                 confirmation=response or ('✅ '+key+' — '+mention(target.user))
         except ValueError as exc:
             return await message.reply(str(exc),parse_mode=None)
-        except Exception:
+        except Exception as exc:
+            if confirmed_group_departure(exc,chat):
+                raise  # The outer group middleware acknowledges this stale update.
             logging.exception('Test moderation command failed')
             return await message.reply('Не вдалося виконати дію. Перевір права бота та формат команди.')
     await message.reply(confirmation,parse_mode='HTML')

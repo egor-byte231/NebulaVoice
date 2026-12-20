@@ -4,7 +4,9 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
+from types import SimpleNamespace
+import nebulla_monitor_events as monitor_events
 from aiohttp.test_utils import AioHTTPTestCase
 from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer,journal_rows
 from nebulla_monitor_events import record_command,command_middleware,monitor_send
@@ -92,6 +94,57 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("chat not found",event["message"])
             self.assertIn("get_chat_member",event["message"])
             self.assertEqual(rows[2]["MESSAGE"],lines[-1])
+        asyncio.run(run())
+
+    def test_removed_bot_update_acknowledged_without_false_command_error(self):
+        class FakeForbidden(Exception):
+            def __init__(self,chat,message):
+                self.method=SimpleNamespace(chat_id=chat)
+                self.message=message
+                super().__init__(message)
+        class SendMessage:
+            chat_id=-42
+        async def run():
+            with tempfile.TemporaryDirectory() as d:
+                state=Path(d)/"state.db"
+                with sqlite3.connect(state) as db:
+                    db.execute("CREATE TABLE publication_membership(chat INTEGER PRIMARY KEY,present INTEGER)")
+                    db.execute("INSERT INTO publication_membership VALUES(-42,1)")
+                    db.execute("CREATE TABLE group_roster(chat INTEGER,user_id INTEGER)")
+                    db.execute("INSERT INTO group_roster VALUES(-42,123)")
+                real_mark=monitor_events.mark_group_departed
+                event=SimpleNamespace(chat=SimpleNamespace(id=-42,type="supergroup",title="Test"),
+                     from_user=SimpleNamespace(id=123,is_bot=False),content_type="text",text="!бан")
+                error=FakeForbidden(-42,"Forbidden: bot was kicked from the supergroup chat")
+                send=AsyncMock(side_effect=error)
+                async def handler(event,data):
+                    try: raise ValueError("Потрібен рівень 3 або вище.")
+                    except ValueError: return await monitor_send(send,None,SendMessage())
+                with (patch.object(monitor_events,"TelegramForbiddenError",FakeForbidden),
+                     patch.object(monitor_events.groups,"record_activity"),
+                     patch.object(monitor_events.groups,"schedule_metadata"),
+                     patch.object(monitor_events.groups,"record_operation") as op,
+                     patch.object(monitor_events,"record_command") as record,
+                     patch.object(monitor_events,"mark_group_departed",side_effect=lambda chat: real_mark(chat,state))):
+                    middleware=command_middleware(lambda text:"!бан")
+                    with self.assertLogs("nebulla.monitor",level="WARNING") as logs:
+                        self.assertIsNone(await middleware(handler,event,{}))
+                        self.assertIsNone(await middleware(handler,event,{}))
+                    self.assertEqual(len(logs.output),1)
+                    self.assertEqual(record.call_args.args[2],"silent")
+                    self.assertEqual(op.call_args.args,(-42,"bot_api_errors"))
+                    with sqlite3.connect(state) as db:
+                        self.assertEqual(db.execute("SELECT present FROM publication_membership WHERE chat=-42").fetchone(),(0,))
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM group_roster").fetchone(),(1,))
+                    # A different group or generic write prohibition must not be hidden.
+                    with self.assertRaises(FakeForbidden):
+                        await middleware(AsyncMock(side_effect=FakeForbidden(-43,error.message)),event,{})
+                    with self.assertRaises(FakeForbidden):
+                        await middleware(AsyncMock(side_effect=FakeForbidden(-42,"Forbidden: bot can't send messages")),event,{})
+                    # Ordinary permission denial delivered normally is still a reply.
+                    send.side_effect=None;send.return_value=True
+                    await middleware(handler,event,{})
+                    self.assertEqual(record.call_args.args[2],"replied")
         asyncio.run(run())
 
     def test_ring_gap(self):
