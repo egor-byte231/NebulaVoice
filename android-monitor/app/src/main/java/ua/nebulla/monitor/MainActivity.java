@@ -32,10 +32,16 @@ public final class MainActivity extends Activity {
     private int tab=0,errorTab=0,logTab=0;
     private boolean paused=false,registered=false,showingSettings=false;
     private double rendered=-1;
+    private String renderedStatus="";
     private File pendingFile;
     private JSONArray notes=new JSONArray();
     private long nextNoteNumber=1,lastLogRevision=-1;
-    private int logLimit=750;
+    private static final int LOG_PAGE_SIZE=200;
+    private int logLimit=LOG_PAGE_SIZE;
+    private final java.util.concurrent.ExecutorService logPool=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int logGeneration=0;
+    private boolean logReadRunning=false,logReadAgain=false,refreshScheduled=false;
+    private String journalError="";
     private TextView moreLogs;
     private String groupSelected=null,groupPeriod="day",groupSearch="";
     private int groupFilter=0;
@@ -117,8 +123,8 @@ public final class MainActivity extends Activity {
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){scheduleRefresh();}
     };
-    private final Runnable refreshTask=()->refresh(false);
-    private void scheduleRefresh(){ui.removeCallbacks(refreshTask);ui.postDelayed(refreshTask,120);}
+    private final Runnable refreshTask=()->{refreshScheduled=false;refresh(false);};
+    private void scheduleRefresh(){if(!refreshScheduled){refreshScheduled=true;ui.postDelayed(refreshTask,350);}}
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private GradientDrawable bg(int color,int stroke,int radius){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(stroke!=0)d.setStroke(dp(1),stroke);return d;
@@ -154,7 +160,7 @@ public final class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);
         registered=true;refresh(true);
     }
-    @Override protected void onStop(){if(registered){unregisterReceiver(receiver);registered=false;}ui.removeCallbacks(refreshTask);super.onStop();}
+    @Override protected void onStop(){if(registered){unregisterReceiver(receiver);registered=false;}ui.removeCallbacks(refreshTask);refreshScheduled=false;super.onStop();}
     private void buildShell(){
         root.removeAllViews();header=vertical();header.setPadding(dp(18),dp(17),dp(18),dp(12));
         LinearLayout top=horizontal();TextView logo=strong("N",25,PURPLE);logo.setGravity(Gravity.CENTER);logo.setBackground(bg(0xff211638,0xff6945a7,12));top.addView(logo,new LinearLayout.LayoutParams(dp(42),dp(42)));
@@ -183,7 +189,7 @@ public final class MainActivity extends Activity {
         }catch(Exception e){toast("Не вдалося запустити монітор. Відкрий налаштування.");}
     }
     private void settings(){
-        groupSelected=null;groupGeneration++;showingSettings=true;buildNav();body.removeAllViews();ScrollView ss=new ScrollView(this);body.addView(ss,new LinearLayout.LayoutParams(-1,-1));LinearLayout l=vertical();l.setPadding(dp(18),dp(8),dp(18),dp(18));ss.addView(l);
+        groupSelected=null;groupGeneration++;logGeneration++;showingSettings=true;buildNav();body.removeAllViews();ScrollView ss=new ScrollView(this);body.addView(ss,new LinearLayout.LayoutParams(-1,-1));LinearLayout l=vertical();l.setPadding(dp(18),dp(8),dp(18),dp(18));ss.addView(l);
         l.addView(strong("Підключення до VPS",26,WHITE));space(l,10);
         l.addView(text("Потрібні HTTPS-адреса монітора та окремий ключ власника з сервера. Ключ бота не вводь.",14,MUTED));space(l,17);
         LinearLayout c=card(l);c.addView(text("HTTPS URL",12,MUTED));
@@ -217,7 +223,7 @@ public final class MainActivity extends Activity {
         space(l,12);l.addView(text("Android може обмежувати роботу у фоні. VPS зберігає незалежний журнал; історію можна копіювати після повторного підключення.",13,MUTED));
     }
     private void showTab(int target,boolean animate){
-        groupSelected=null;groupGeneration++;groupLoading=false;loadNotes();logLimit=750;lastLogRevision=-1;showingSettings=false;tab=target;rendered=-1;paused=false;buildNav();body.removeAllViews();
+        groupSelected=null;groupGeneration++;logGeneration++;journalError="";groupLoading=false;loadNotes();logLimit=LOG_PAGE_SIZE;lastLogRevision=-1;showingSettings=false;tab=target;rendered=-1;paused=false;buildNav();body.removeAllViews();
         panel=vertical();panel.setPadding(dp(16),dp(4),dp(16),dp(5));body.addView(panel,new LinearLayout.LayoutParams(-1,-2));
         String[] headings={"Стан інфраструктури","Журнал наживо","Текстові моделі","Активність груп","Помилки та попередження"};
         panel.addView(strong(headings[tab],24,WHITE));streamText=text("",12,MUTED);panel.addView(streamText);space(panel,9);
@@ -236,14 +242,14 @@ public final class MainActivity extends Activity {
             LinearLayout noteTools=horizontal();weight(noteTools,button("+ Примітка",this::addNote,false));weight(noteTools,button("Усі примітки",this::listNotes,false));panel.addView(noteTools);space(panel,5);
             TextView pause=button("Пауза Ⅱ",()->{},false);pause.setOnClickListener(v->{paused=!paused;pause.setText(paused?"Продовжити ▶":"Пауза Ⅱ");if(!paused)refresh(true);});panel.addView(pause);
             logList=new ListView(this);logList.setBackgroundColor(BG);logList.setDivider(null);logList.setPadding(dp(16),dp(4),dp(16),dp(8));logList.setClipToPadding(false);
-            moreLogs=button("Показати старіші логи",()->{logLimit+=750;refresh(true);},false);
+            moreLogs=button("Показати старіші логи",()->{logLimit+=LOG_PAGE_SIZE;refresh(true);},false);
             moreLogs.setVisibility(View.GONE);
             logList.addFooterView(moreLogs,null,false);
             adapter=new LogAdapter();logList.setAdapter(adapter);
             FrameLayout logFrame=new FrameLayout(this);logFrame.addView(logList,new FrameLayout.LayoutParams(-1,-1));
             TextView empty=text("Немає записів у вибраному розділі",14,MUTED);empty.setGravity(Gravity.CENTER);logFrame.addView(empty,new FrameLayout.LayoutParams(-1,-1));logList.setEmptyView(empty);
             body.addView(logFrame,new LinearLayout.LayoutParams(-1,0,1));
-            logList.setOnItemClickListener((parent,v,pos,id)->{if(pos>=adapter.items.size())return;JSONObject item=adapter.items.get(pos);if(item.optBoolean("note")){noteMenu(item);return;}new AlertDialog.Builder(this).setTitle(formatTime(item.optDouble("ts"))).setMessage(item.optString("message")).setPositiveButton("Закрити",null).setNeutralButton("Копіювати",(d,w)->clip(formatEvent(item))).show();});
+            logList.setOnItemClickListener((parent,v,pos,id)->{if(pos>=adapter.items.size())return;JSONObject item=adapter.items.get(pos);if(item.optBoolean("note")){noteMenu(item);return;}String raw=item.optString("message");new AlertDialog.Builder(this).setTitle(formatTime(item.optDouble("ts"))).setMessage(preview(raw,20000)).setPositiveButton("Закрити",null).setNeutralButton("Копіювати все",(d,w)->copyOrSave(formatEvent(item))).show();});
         }else{
             scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();content.setPadding(dp(16),dp(4),dp(16),dp(14));scroll.addView(content);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         }
@@ -258,32 +264,71 @@ public final class MainActivity extends Activity {
         if(tab==3&&groupSelected!=null){fetchGroup(false);return;}
         if(tab==1||tab==4){
             if((paused&&!force)||adapter==null)return;
-            long revision=LogStore.revision.get();if(!force&&lastLogRevision==revision)return;
-            List<JSONObject> filtered;
-            try{filtered=LogStore.get(this).recent(LogStore.endpoint(this),scope(),logLimit+1);}
-            catch(Exception e){streamText.append("\nЛокальне сховище недоступне");return;}
-            lastLogRevision=revision;
-            boolean more=filtered.size()>logLimit;
-            if(more)filtered.remove(filtered.size()-1);
-            // Show markers in the loaded time range, so old notes do not imply missing logs.
-            double oldest=more&&!filtered.isEmpty()?filtered.get(filtered.size()-1).optDouble("ts"):Double.NEGATIVE_INFINITY;
-            for(JSONObject n:sortedNotes())if(n.optDouble("ts")>=oldest)filtered.add(n);
-            filtered.sort(NEWEST_FIRST);
-            moreLogs.setVisibility(more?View.VISIBLE:View.GONE);
-            int first=logList.getFirstVisiblePosition();View child=logList.getChildAt(0);int top=child==null?0:child.getTop();JSONObject anchor=first<adapter.items.size()?adapter.items.get(first):null;
-            boolean atTop=adapter.items.isEmpty()||(first==0&&top>=logList.getPaddingTop()-dp(2));adapter.items=filtered;adapter.notifyDataSetChanged();
-            if(atTop&&!filtered.isEmpty())logList.setSelection(0);else if(anchor!=null){int index=-1;String key=LogStore.key(anchor);for(int i=0;i<filtered.size();i++)if(key.equals(LogStore.key(filtered.get(i)))){index=i;break;}if(index>=0)logList.setSelectionFromTop(index,top-logList.getPaddingTop());}
+            if(!journalError.isEmpty())streamText.append("\n"+journalError);
+            requestLogs(force);
             return;
         }
         double stamp=snap.optDouble("ts",-1);
-        if(!force&&stamp==rendered)return;rendered=stamp;
+        String state=MonitorService.status+"|"+snap.optString("journal_ready");
+        if(!force&&stamp==rendered&&state.equals(renderedStatus))return;rendered=stamp;renderedStatus=state;
         if(content==null)return;int y=scroll.getScrollY();content.removeAllViews();
         if(!snap.has("system")){
-            LinearLayout c=card(content);c.addView(strong("Дані ще не надійшли",18,WHITE));space(c,8);c.addView(text("Перевір адресу, ключ і стан сервісу на VPS.",14,MUTED));c.addView(button("Підключення",this::settings,false));return;
+            LinearLayout c=card(content);c.addView(strong("Дані ще не надійшли",18,WHITE));space(c,8);c.addView(text(MonitorService.status.contains("502")?"HTTP 502: Nginx відповідає, але сервер монітора недоступний. Перевір nebulla-monitor.service на VPS.":"Перевір адресу, ключ і стан сервісу на VPS.",14,MUTED));c.addView(button("Підключення",this::settings,false));return;
         }
         if(!"VPS онлайн".equals(MonitorService.status)){LinearLayout c=card(content);c.addView(text("Останні збережені дані. З'єднання неактивне.",13,AMBER));}
+        if(tab==0&&snap.has("journal_ready")&&!snap.optBoolean("journal_ready")){LinearLayout c=card(content);c.addView(text("Архів логів ще не готовий. VPS імпортує журнал або сховище недоступне.",13,AMBER));}
         if(tab==0)server(snap.optJSONObject("system"));else if(tab==2)ai(snap);else groups(snap);
         scroll.post(()->scroll.scrollTo(0,y));
+    }
+    private static String preview(String raw,int limit){
+        return raw.length()<=limit?raw:raw.substring(0,limit)+"\n… Повний запис доступний для копіювання";
+    }
+    private void requestLogs(boolean force){
+        long revision=LogStore.revision.get();
+        if(!force&&lastLogRevision==revision)return;
+        if(logReadRunning){logReadAgain=true;return;}
+        if(isFinishing()||isDestroyed()||logPool.isShutdown())return;
+        logReadRunning=true;logReadAgain=false;
+        final int generation=logGeneration,limit=logLimit;
+        final String selectedScope=scope();
+        final List<JSONObject> markers=sortedNotes();
+        logPool.execute(()->{
+            List<JSONObject> result=new ArrayList<>();boolean more=false;String failure="";
+            try{
+                result=LogStore.get(this).recent(LogStore.endpoint(this),selectedScope,limit+1);
+                more=result.size()>limit;
+                if(more)result.remove(result.size()-1);
+                double oldest=more&&!result.isEmpty()?result.get(result.size()-1).optDouble("ts"):Double.NEGATIVE_INFINITY;
+                for(JSONObject n:markers)if(n.optDouble("ts")>=oldest)result.add(n);
+                result.sort(NEWEST_FIRST);
+            }catch(Exception e){failure="Локальне сховище недоступне";}
+            final List<JSONObject> rows=result;final boolean hasMore=more;final String error=failure;
+            ui.post(()->{
+                logReadRunning=false;
+                if(isFinishing()||isDestroyed())return;
+                if(generation==logGeneration&&!showingSettings&&(tab==1||tab==4)&&adapter!=null&&logList!=null){
+                    journalError=error;
+                    if(error.isEmpty()){
+                        lastLogRevision=revision;
+                        if(!paused)applyLogs(rows,hasMore);
+                    }else{streamText.append("\n"+error);}
+                }
+                boolean again=logReadAgain;logReadAgain=false;
+                if(again&&!showingSettings&&(tab==1||tab==4)&&!paused)requestLogs(true);
+            });
+        });
+    }
+    private void applyLogs(List<JSONObject> rows,boolean more){
+        moreLogs.setVisibility(more?View.VISIBLE:View.GONE);
+        int first=logList.getFirstVisiblePosition();View child=logList.getChildAt(0);
+        int top=child==null?0:child.getTop();JSONObject anchor=first<adapter.items.size()?adapter.items.get(first):null;
+        boolean atTop=adapter.items.isEmpty()||(first==0&&top>=logList.getPaddingTop()-dp(2));
+        adapter.items=rows;adapter.notifyDataSetChanged();
+        if(atTop&&!rows.isEmpty())logList.setSelection(0);
+        else if(anchor!=null){
+            String key=LogStore.key(anchor);
+            for(int i=0;i<rows.size();i++)if(key.equals(LogStore.key(rows.get(i)))){logList.setSelectionFromTop(i,top-logList.getPaddingTop());break;}
+        }
     }
     private boolean matches(JSONObject e){
         String c=e.optString("category"),l=e.optString("level");
@@ -389,7 +434,7 @@ public final class MainActivity extends Activity {
         scroll=new ScrollView(this);scroll.setFillViewport(true);content=vertical();content.setPadding(dp(16),dp(4),dp(16),dp(14));scroll.addView(content);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         renderGroup(false);body.setAlpha(.5f);body.animate().alpha(1f).setDuration(180).start();fetchGroup(true);
     }
-    @Override protected void onDestroy(){groupGeneration++;avatarPool.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){groupGeneration++;logGeneration++;logPool.shutdownNow();avatarPool.shutdownNow();ui.removeCallbacks(refreshTask);super.onDestroy();}
     @Override public void onBackPressed(){if(tab==3&&groupSelected!=null){showTab(3,true);return;}super.onBackPressed();}
     private void fetchGroup(boolean force){
         if(groupSelected==null||groupLoading||!Secrets.configured(this))return;
@@ -506,7 +551,7 @@ public final class MainActivity extends Activity {
         ProgressDialog p=new ProgressDialog(this);p.setMessage("Отримую історію журналу з VPS…");p.setCancelable(true);p.show();
         final java.util.concurrent.atomic.AtomicBoolean canceled=new java.util.concurrent.atomic.AtomicBoolean();
         final java.util.concurrent.atomic.AtomicReference<HttpsURLConnection> conn=new java.util.concurrent.atomic.AtomicReference<>();
-        p.setOnCancelListener(d->{canceled.set(true);HttpsURLConnection c=conn.get();if(c!=null)c.disconnect();});
+        p.setOnCancelListener(d->{canceled.set(true);HttpsURLConnection c=conn.get();if(c!=null)new Thread(c::disconnect,"cancel-export").start();});
         final String base=Secrets.url(this),token,endpoint;
         try{token=Secrets.token(this);endpoint=LogStore.hash(base+"\n"+token);}catch(Exception e){p.dismiss();toast("Ключ недоступний");return;}
         new Thread(()->{
@@ -560,8 +605,14 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request,result,data);if(request!=SAVE_FILE||pendingFile==null)return;
         File f=pendingFile;pendingFile=null;
         if(result==RESULT_OK&&data!=null&&data.getData()!=null){
-            try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(data.getData())){if(out==null)throw new IOException();byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)out.write(b,0,n);toast("Журнал збережено");}catch(Exception e){toast("Не вдалося зберегти файл");}
-        }f.delete();
+            final android.net.Uri destination=data.getData();
+            new Thread(()->{
+                boolean ok=false;
+                try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(destination)){if(out==null)throw new IOException();byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)out.write(b,0,n);ok=true;}catch(Exception ignored){}
+                finally{f.delete();}
+                final boolean saved=ok;ui.post(()->toast(saved?"Журнал збережено":"Не вдалося зберегти файл"));
+            },"save-log-file").start();
+        }else f.delete();
     }
     private void clip(String s){
         try{ClipData d=ClipData.newPlainText("Nebulla Monitor",s);if(Build.VERSION.SDK_INT>=24){PersistableBundle meta=new PersistableBundle();meta.putBoolean("android.content.extra.IS_SENSITIVE",true);d.getDescription().setExtras(meta);}getSystemService(android.content.ClipboardManager.class).setPrimaryClip(d);toast("Скопійовано");}catch(Exception e){toast("Буфер обміну недоступний");}
@@ -576,7 +627,7 @@ public final class MainActivity extends Activity {
             LinearLayout box=vertical();box.setPadding(dp(12),dp(10),dp(12),dp(8));JSONObject e=items.get(i);if(e.optBoolean("note")){box.setBackground(bg(0xff211638,PURPLE,10));box.addView(strong("⚑ Примітка · "+formatTime(e.optDouble("ts")),13,PURPLE));space(box,5);box.addView(text(noteName(e),14,WHITE));box.addView(text("Натисни для копіювання або редагування",11,MUTED));return box;}String level=e.optString("level","info");
             int color=level.equals("error")?RED:level.equals("warning")?AMBER:level.equals("debug")?MUTED:GREEN;
             LinearLayout h=horizontal();h.addView(strong(level.toUpperCase(Locale.ROOT)+" · "+e.optString("category"),11,color),new LinearLayout.LayoutParams(0,-2,1));h.addView(text(formatTime(e.optDouble("ts")),11,MUTED));box.addView(h);space(box,6);
-            TextView line=text(e.optString("message"),13,WHITE);line.setTypeface(Typeface.MONOSPACE);line.setMaxLines(12);line.setEllipsize(android.text.TextUtils.TruncateAt.END);box.addView(line);space(box,6);View divider=new View(MainActivity.this);divider.setBackgroundColor(LINE);box.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));return box;
+            TextView line=text(preview(e.optString("message"),4000),13,WHITE);line.setTypeface(Typeface.MONOSPACE);line.setMaxLines(12);line.setEllipsize(android.text.TextUtils.TruncateAt.END);box.addView(line);space(box,6);View divider=new View(MainActivity.this);divider.setBackgroundColor(LINE);box.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));return box;
         }
     }
     private final class CpuChart extends View{

@@ -324,8 +324,12 @@ async def collect_journal(archive,buffer,redactor,cursor,live,publish):
 
 async def read_journal(buffer,redactor,archive):
     first=True
+    initialized=False
     while True:
         try:
+            if not initialized:
+                await asyncio.to_thread(archive.initialize)
+                initialized=True
             cursor=await asyncio.to_thread(archive.cursor)
             # One finite catch-up at startup/reconnect; never on an HTTP request.
             code=await collect_journal(archive,buffer,redactor,cursor,False,not first)
@@ -473,7 +477,7 @@ def make_app(token,db_path,command_path,collect=True,archive_path=None):
                 system=await asyncio.to_thread(metrics.read)
                 daily=await asyncio.to_thread(stats,db_path,command_path)
                 cached=dict(ts=time.time(),system=system,**daily)
-        return web.json_response(cached,headers={"Cache-Control":"no-store"})
+        return web.json_response(dict(cached,journal_ready=archive.ready),headers={"Cache-Control":"no-store"})
     async def group_detail(request):
         try:
             chat=int(request.match_info["chat"])
@@ -548,7 +552,7 @@ def make_app(token,db_path,command_path,collect=True,archive_path=None):
         finally: clients-=1
         return response
     async def lifecycle(app):
-        await asyncio.to_thread(archive.initialize)
+        if not collect: await asyncio.to_thread(archive.initialize)
         archive.ready=not collect
         task=asyncio.create_task(read_journal(buffer,redactor,archive)) if collect else None
         yield

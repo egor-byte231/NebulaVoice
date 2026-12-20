@@ -256,6 +256,18 @@ class HttpTests(AioHTTPTestCase):
     async def asyncTearDown(self):
         await super().asyncTearDown()
         self.temp.cleanup()
+    async def test_unavailable_archive_does_not_break_snapshot(self):
+        from aiohttp.test_utils import TestClient,TestServer
+        blocked=Path(self.temp.name)/"blocked"
+        blocked.write_text("not a directory")
+        app=make_app(self.token,Path(self.temp.name)/"state.db",Path(self.temp.name)/"commands.db",archive_path=blocked/"journal.db")
+        async with TestClient(TestServer(app)) as client:
+            async with client.get("/v1/snapshot",headers=self.headers) as response:
+                self.assertEqual(response.status,200)
+                self.assertFalse((await response.json())["journal_ready"])
+            async with client.get("/v1/history",headers=self.headers) as response:
+                self.assertEqual(response.status,503)
+
     async def test_history_uses_archive_without_spawning_journalctl(self):
         archive=JournalArchive(Path(self.temp.name)/"monitor-journal.db")
         archive.append([dict(MESSAGE="ERROR:root:Groq failure",__CURSOR=str(i),__REALTIME_TIMESTAMP=str((i+1)*1000000))

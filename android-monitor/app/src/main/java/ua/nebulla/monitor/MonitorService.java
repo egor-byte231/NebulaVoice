@@ -53,16 +53,23 @@ public final class MonitorService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null && STOP.equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
         if(!alive.compareAndSet(false,true)) return START_NOT_STICKY;
-        try{baseUrl=Secrets.url(this);token=Secrets.token(this);endpoint=LogStore.hash(baseUrl+"\n"+token);}
-        catch(Exception e){alive.set(false);status="Ключ недоступний";stopSelf();return START_NOT_STICKY;}
         running=true;status="Підключення…";streamStatus="Потік: підключення";
         startForeground(17,foreground());
         streamExecutor=Executors.newSingleThreadExecutor();
         historyExecutor=Executors.newSingleThreadScheduledExecutor();
         pollExecutor=Executors.newSingleThreadScheduledExecutor();
-        pollExecutor.scheduleWithFixedDelay(this::poll,0,5,TimeUnit.SECONDS);
-        historyExecutor.scheduleWithFixedDelay(this::syncHistory,30,30,TimeUnit.SECONDS);
-        streamExecutor.submit(this::streamLoop);changed();
+        // Android Keystore may block; foreground startup must never wait for it.
+        pollExecutor.execute(()->{
+            try{baseUrl=Secrets.url(this);token=Secrets.token(this);endpoint=LogStore.hash(baseUrl+"\n"+token);}
+            catch(Exception e){if(alive.get()){status="Ключ недоступний";changed();notifications.post(this::stopSelf);}return;}
+            if(!alive.get())return;
+            try{
+                pollExecutor.scheduleWithFixedDelay(this::poll,0,5,TimeUnit.SECONDS);
+                historyExecutor.scheduleWithFixedDelay(this::syncHistory,30,30,TimeUnit.SECONDS);
+                streamExecutor.submit(this::streamLoop);
+            }catch(RejectedExecutionException ignored){}
+        });
+        changed();
         return START_NOT_STICKY;
     }
     private HttpsURLConnection connect(String path,int time) throws Exception {
@@ -153,7 +160,9 @@ public final class MonitorService extends Service {
             double previous=db.through(endpoint),max=previous;
             long since=Math.max(0,(long)Math.floor(previous)-60);
             c=connect("v1/history?scope=all"+(since>0?"&since="+since:""),90000);historyConnection=c;
-            if(c.getResponseCode()!=200)throw new IOException("History HTTP "+c.getResponseCode());
+            int responseCode=c.getResponseCode();
+            if(responseCode==503){historyStatus="Архів VPS ще не готовий · повторюю";return;}
+            if(responseCode!=200)throw new IOException("History HTTP "+responseCode);
             int count=0;List<JSONObject> batch=new ArrayList<>();
             try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
                 String line;
@@ -177,10 +186,12 @@ public final class MonitorService extends Service {
     @Override public void onTimeout(int startId,int fgsType){stopSelf();}
     @Override public void onDestroy(){
         alive.set(false);notifications.removeCallbacks(pushChange);running=false;status="Моніторинг зупинено";streamStatus="Потік зупинено";
-        if(streamConnection!=null)streamConnection.disconnect();if(pollConnection!=null)pollConnection.disconnect();
-        if(historyConnection!=null)historyConnection.disconnect();if(historyExecutor!=null)historyExecutor.shutdownNow();
+        final HttpsURLConnection stream=streamConnection,poll=pollConnection,history=historyConnection;
+        new Thread(()->{if(stream!=null)stream.disconnect();if(poll!=null)poll.disconnect();if(history!=null)history.disconnect();},"monitor-disconnect").start();
+        if(historyExecutor!=null)historyExecutor.shutdownNow();
         if(streamExecutor!=null)streamExecutor.shutdownNow();if(pollExecutor!=null)pollExecutor.shutdownNow();
         stopForeground(STOP_FOREGROUND_REMOVE);changed();super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent){return null;}
 }
+

@@ -22,6 +22,26 @@ fi
 systemctl daemon-reload
 systemctl enable nebulla-monitor.service
 systemctl restart nebulla-monitor.service
+# Check the actual HTTP listener, not only systemd's transient active state.
+if ! .venv/bin/python - <<'PY_CHECK'
+import time
+import urllib.request
+import urllib.error
+for _ in range(30):
+    try:
+        urllib.request.urlopen("http://127.0.0.1:8781/v1/snapshot", timeout=1).close()
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise SystemExit(0)
+    except OSError:
+        pass
+    time.sleep(1)
+raise SystemExit(1)
+PY_CHECK
+then
+  echo "Monitor API is not listening. Run: sudo journalctl -u nebulla-monitor -n 80 --no-pager" >&2
+  exit 1
+fi
 systemctl is-active nebulla-monitor.service
 echo "Monitor token stored in $token; read it privately on your device."
 echo "Include nebulla-monitor.nginx.conf in the existing HTTPS vhost; see NEBULLA_MONITOR.md."

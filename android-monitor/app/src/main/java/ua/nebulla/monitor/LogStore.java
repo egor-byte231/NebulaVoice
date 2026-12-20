@@ -17,16 +17,21 @@ final class LogStore extends SQLiteOpenHelper {
         if(instance==null)instance=new LogStore(c.getApplicationContext());
         return instance;
     }
-    private LogStore(Context c){super(c,"monitor-journal.db",null,1);setWriteAheadLoggingEnabled(true);}
+    private LogStore(Context c){super(c,"monitor-journal.db",null,2);setWriteAheadLoggingEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE logs (endpoint TEXT NOT NULL, event_key TEXT NOT NULL, ts REAL NOT NULL, category TEXT NOT NULL, level TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(endpoint,event_key))");
         db.execSQL("CREATE INDEX logs_time ON logs(endpoint,ts DESC)");
         db.execSQL("CREATE TABLE sync_state (endpoint TEXT PRIMARY KEY, through_ts REAL NOT NULL)");
+        createErrorIndexes(db);
     }
-    @Override public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){}
+    private void createErrorIndexes(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS logs_ai_errors ON logs(endpoint,ts DESC) WHERE category='ai' AND level IN ('error','warning')");
+        db.execSQL("CREATE INDEX IF NOT EXISTS logs_bot_errors ON logs(endpoint,ts DESC) WHERE category!='ai' AND level IN ('error','warning')");
+    }
+    @Override public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)createErrorIndexes(db);}
     static String hash(String s){
         try{byte[] bytes=MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
-            StringBuilder out=new StringBuilder();for(byte b:bytes)out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();
+            char[] out=new char[bytes.length*2];String hex="0123456789abcdef";for(int i=0;i<bytes.length;i++){int b=bytes[i]&255;out[2*i]=hex.charAt(b>>>4);out[2*i+1]=hex.charAt(b&15);}return new String(out);
         }catch(Exception e){throw new IllegalStateException(e);}
     }
     static String endpoint(Context c){try{return hash(Secrets.url(c)+"\n"+Secrets.token(c));}catch(Exception e){throw new IllegalStateException("Ключ недоступний",e);}}
