@@ -23,7 +23,7 @@ def music_button(message, username):
         return None
     return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}?start=nm_home')
 
-def track_music_keyboard(username, query, db, private=False):
+def track_music_keyboard(username, query, db, private=False, requester_id=None):
     import secrets
     from aiogram.types import InlineKeyboardMarkup
     if not username or not os.getenv('NEBULA_MUSIC_URL','').startswith('https://'):
@@ -32,9 +32,13 @@ def track_music_keyboard(username, query, db, private=False):
     with db:
         db.execute('CREATE TABLE IF NOT EXISTS music_launch (token TEXT PRIMARY KEY, query TEXT NOT NULL)')
         db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
+        if requester_id is not None:
+            db.execute('CREATE TABLE IF NOT EXISTS music_clip_requests (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL)')
+            db.execute('INSERT INTO music_clip_requests VALUES (?,?)',(token,int(requester_id)))
     base = os.getenv('NEBULA_MUSIC_URL').rstrip('/')
     rows=[[InlineKeyboardButton(text=label,url=f'https://t.me/{username}?start=nm_{action}_{token}')] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]]
-    rows.append([InlineKeyboardButton(text='🎬 Завантажити кліп',callback_data='musicclip:'+token)])
+    if requester_id is not None:
+        rows.append([InlineKeyboardButton(text='🎬 Завантажити кліп',callback_data='musicclip:'+token)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def install_music_routes(app, mini):

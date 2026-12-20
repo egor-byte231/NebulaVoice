@@ -185,9 +185,14 @@ async def clip_callback(callback, db):
     if not re.fullmatch(r'[a-f0-9]{32}', token):
         await callback.answer('Некоректний запит.', show_alert=True)
         return
-    row = db.execute('SELECT query FROM music_launch WHERE token=?',(token,)).fetchone()
-    if not row:
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS music_clip_requests (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL)')
+        row=db.execute('SELECT l.query,r.user_id FROM music_launch l LEFT JOIN music_clip_requests r ON r.token=l.token WHERE l.token=?',(token,)).fetchone()
+    if not row or row[1] is None:
         await callback.answer('Запит застарів. Знайди пісню знову.', show_alert=True)
+        return
+    if row[1] != user_id:
+        await callback.answer('Завантажити кліп може лише той, хто замовив цю пісню.',show_alert=True)
         return
     if user_id in ACTIVE_CLIP_USERS:
         await callback.answer('Твій попередній кліп ще обробляється.',show_alert=True)

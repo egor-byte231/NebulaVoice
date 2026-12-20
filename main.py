@@ -9154,7 +9154,7 @@ async def process_music_job(m:Message,status=None):
         keyboard = add_to_playlist_keyboard()
         from nebulla_music import track_music_keyboard
         if m.from_user:
-            keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db, private=m.chat.type=='private') or keyboard
+            keyboard = track_music_keyboard(miniapp.username, clean_track_query(m.text or ''), db, private=m.chat.type=='private', requester_id=m.from_user.id if not m.sender_chat and not m.from_user.is_bot else None) or keyboard
         outcome, provider = await search_music(m, clean_track_query(m.text or ''), db, OWNER, keyboard,queue_status=status)
     except Exception as error:
         logging.warning('Music command failed (%s)', type(error).__name__)
@@ -10731,7 +10731,7 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
             from music_search import search_music
             from aiogram.types import InputMediaAudio
             from nebulla_music import track_music_keyboard
-            inline_music_keyboard = track_music_keyboard(miniapp.username, query, db)
+            inline_music_keyboard = track_music_keyboard(miniapp.username, query, db, requester_id=event.from_user.id)
             class MusicStatus:
                 async def edit_text(self,text,**kwargs):
                     await m.reply(text,**kwargs)
