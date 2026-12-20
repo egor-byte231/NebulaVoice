@@ -18,7 +18,7 @@ from nebulla_registration import BUSY_MESSAGE, claim_game, close_registration, o
 from nebulla_mafia_engine import Game
 from nebulla_mafia_phrases import night_phrase
 from aiogram import F, Router
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -94,15 +94,62 @@ def invite_history(chat, selected=None):
             conn.execute('DELETE FROM mafia_invite_history WHERE chat=? AND id NOT IN (SELECT id FROM mafia_invite_history WHERE chat=? ORDER BY id DESC LIMIT 20)',(chat,chat))
         return [r[0] for r in conn.execute('SELECT uid FROM mafia_invite_history WHERE chat=? ORDER BY id DESC LIMIT 20',(chat,))]
 
+# Membership checks are shared by automatic and manual invitations. A failure is
+# not evidence of missing administrator rights or permanent departure.
+_invite_membership_retry={}
+_invite_global_retry=0.0
+
+def invitation_chat_known_absent(db,chat):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_membership'").fetchone():
+        return False
+    row=db.execute("SELECT present FROM publication_membership WHERE chat=?",(chat,)).fetchone()
+    return row is not None and row[0]==0
+
+def invite_retry_delay(exc):
+    if isinstance(exc,TelegramRetryAfter):
+        return max(30,float(exc.retry_after)+1)
+    if isinstance(exc,TelegramForbiddenError):
+        return 6*3600
+    if isinstance(exc,TelegramBadRequest) and any(x in str(exc).casefold() for x in
+            ('chat not found','bot is not a member','bot was kicked','group chat was deactivated')):
+        return 6*3600
+    return 5*60
+
 async def select_invite_members(bot,chat):
+    global _invite_global_retry
+    now=time.monotonic()
+    if now<_invite_global_retry or now<_invite_membership_retry.get(chat,0):
+        return []
     with sqlite3.connect('state.db') as roster:
+        if invitation_chat_known_absent(roster,chat):
+            return []
         candidates=roster.execute('SELECT user_id,name FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()
+    if not candidates:
+        return []
+    # Reserve briefly before awaiting Telegram so concurrent invite checks do
+    # not retry the same group simultaneously.
+    _invite_membership_retry[chat]=now+30
     try:
         own=await bot.get_chat_member(chat,bot.id)
+        if own.status in ('left','kicked') or (own.status=='restricted' and not getattr(own,'is_member',False)):
+            _invite_membership_retry[chat]=time.monotonic()+6*3600
+            logging.info('Game invitation skipped chat=%s: bot is not a member; retry in 6h',chat)
+            return []
         admin=own.status in ('administrator','creator')
-    except Exception:
-        logging.warning('Mafia cannot determine bot membership chat=%s',chat,exc_info=True)
+    except Exception as exc:
+        delay=invite_retry_delay(exc)
+        _invite_membership_retry[chat]=time.monotonic()+delay
+        if isinstance(exc,TelegramRetryAfter):
+            _invite_global_retry=time.monotonic()+delay
+        # Include the actual exception once, without a separate traceback for
+        # an expected API failure. Genuine unexpected exceptions retain trace.
+        if isinstance(exc,(TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter)):
+            logging.warning('Game invitation membership check chat=%s retry=%ss: %s: %s',chat,int(delay),type(exc).__name__,' '.join(str(exc).split())[:400])
+        else:
+            logging.warning('Game invitation membership check chat=%s retry=%ss: %s',chat,int(delay),type(exc).__name__,exc_info=True)
         return []
+    else:
+        _invite_membership_retry.pop(chat,None)
     recent=invite_history(chat)
     rank={uid:recent.index(uid) for uid in set(recent)}
     if admin:
@@ -127,12 +174,19 @@ async def select_invite_members(bot,chat):
                 rejected+=1
                 continue
             selected.append((uid,member.user.full_name or name,''))
+        except TelegramRetryAfter as exc:
+            delay=invite_retry_delay(exc)
+            _invite_global_retry=time.monotonic()+delay
+            _invite_membership_retry[chat]=_invite_global_retry
+            logging.warning('Game invitation member lookup rate limited chat=%s retry=%ss',chat,int(delay))
+            return []
         except Exception as exc:
             key=f'{type(exc).__name__}: {exc}'
             errors[key]=errors.get(key,0)+1
             continue
         if len(selected)==3: break
     if not selected:
+        _invite_membership_retry[chat]=time.monotonic()+5*60
         logging.warning('Mafia selection chat=%s candidates=%s rejected=%s API errors=%s',chat,len(candidates),rejected,errors)
     logging.info('Mafia selection chat=%s mode=%s selected=%s',chat,'api' if admin else 'roster',len(selected))
     return selected
@@ -422,8 +476,9 @@ def install(dp,owner):
                 db.execute("UPDATE mafia_invite_state SET used='[]'")
             db.execute('DELETE FROM mafia_invite_users WHERE seen<?',(time.time()-7*86400,))
         with sqlite3.connect('state.db') as roster:
-            chats=roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1').fetchall()
+            chats=[(chat,) for (chat,) in roster.execute('SELECT DISTINCT chat FROM group_roster WHERE present=1 AND chat<0') if not invitation_chat_known_absent(roster,chat)]
         for (group,) in chats:
+            if time.monotonic()<_invite_global_retry: break
             if not allowed(group,'game_invites') or game_active(group): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))

@@ -133,9 +133,9 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         scope=dict(sqlite3=sqlite3,db_path='mafia.db',datetime=Obj(now=lambda _:fixed),
                    ZoneInfo=ZoneInfo,time=time,random=random,json=json,logging=logging,
                    rooms={},owner=99,game_active=lambda _:False,select_invite_members=selector,
-                   GAME_INVITE_PHRASES=['test'],game_invite_body=lambda *a:'test',
+                   GAME_INVITE_PHRASES=['test'],game_invite_body=lambda *a:'test',_invite_global_retry=0,
                    invite_history=Mock(),escape=html.escape)
-        for name in ('invite_db','invites_enabled','invite_tick'):
+        for name in ('invitation_chat_known_absent','invite_db','invites_enabled','invite_tick'):
             install_function(MAFIA,name,scope)
         with scope['invite_db']() as db:
             db.executemany('INSERT INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',
@@ -153,6 +153,55 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         self.write(-42,'on')
         await tick(bot)
         self.assertEqual([x.args[0] for x in bot.send_message.await_args_list],[-43,99,-42,99])
+
+    async def test_daily_scheduler_skips_departed_groups(self):
+        with self.db:
+            self.db.execute('INSERT INTO publication_membership VALUES(-42,0)')
+        selector=AsyncMock(return_value=self.selected)
+        tick=self.scheduler(selector)
+        bot=Obj(send_message=AsyncMock(return_value=Obj(chat=Obj(username=None,title='Group'),message_id=1)))
+        await tick(bot)
+        self.assertEqual([x.args[1] for x in selector.await_args_list],[-43])
+
+    async def test_membership_failures_are_rate_limited(self):
+        class TelegramBadRequest(Exception): pass
+        class TelegramForbiddenError(Exception): pass
+        class TelegramRetryAfter(Exception):
+            retry_after=60
+        self.db.execute('DROP TABLE group_roster')
+        self.db.execute('CREATE TABLE group_roster(chat INTEGER,present INTEGER,user_id INTEGER,name TEXT,last_seen INTEGER)')
+        self.db.executemany('INSERT INTO group_roster VALUES(?,?,?,?,?)',[(-42,1,123,'A',1),(-43,1,124,'B',1)])
+        self.db.commit()
+        scope=dict(sqlite3=sqlite3,time=time,random=random,logging=logging,
+                   _invite_global_retry=0,_invite_membership_retry={},invite_history=lambda chat:[],
+                   TelegramBadRequest=TelegramBadRequest,TelegramForbiddenError=TelegramForbiddenError,TelegramRetryAfter=TelegramRetryAfter)
+        for name in ('invitation_chat_known_absent','invite_retry_delay','select_invite_members'):
+            install_function(MAFIA,name,scope)
+        select=scope['select_invite_members']
+        bot=Obj(id=999,get_chat_member=AsyncMock(side_effect=TelegramBadRequest('chat not found')))
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(await select(bot,-42),[])
+            self.assertEqual(await select(bot,-42),[])
+        self.assertEqual(len(logs.output),1)
+        bot.get_chat_member.assert_awaited_once()
+        bot.get_chat_member.side_effect=None
+        bot.get_chat_member.return_value=Obj(status='member')
+        self.assertEqual(await select(bot,-43),[(124,'B','')])
+        scope['_invite_membership_retry'].clear()
+        bot.get_chat_member.side_effect=TelegramRetryAfter()
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(await select(bot,-42),[])
+        before=bot.get_chat_member.await_count
+        self.assertEqual(await select(bot,-43),[])
+        self.assertEqual(bot.get_chat_member.await_count,before)
+        scope['_invite_membership_retry'].clear()
+        scope['_invite_global_retry']=0
+        bot.get_chat_member.side_effect=None
+        bot.get_chat_member.return_value=Obj(status='left')
+        self.assertEqual(await select(bot,-42),[])
+        before=bot.get_chat_member.await_count
+        self.assertEqual(await select(bot,-42),[])
+        self.assertEqual(bot.get_chat_member.await_count,before)
 
     async def test_daily_scheduler_rechecks_after_member_selection(self):
         async def select(bot,chat):

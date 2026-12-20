@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import AioHTTPTestCase
-from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer
+from nebulla_monitor_server import Redactor,parse_journal,scope_matches,stats,make_app,LogBuffer,journal_rows
 from nebulla_monitor_events import record_command,command_middleware,monitor_send
 from nebulla_monitor_groups import record_activity,record_operation,record_ai,group_detail,_save_meta,day
 
@@ -73,6 +73,27 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(alltime["link"],"https://t.me/testgroup")
             self.assertNotIn("uid",json.dumps(alltime))
             self.assertIsNone(group_detail(state,events,-999,"week")["totals"]["messages"])
+    def test_split_traceback_preserved_in_error_scope(self):
+        async def run():
+            stream=asyncio.StreamReader()
+            lines=["WARNING:root:membership failed","Traceback (most recent call last):",
+                   '  File "nebulla_mafia.py", line 100, in select_invite_members',
+                   '    await bot.get_chat_member(chat,bot.id)',
+                   'aiogram.exceptions.TelegramBadRequest: Telegram server says - chat not found',
+                   "INFO:root:next event"]
+            for i,line in enumerate(lines):
+                stream.feed_data((json.dumps(dict(MESSAGE=line,_PID="1",__CURSOR=str(i)))+"\n").encode())
+            stream.feed_eof()
+            rows=[row async for row in journal_rows(stream)]
+            self.assertEqual(len(rows),3)
+            self.assertEqual(rows[1]["__CURSOR"],"4")
+            event=parse_journal(rows[1])
+            self.assertTrue(scope_matches(event,"errors_bot"))
+            self.assertIn("chat not found",event["message"])
+            self.assertIn("get_chat_member",event["message"])
+            self.assertEqual(rows[2]["MESSAGE"],lines[-1])
+        asyncio.run(run())
+
     def test_ring_gap(self):
         async def run():
             ring=LogBuffer(2)

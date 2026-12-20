@@ -65,12 +65,15 @@ class Redactor:
             return "[PAYLOAD REDACTED]"
         return raw
 
-def parse_journal(row,redact=None):
+def journal_message(row):
     raw=row.get("MESSAGE","")
     if isinstance(raw,list):
         try: raw=bytes(raw).decode("utf-8","replace")
         except (ValueError,TypeError): raw="[binary log]"
-    if not isinstance(raw,str): raw="[non-text journal entry]"
+    return raw if isinstance(raw,str) else "[non-text journal entry]"
+
+def parse_journal(row,redact=None):
+    raw=journal_message(row)
     redact=redact or Redactor()
     try: stamp=int(row.get("__REALTIME_TIMESTAMP",0))/1e6 or time.time()
     except (ValueError,TypeError): stamp=time.time()
@@ -134,6 +137,72 @@ class LogBuffer:
             oldest=self.items[0][0] if self.items else self.seq+1
             return [(i,e) for i,e in self.items if i>n],n<oldest-1
 
+class JournalTracebacks:
+    """Journald can split stderr into one row per Python traceback line.
+    Keep the raw lines together before classification and secret redaction."""
+    def __init__(self):
+        self.pending=None
+        self.size=0
+
+    @staticmethod
+    def source(row):
+        return (row.get("_BOOT_ID"),row.get("_PID"),row.get("_STREAM_ID"))
+
+    def flush(self):
+        row=self.pending
+        self.pending=None
+        self.size=0
+        return [row] if row is not None else []
+
+    def feed(self,row):
+        raw=journal_message(row)
+        start=raw.startswith("Traceback (most recent call last):") or raw.startswith("Exception Group Traceback (most recent call last):")
+        continuation=(start or raw.startswith((" ","\t","File \"", "During handling of the above exception,",
+                     "The above exception was the direct cause", "+-", "|"))
+                     or not raw.strip()
+                     or (not LOGGER.match(raw) and bool(re.match(r"^(?:[A-Za-z_][\w]*\.)*[A-Z][\w]*(?::|$)",raw))))
+        result=[]
+        if self.pending is not None:
+            if self.source(row)==self.source(self.pending) and continuation and self.size+len(raw)<128000:
+                self.pending["MESSAGE"]+="\n"+raw
+                self.size+=len(raw)+1
+                if row.get("__CURSOR"): self.pending["__CURSOR"]=row["__CURSOR"]
+                return result
+            result.extend(self.flush())
+        if start:
+            self.pending=dict(row,MESSAGE=raw)
+            self.size=len(raw)
+        else:
+            result.append(row)
+        return result
+
+async def journal_rows(stdout,live=False):
+    """Flush an incomplete live trace after a short quiet interval without
+    cancelling a pending pipe read. Historical exports flush at EOF."""
+    assembly=JournalTracebacks()
+    task=None
+    try:
+        while True:
+            if task is None: task=asyncio.create_task(stdout.readline())
+            if live and assembly.pending is not None:
+                done,_=await asyncio.wait((task,),timeout=.4)
+                if not done:
+                    for row in assembly.flush(): yield row
+                    continue
+            line=await task
+            task=None
+            if not line: break
+            try:
+                row=json.loads(line)
+                if not isinstance(row,dict): continue
+            except (ValueError,TypeError): continue
+            for ready in assembly.feed(row): yield ready
+        for row in assembly.flush(): yield row
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
 async def read_journal(buffer,redactor):
     cursor=None
     while True:
@@ -143,9 +212,9 @@ async def read_journal(buffer,redactor):
             args+=["--after-cursor",cursor] if cursor else ["-n","150"]
             proc=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.PIPE,
                                                      stderr=asyncio.subprocess.DEVNULL,limit=2**20)
-            async for line in proc.stdout:
+            async for row in journal_rows(proc.stdout,live=True):
                 try:
-                    row=json.loads(line); cursor=row.get("__CURSOR") or cursor
+                    cursor=row.get("__CURSOR") or cursor
                     await buffer.add(parse_journal(row,redactor))
                 except (ValueError,TypeError): continue
             if await proc.wait()!=0: cursor=None
@@ -323,8 +392,8 @@ def make_app(token,db_path,command_path,collect=True):
             await response.prepare(request)
             await response.write(b'{"type":"begin"}\n')
             count=0
-            async for line in proc.stdout:
-                try: event=parse_journal(json.loads(line),redactor)
+            async for row in journal_rows(proc.stdout):
+                try: event=parse_journal(row,redactor)
                 except (ValueError,TypeError): continue
                 if scope_matches(event,scope):
                     await response.write((json.dumps(event,ensure_ascii=False)+"\n").encode())
