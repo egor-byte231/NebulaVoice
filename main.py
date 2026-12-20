@@ -40,6 +40,9 @@ OWNER=int(os.environ['OWNER_ID']); bot=Bot(os.environ['BOT_TOKEN']); dp=Dispatch
 import nebulla_join_protection as join_protection
 from nebulla_channel_posts import reply_select, reply_confirm
 from nebulla_admin_levels import register as register_admin_levels, enabled as admin_levels_enabled, group_permission, quiet_social_text
+from nebulla_monitor_events import command_middleware, monitor_send
+from nebulla_admin_levels import command_key
+dp.message.outer_middleware(command_middleware(command_key))
 register_admin_levels(dp)
 from nebulla_hf import register as register_hf
 register_hf(dp, OWNER)
@@ -437,6 +440,7 @@ async def chat_manager_welcome(m):
             except Exception:
                 logging.exception('Chat Manager welcome failed')
 
+bot.session.middleware(monitor_send)
 bot.session.middleware(telegram_retry)
 from watermark_detector import register_detector
 detector_upload = register_detector(dp, bot, OWNER, lambda: miniapp)
@@ -6137,6 +6141,12 @@ async def measured_text_post(session,name,url,**kwargs):
                 db.commit()
             except Exception:
                 logging.exception('Text performance statistics write failed')
+            try:
+                from nebulla_monitor_events import log_api
+                log_api(name,status,time.monotonic()-started)
+            except Exception:
+                pass  # Telemetry must not affect API requests or verification.
+
 
 @asynccontextmanager
 async def text_post(session,name,url,**kwargs):
@@ -10610,6 +10620,12 @@ async def handle_ai_text(m,raw):
             try: await typing_status.delete()
             except Exception: logging.warning('Could not delete text typing status',exc_info=True)
         diagnostic['elapsed_seconds']=round(time.monotonic()-diag_started,3)
+        try:
+            from nebulla_monitor_events import log_text_diagnostic
+            log_text_diagnostic(diagnostic)
+        except Exception:
+            pass
+
         if diag_id is not None:
             try: await local_query(history_session,'UPDATE text_diagnostics SET data=? WHERE number=?',(json.dumps(diagnostic,ensure_ascii=False),diag_id))
             except Exception: logging.warning('Text diagnostic save failed')

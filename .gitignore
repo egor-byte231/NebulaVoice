@@ -5,3 +5,8 @@ __pycache__/
 nebulla_maps.sqlite3*
 nebulla_3d_assets/
 .vosk-models/
+monitor-events.db*
+android-monitor/.gradle/
+android-monitor/**/build/
+android-monitor/local.properties
+*.jks

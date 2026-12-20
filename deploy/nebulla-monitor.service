@@ -1,0 +1,26 @@
+[Unit]
+Description=Nebulla independent owner monitoring API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=Guestmaxtop
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/home/Guestmaxtop/NebulaVoice
+ExecStart=/home/Guestmaxtop/NebulaVoice/.venv/bin/python /home/Guestmaxtop/NebulaVoice/nebulla_monitor_server.py --token-file /home/Guestmaxtop/.nebulla-monitor/token
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

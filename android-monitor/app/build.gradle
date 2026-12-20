@@ -1,0 +1,32 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'ua.nebulla.monitor'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ua.nebulla.monitor'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        if (System.getenv('MONITOR_KEYSTORE')) {
+            release {
+                storeFile file(System.getenv('MONITOR_KEYSTORE'))
+                storePassword System.getenv('MONITOR_STORE_PASSWORD')
+                keyAlias System.getenv('MONITOR_KEY_ALIAS')
+                keyPassword System.getenv('MONITOR_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('MONITOR_KEYSTORE')) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
