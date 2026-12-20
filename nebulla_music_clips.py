@@ -198,7 +198,7 @@ async def clip_callback(callback, db, owner_id):
         # Inline callbacks expose no chat ID. Keep the existing inline audio unchanged.
         chat = message.chat.id if message and getattr(message, 'date', None) else owner_id
         options = {}
-        if message and chat != owner_id:
+        if message and getattr(message, 'date', None):
             options['reply_parameters'] = ReplyParameters(message_id=message.message_id, allow_sending_without_reply=True)
             if getattr(message, 'is_topic_message', False) and message.message_thread_id is not None:
                 options['message_thread_id'] = message.message_thread_id
