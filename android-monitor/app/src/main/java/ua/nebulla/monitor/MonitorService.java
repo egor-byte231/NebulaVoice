@@ -44,7 +44,7 @@ public final class MonitorService extends Service {
     private Notification foreground(){
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,MonitorService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this,"monitor_silent").setSmallIcon(ua.nebulla.monitor.R.drawable.ic_nebulla)
-            .setContentTitle("Nebulla Monitor").setContentText("Фоновий моніторинг").setSilent(true).setContentIntent(open())
+            .setContentTitle("Nebulla Monitor").setContentText("Фоновий моніторинг").setOnlyAlertOnce(true).setContentIntent(open())
             .setOngoing(true).addAction(new Notification.Action.Builder(null,"Зупинити",stop).build()).build();
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
