@@ -69,11 +69,25 @@ async def record_group_message(app,event):
     if not getattr(app,'_social_message_schema',False):
         await message_schema(q)
         app._social_message_schema=True
-    await q('INSERT OR IGNORE INTO social_active_days VALUES (?,?)',(event.from_user.id,int(event.date.timestamp())//86400))
+    stamp=int(event.date.timestamp())
+    before=None
+    if event.chat.type in ('group','supergroup') and getattr(app,'group_digest_task',None):
+        try:
+            from nebulla_group_digest import day_before
+            before=await day_before(q,event.from_user.id,stamp)
+        except Exception:
+            logging.exception('Social achievement precheck failed')
+    await q('INSERT OR IGNORE INTO social_active_days VALUES (?,?)',(event.from_user.id,stamp//86400))
     if event.chat.type=='private':
         return
-    await q('INSERT OR IGNORE INTO social_messages VALUES (?,?,?,?)',(event.chat.id,event.message_id,event.from_user.id,int(event.date.timestamp())))
+    inserted=await q('INSERT OR IGNORE INTO social_messages VALUES (?,?,?,?) RETURNING author',(event.chat.id,event.message_id,event.from_user.id,stamp))
     await q('INSERT INTO social_message_names VALUES (?,?),(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',(event.from_user.id,event.from_user.full_name,event.chat.id,event.chat.title or 'Група'))
+    if inserted and before and before[1]:
+        try:
+            from nebulla_group_digest import completed
+            await completed(q,event,before)
+        except Exception:
+            logging.exception('Social achievement announcement failed')
 _rank_names={}
 _rank_lock=asyncio.Lock()
 async def rank_names(app, ids):

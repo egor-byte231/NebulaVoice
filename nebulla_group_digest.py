@@ -1,14 +1,16 @@
-"""Test-group-only scheduled activity rewards and Social achievement announcements."""
+"""Live group activity digests and event-driven Social achievement announcements."""
 import asyncio
 from contextlib import closing
 from datetime import datetime, time, timedelta
+import time as clock
 import html
 import logging
 import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-CHAT = -1003926014033
+CHAT = -1003926014033  # Legacy test group, retained for migration/tests.
+_WAKE = asyncio.Event()
 KYIV = ZoneInfo("Europe/Kyiv")
 PRIZES = {"daily": (100, 75, 50, 30, 20), "weekly": (500, 350, 250, 150, 100)}
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
@@ -65,25 +67,26 @@ def has_table(db, name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
 
 
-def name_link(db, uid, name, message):
+def name_link(db, chat, uid, name, message):
     # A plain URL entity never uses Telegram's text_mention entity. With no
     # username, link to an actual message in this very group, not a DM mention.
     username = None
     if has_table(db,'group_roster'):
-        row = db.execute("SELECT username FROM group_roster WHERE chat=? AND user_id=?",(CHAT,uid)).fetchone()
+        row = db.execute("SELECT username FROM group_roster WHERE chat=? AND user_id=?",(chat,uid)).fetchone()
         username = row[0] if row else None
     label = html.escape(str(name or 'Учасник')[:80])
     if username and re.fullmatch(r'[A-Za-z0-9_]+',username):
         url = 'https://t.me/'+username
-    elif message:
-        url = f'https://t.me/c/{str(CHAT)[4:]}/{int(message)}'
+    elif message and str(chat).startswith("-100"):
+        url = f'https://t.me/c/{str(chat)[4:]}/{int(message)}'
     else:
-        return label
+        # Basic Telegram groups do not have t.me/c deep links.
+        return f'<a href="tg://openmessage?user_id={int(uid)}">{label}</a>'
     return f'<a href="{url}">{label}</a>'
 
 
-def format_report(db, kind, start, end, preview):
-    params = (CHAT,int(start.timestamp()),int(end.timestamp()))
+def format_report(db, chat, kind, start, end, preview=False):
+    params = (chat,int(start.timestamp()),int(end.timestamp()))
     total, users = db.execute("SELECT COUNT(*),COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<? AND author>0",params).fetchone()
     rows = db.execute("""SELECT m.author,COUNT(*) n,COALESCE(s.name,'Учасник'),MAX(m.message)
        FROM social_messages m LEFT JOIN social_message_names s ON s.id=m.author
@@ -98,7 +101,7 @@ def format_report(db, kind, start, end, preview):
     for i,(uid,n,name,msg) in enumerate(rows):
         prize=PRIZES[kind][i]
         medal=('🥇','🥈','🥉','4.','5.')[i]
-        lines.append(f'{medal} {name_link(db,uid,name,msg)} — <b>{n}</b> повід. · +{prize} N-Coins')
+        lines.append(f'{medal} {name_link(db,chat,uid,name,msg)} — <b>{n}</b> повід. · +{prize} N-Coins')
         rewards.append((uid,prize))
     if not lines: lines=['За цей період ще немає зафіксованих повідомлень.']
     body=(f'{heading}\n{period} (Київ)\n\n💬 Повідомлень: <b>{total}</b>\n👥 Активних учасників: <b>{users}</b>'
@@ -107,103 +110,193 @@ def format_report(db, kind, start, end, preview):
     return body,rewards
 
 
-def enqueue_report(db, kind, start, end, due, preview=False):
-    ref = f'preview-v1:{kind}' if preview else f'{kind}:{due.date().isoformat()}'
-    if db.execute("SELECT 1 FROM group_digest_outbox WHERE chat=? AND ref=?",(CHAT,ref)).fetchone():
+def enqueue_report(db,chat,kind,start,end,due):
+    ref=f'{kind}:{due.date().isoformat()}'
+    if db.execute("SELECT 1 FROM group_digest_outbox WHERE chat=? AND ref=?",(chat,ref)).fetchone():
         return
-    body,rewards = format_report(db,kind,start,end,preview)
-    db.execute("INSERT INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",(CHAT,ref,body))
-    if not preview:
-        for uid,prize in rewards:
+    body,rewards=format_report(db,chat,kind,start,end)
+    db.execute("INSERT INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",(chat,ref,body))
+    for uid,prize in rewards:
+        db.execute("INSERT OR IGNORE INTO group_digest_awards VALUES (?,?,?,?)",(chat,ref,uid,prize))
+
+
+def initialize(path='state.db'):
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        schema(db)
+        db.execute("CREATE TABLE IF NOT EXISTS social_release (id INTEGER PRIMARY KEY,started INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS group_digest_awards (chat INTEGER,ref TEXT,uid INTEGER,amount INTEGER,PRIMARY KEY(chat,ref,uid))")
+        db.execute("CREATE TABLE IF NOT EXISTS group_digest_global_achievements (uid INTEGER,achievement TEXT,PRIMARY KEY(uid,achievement))")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS group_digest_unique_achievement ON group_digest_outbox(ref) WHERE ref LIKE 'achievement:%'")
+        cols={r[1] for r in db.execute("PRAGMA table_info(group_digest_outbox)")}
+        if 'retry_at' not in cols:
+            db.execute("ALTER TABLE group_digest_outbox ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
+        # Never replay old previews or announcements from the test-only scanner.
+        if db.execute("INSERT OR IGNORE INTO group_digest_config(chat,started,baseline) VALUES (0,?,1)",(int(clock.time()),)).rowcount:
+            db.execute("INSERT OR IGNORE INTO group_digest_global_achievements SELECT uid,achievement FROM group_digest_achievements")
+            db.execute("UPDATE group_digest_outbox SET sent=2 WHERE sent=0 AND (ref LIKE 'preview-v1:%' OR ref LIKE 'achievement:%')")
+
+
+def eligible_chats(db):
+    candidates=set()
+    for table in ('publication_membership','group_roster','social_messages'):
+        if has_table(db,table):
+            if table=='publication_membership':
+                candidates.update(r[0] for r in db.execute("SELECT chat FROM publication_membership WHERE chat<0 AND present=1"))
+            else:
+                candidates.update(r[0] for r in db.execute(f"SELECT DISTINCT chat FROM {table} WHERE chat<0"))
+    if has_table(db,'publication_membership'):
+        candidates.difference_update(r[0] for r in db.execute("SELECT chat FROM publication_membership WHERE present=0"))
+    if has_table(db,'social_top_disabled'):
+        candidates.difference_update(r[0] for r in db.execute("SELECT chat FROM social_top_disabled"))
+    return sorted(candidates)
+
+
+def prepare(path,now):
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        chats=eligible_chats(db)
+        for chat in chats:
+            db.execute("INSERT OR IGNORE INTO group_digest_config(chat,started,baseline) VALUES (?,?,1)",(chat,int(now.timestamp())))
+        for kind,start,end,due in periods(now):
+            for chat in chats:
+                started=db.execute("SELECT started FROM group_digest_config WHERE chat=?",(chat,)).fetchone()[0]
+                if int(due.timestamp())>=started:
+                    enqueue_report(db,chat,kind,start,end,due)
+        if has_table(db,'publication_membership'):
+            db.execute("""UPDATE group_digest_outbox SET sent=2 WHERE sent=0 AND chat IN
+                (SELECT chat FROM publication_membership WHERE present=0)""")
+        if has_table(db,'social_top_disabled'):
+            db.execute("""UPDATE group_digest_outbox SET sent=2 WHERE sent=0 AND (ref LIKE 'daily:%' OR ref LIKE 'weekly:%')
+                AND chat IN (SELECT chat FROM social_top_disabled)""")
+        return pending(db,now)
+
+
+def pending(db,now):
+    return db.execute("""SELECT chat,ref,body FROM group_digest_outbox
+        WHERE sent=0 AND retry_at<=? ORDER BY CASE WHEN ref LIKE 'achievement:%' THEN 0 ELSE 1 END,rowid LIMIT 20""",
+        (int(now.timestamp()),)).fetchall()
+
+
+def pending_only(path,now):
+    with closing(sqlite3.connect(path,timeout=5)) as db:
+        return pending(db,now)
+
+
+def mark_sent(path,chat,ref):
+    # Credit only after Telegram accepts the report; a stable reference protects
+    # both the legacy test payouts and retried delivery from double credits.
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        for uid,amount in db.execute("SELECT uid,amount FROM group_digest_awards WHERE chat=? AND ref=?",(chat,ref)):
             db.execute("INSERT OR IGNORE INTO social_ledger(uid,ref,delta) VALUES (?,?,?)",
-                       (uid,f'group-digest:{CHAT}:{ref}',prize))
+                       (uid,f'group-digest:{chat}:{ref}',amount))
+        db.execute("UPDATE group_digest_outbox SET sent=1 WHERE chat=? AND ref=?",(chat,ref))
 
 
-def achievements(db):
-    if not has_table(db,'social_release') or not has_table(db,'mini_events'):
-        return []
-    release = db.execute("SELECT started FROM social_release WHERE id=1").fetchone()
-    if not release: return []
-    release = release[0]
-    roster = has_table(db,'group_roster')
-    sql = """SELECT m.author,COALESCE(s.name,'Учасник'),MAX(m.message)
-      FROM social_messages m LEFT JOIN social_message_names s ON s.id=m.author
-      WHERE m.chat=? AND m.author>0"""
-    if roster:
-        sql += " AND NOT EXISTS(SELECT 1 FROM group_roster r WHERE r.chat=m.chat AND r.user_id=m.author AND r.present=0)"
-    sql += " GROUP BY m.author"
-    results=[]
-    for uid,name,msg in db.execute(sql,(CHAT,)).fetchall():
-        counts=dict(db.execute("SELECT kind,COUNT(*) FROM mini_events WHERE author=? AND at>=? GROUP BY kind",(uid,release)))
-        days=db.execute("""SELECT COUNT(*) FROM (
+def postpone(path,chat,ref,delay=None):
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        if delay is None:
+            db.execute("UPDATE group_digest_outbox SET sent=2 WHERE chat=? AND ref=?",(chat,ref))
+        else:
+            db.execute("UPDATE group_digest_outbox SET retry_at=? WHERE chat=? AND ref=?",
+                       (int(clock.time()+delay),chat,ref))
+
+
+async def day_before(q,uid,stamp):
+    """Return whether this event adds a day to the same counters as /social."""
+    rows=await q("SELECT started FROM social_release WHERE id=1")
+    if not rows or stamp<rows[0]['started']:
+        return None
+    release=rows[0]['started']
+    day=stamp//86400
+    lower=max(release,day*86400)
+    upper=(day+1)*86400
+    row=(await q("""SELECT CASE WHEN EXISTS(SELECT 1 FROM social_active_days WHERE author=? AND day=? AND day>?) THEN 1
+        WHEN EXISTS(SELECT 1 FROM social_messages WHERE author=? AND at>=? AND at<?) THEN 1
+        WHEN EXISTS(SELECT 1 FROM mini_events WHERE author=? AND at>=? AND at<?) THEN 1 ELSE 0 END AS seen""",
+        (uid,day,release//86400,uid,lower,upper,uid,lower,upper)))[0]
+    return (release,not bool(row['seen']))
+
+
+async def completed(q,event,before,kind=None):
+    if not before or event.chat.type not in ('group','supergroup') or not event.from_user or event.from_user.is_bot:
+        return
+    release,new_day=before
+    uid=event.from_user.id;chat=event.chat.id
+    counts={}
+    if kind:
+        counts={r['kind']:r['n'] for r in await q("SELECT kind,COUNT(*) n FROM mini_events WHERE author=? AND at>=? GROUP BY kind",(uid,release))}
+    days=0
+    if new_day:
+        days=(await q("""SELECT COUNT(*) n FROM (
             SELECT CAST(at/86400 AS INTEGER) AS day FROM mini_events WHERE author=? AND at>=?
             UNION SELECT CAST(at/86400 AS INTEGER) FROM social_messages WHERE author=? AND at>=?
             UNION SELECT day FROM social_active_days WHERE author=? AND day>?)""",
-            (uid,release,uid,release,uid,release//86400)).fetchone()[0]
-        unlocked=[a for a in achievement_list(counts,days) if a['progress']>=a['target']]
-        results.append((uid,name,msg,unlocked))
-    return results
-
-
-def enqueue_achievements(db, baseline):
-    results = achievements(db)
-    if baseline:
-        lines=[]
-        for uid,name,msg,unlocked in sorted(results,key=lambda r:(-len(r[3]),r[0]))[:5]:
-            if unlocked:
-                a=unlocked[-1]
-                lines.append(f'{name_link(db,uid,name,msg)} — {html.escape(a["name"])} · {html.escape(a["tier"])} (+{a["reward"]} N-Coins)')
-        text=('🏅 <b>Досягнення Nebulla Social</b>\n🧪 Тестовий показ (без нових нагород)\n\n'
-              +'<blockquote expandable>'+('\n'.join(lines) if lines else 'Немає зафіксованих завершених досягнень.')+'</blockquote>'
-              +'\n\nНові досягнення з’являтимуться тут автоматично. Забирай нагороди в /social.')
-        db.execute("INSERT OR IGNORE INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",(CHAT,'preview-v1:achievements',text))
-    for uid,name,msg,unlocked in results:
-        new=[]
-        for a in unlocked:
-            change=db.execute("INSERT OR IGNORE INTO group_digest_achievements VALUES (?,?,?)",(CHAT,uid,a['id']))
-            if change.rowcount: new.append(a)
-        if new and not baseline:
-            for a in new:
-                body=(f'🏅 <b>Нове досягнення!</b>\n{name_link(db,uid,name,msg)}\n'
-                      f'<blockquote expandable>{html.escape(a["name"])} · {html.escape(a["tier"])}\n'
-                      f'Нагорода: {a["reward"]} N-Coins</blockquote>\nЗабери нагороду в /social.')
-                db.execute("INSERT OR IGNORE INTO group_digest_outbox(chat,ref,body) VALUES (?,?,?)",
-                    (CHAT,f'achievement:{uid}:{a["id"]}',body))
-    db.execute("UPDATE group_digest_config SET baseline=1 WHERE chat=?",(CHAT,))
-
-
-def prepare(path, now, scan_achievements=True):
-    with closing(sqlite3.connect(path,timeout=5)) as db, db:
-        schema(db)
-        db.execute("INSERT OR IGNORE INTO group_digest_config(chat,started) VALUES (?,?)",(CHAT,int(now.timestamp())))
-        started,baseline=db.execute("SELECT started,baseline FROM group_digest_config WHERE chat=?",(CHAT,)).fetchone()
-        for kind,start,end,due in periods(now,True):
-            enqueue_report(db,kind,start,end,due,True)
-        for kind,start,end,due in periods(now):
-            if int(due.timestamp())>=started:
-                enqueue_report(db,kind,start,end,due)
-        if scan_achievements or not baseline:
-            enqueue_achievements(db,not baseline)
-        return db.execute("SELECT ref,body FROM group_digest_outbox WHERE chat=? AND sent=0 ORDER BY rowid LIMIT 20",(CHAT,)).fetchall()
-
-
-def mark_sent(path,ref):
-    with closing(sqlite3.connect(path,timeout=5)) as db, db:
-        db.execute("UPDATE group_digest_outbox SET sent=1 WHERE chat=? AND ref=?",(CHAT,ref))
+            (uid,release,uid,release,uid,release//86400)))[0]['n']
+    values={**counts,'all':sum(counts.values()),'days':days}
+    categories={kind,'all'} if kind else set()
+    if new_day: categories.add('days')
+    for a in achievement_list(counts,days):
+        category=a['id'].split(':',1)[0]
+        if category not in categories or values.get(category)!=a['target']:
+            continue
+        # The threshold must be crossed by this event, not merely be historical.
+        # Global deduplication prevents broadcasting the same achievement in other chats.
+        name=html.escape(str(event.from_user.full_name)[:80])
+        uname=getattr(event.from_user,'username',None)
+        if uname and re.fullmatch(r'[A-Za-z0-9_]+',uname):
+            name=f'<a href="https://t.me/{uname}">{name}</a>'
+        elif str(chat).startswith('-100'):
+            name=f'<a href="https://t.me/c/{str(chat)[4:]}/{int(event.message_id)}">{name}</a>'
+        else:
+            from nebulla_profile_links import profile_link
+            name=profile_link(uid,event.from_user.full_name)
+        body=(f'🏅 <b>Нове досягнення!</b>\n{name}\n'
+              f'<blockquote expandable>{html.escape(a["name"])} · {html.escape(a["tier"])}\n'
+              f'Нагорода: {a["reward"]} N-Coins</blockquote>\nЗабери нагороду в /social.')
+        ref=f'achievement:{uid}:{a["id"]}'
+        # One atomic outbox insert; its partial unique index prevents the
+        # same global achievement from being announced in multiple groups.
+        inserted=await q("""INSERT OR IGNORE INTO group_digest_outbox(chat,ref,body)
+            SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM group_digest_global_achievements WHERE uid=? AND achievement=?)
+            RETURNING ref""",(chat,ref,body,uid,a['id']))
+        if inserted: _WAKE.set()
 
 
 async def monitor(bot,path='state.db'):
-    tick=0
+    from aiogram.exceptions import TelegramForbiddenError,TelegramBadRequest,TelegramRetryAfter
+    await asyncio.to_thread(initialize,path)
+    next_schedule=0
     while True:
+        _WAKE.clear()
         try:
-            rows=await asyncio.to_thread(prepare,path,datetime.now(KYIV),tick%4==0)
-            for ref,body in rows:
-                await bot.send_message(CHAT,body,parse_mode='HTML',disable_web_page_preview=True,disable_notification=True)
-                await asyncio.to_thread(mark_sent,path,ref)
+            if clock.monotonic()>=next_schedule:
+                next_schedule=clock.monotonic()+15
+                rows=await asyncio.to_thread(prepare,path,datetime.now(KYIV))
+            else:
+                rows=await asyncio.to_thread(pending_only,path,datetime.now(KYIV))
+            for chat,ref,body in rows:
+                try:
+                    await bot.send_message(chat,body,parse_mode='HTML',disable_web_page_preview=True,disable_notification=True)
+                except TelegramRetryAfter as exc:
+                    await asyncio.to_thread(postpone,path,chat,ref,max(1,exc.retry_after))
+                    await asyncio.sleep(max(1,exc.retry_after))
+                    break
+                except (TelegramForbiddenError,TelegramBadRequest) as exc:
+                    reason=str(getattr(exc,'message','')).casefold()
+                    terminal=any(x in reason for x in ('chat not found','bot was kicked','bot is not a member','not enough rights','have no rights',"bot can't send"))
+                    await asyncio.to_thread(postpone,path,chat,ref,None if terminal else 300)
+                    LOG.warning('Group digest unavailable chat=%s type=%s',chat,type(exc).__name__)
+                except Exception as exc:
+                    await asyncio.to_thread(postpone,path,chat,ref,60)
+                    LOG.warning('Group digest delivery deferred chat=%s type=%s',chat,type(exc).__name__)
+                else:
+                    await asyncio.to_thread(mark_sent,path,chat,ref)
                 await asyncio.sleep(.2)
+                if _WAKE.is_set(): break
+            if _WAKE.is_set() or len(rows)>=20:
+                continue
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            LOG.warning("Test group digest delivery deferred: %s",type(exc).__name__)
-        tick+=1
-        await asyncio.sleep(15)
+            LOG.warning('Group digest worker deferred: %s',type(exc).__name__)
+        try: await asyncio.wait_for(_WAKE.wait(),timeout=max(.1,min(15,next_schedule-clock.monotonic())))
+        except asyncio.TimeoutError: pass

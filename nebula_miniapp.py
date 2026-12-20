@@ -118,7 +118,8 @@ class MiniApp:
             raise
         self.username = username
         self.rent_task = asyncio.create_task(self.rent_loop())
-        from nebulla_group_digest import monitor as group_digest_monitor
+        from nebulla_group_digest import initialize as initialize_group_digest, monitor as group_digest_monitor
+        await asyncio.to_thread(initialize_group_digest)
         self.group_digest_task = asyncio.create_task(group_digest_monitor(self.bot))
 
     async def close(self):
@@ -295,14 +296,29 @@ class MiniApp:
     async def record(self, message, kind, body='', tokens=0):
         if not self.username or not message.from_user or message.sender_chat:
             return
+        stamp=int(message.date.timestamp())
+        before=None
+        if message.chat.type in ('group','supergroup') and self.group_digest_task:
+            try:
+                from nebulla_group_digest import day_before
+                before=await day_before(self.query,message.from_user.id,stamp)
+            except Exception:
+                logging.exception('Social achievement precheck failed')
         try:
-            await self.query(
-                'INSERT OR IGNORE INTO mini_events VALUES (?,?,?,?,?,?,?)',
+            inserted=await self.query(
+                'INSERT OR IGNORE INTO mini_events VALUES (?,?,?,?,?,?,?) RETURNING author',
                 (message.chat.id, message.message_id, kind, message.from_user.id,
-                 int(message.date.timestamp()), body[:10000], tokens),
+                 stamp, body[:10000], tokens),
             )
         except Exception:
             logging.exception('Mini App event storage failed')
+            return
+        if inserted and before:
+            try:
+                from nebulla_group_digest import completed
+                await completed(self.query,message,before,kind)
+            except Exception:
+                logging.exception('Social achievement announcement failed')
 
     async def preference(self, user_id):
         if not self.username:
