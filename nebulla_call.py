@@ -31,7 +31,24 @@ async def message_allowed(message,mode):
         return False
     return await allowed(message.bot,message.chat.id,message.from_user,mode)
 
+async def call_bot_member(message):
+    # The call itself is an administrative action, unlike reg/opt-out.
+    chat=message.chat.id
+    try:
+        member=await message.bot.get_chat_member(chat,message.bot.id)
+    except Exception:
+        logging.info('Call skipped: bot rights unavailable chat=%s',chat)
+        await message.reply("⚠️ Не вдалося перевірити права бота для заклику. Спробуйте ще раз.")
+        return None
+    if member.status not in ("administrator","creator"):
+        await message.reply("⚠️ Для закликів Nebulla потрібні права адміністратора групи.")
+        return None
+    return member
+
+
 async def stop_call(message, db):
+    if await call_bot_member(message) is None:
+        return
     if not await message_allowed(message,settings(db,message.chat.id)['access']):
         return
     event = _active.get(message.chat.id)
@@ -172,14 +189,9 @@ async def run_call(message, text, db):
     if message.chat.type not in ("group", "supergroup"):
         return
     chat_id = message.chat.id
-    # Called directly as well as through the shared command middleware.
-    # A missing bot permission must not result in a group warning.
-    try:
-        member = await message.bot.get_chat_member(chat_id, message.bot.id)
-    except Exception:
-        logging.info('Call skipped: bot rights unavailable chat=%s',chat_id)
-        return
-    if member.status not in ("administrator", "creator"):
+    # Keep direct and middleware execution consistent, including permission races.
+    member=await call_bot_member(message)
+    if member is None:
         return
     if not await message_allowed(message,settings(db,chat_id)["access"]):
         return
@@ -206,7 +218,7 @@ async def run_call(message, text, db):
     if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
         errors.append("Перевірка прав: відсутнє право закріплення повідомлень.")
         await report()
-        return
+        return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
     if chat_id in _active:
         return await message.reply("Заклик уже триває.")
     schema(db)

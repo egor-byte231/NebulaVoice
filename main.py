@@ -956,7 +956,8 @@ async def group_feature_gate(handler,event,data):
             return await handler(event,data)
         if name=='text_message':
             raw=(event.text or '').strip()
-            if not re.fullmatch(r'(?:!?калл|!заклик|!?анрег)(?:\s+.*)?|!?рег|!стоп',raw,re.I|re.S):
+            # Registering/opt-out changes only the sender's local preference.
+            if not re.fullmatch(r'(?:!?калл|!заклик)(?:\s+.*)?|!стоп',raw,re.I|re.S):
                 return await handler(event,data)
     elif isinstance(event,CallbackQuery):
         if (event.data or '').startswith('aiset:'):
@@ -972,10 +973,6 @@ async def group_feature_gate(handler,event,data):
         return await handler(event,data)
     from nebulla_admin_levels import rights_notice_command, rights_notice_callback
     if isinstance(event,CallbackQuery):
-        if (event.data or '').startswith('channelact:'):
-            entry=_channel_actions.get(event.data.split(':',1)[1])
-            if entry and entry[2]=='call':
-                return await event.answer()
         if not rights_notice_callback(event.data):
             return await event.answer()
         if notice==GROUP_RIGHTS_NOTICE:

@@ -398,7 +398,7 @@ def command_key(raw):
     return None
 
 # Preserve public functions that do not need Telegram administrator rights.
-NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я'}
+NO_BOT_ADMIN={'/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот','найти','/webapp','/myplaylist','/track','топ','/detect','хто ти','хто я','рег','анрег'}
 def quiet_social_text(text):
     """Bare RP phrases can be ordinary conversation, even in a reply."""
     from nebulla_rp import ALIASES
@@ -423,7 +423,8 @@ def rights_notice_command(text,key=None,has_reply=False):
     first=raw.split(' ',1)[0].split('@',1)[0]
     if first in RIGHTS_NOTICE_SLASH: return True
     key=key or command_key(raw)
-    if key in ('panel','panel_only','+адмін','-адмін'): return True
+    if key in ('рег','анрег'): return False  # Personal preferences, never administrative actions.
+    if key in ('panel','panel_only','+адмін','-адмін','калл','!стоп'): return True
     if key not in MOD_LEVELS or key=='!репорт': return False
     if raw.startswith(('!','/','+','-')): return True
     _,rest=moderation_match(raw)
@@ -437,7 +438,7 @@ def rights_notice_command(text,key=None,has_reply=False):
 
 def rights_notice_callback(data):
     return (data or '').startswith(('gamepick:','mafm:','mafcfg:','maft:','mafinvite:',
-        'td:','words:','wa:','nhist:','jstats:','joininfo:','guardstats:','aiset:','channelact:'))
+        'td:','words:','wa:','nhist:','ncall:','jstats:','joininfo:','guardstats:','aiset:','channelact:'))
 
 async def bot_rights_error(bot,chat,key):
     try:
