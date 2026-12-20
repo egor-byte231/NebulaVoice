@@ -76,3 +76,21 @@ included in diagnostics: fixed labels classify known error patterns.
 Model IDs remain pinned to the free variants; a catalog-only alias is
 reported, never automatically called or switched to a paid model.
 The diagnostic makes real API calls and counts towards available free quotas.
+
+### Verified-only user traffic
+
+New routes remain in the owner panel at their configured priority but do
+not receive user messages until a real measured API call returns usable
+text. A successful owner /ai_diagnose reactivates the route, while a
+subsequent timeout, HTTP error other than a quota/balance response, or
+empty/truncated output puts it back into the "requires verification"
+state. The owner must run /ai_diagnose again to confirm recovery.
+The established providers are not subject to this gate. Existing quota
+cooldowns are preserved. This avoids periodically making users wait on
+unverified upstreams and avoids automatic background probes consuming free quotas.
+
+SandBase's additional documented free candidate
+`deepseek/deepseek-v4.1-flash:free` (non-1214) is tested using the same
+shared account quota, and only becomes eligible after successful verification.
+Diagnostics show up to 15 exact free IDs returned by SandBase and skip
+POST for a configured model absent from that provider's live catalog.

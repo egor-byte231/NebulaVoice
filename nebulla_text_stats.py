@@ -6,7 +6,7 @@ PAGE_SIZE = 8
 
 
 def model_stats(routes, usage, performance, last, config, cooldown, allowed, now,
-                local_slots=None):
+                local_slots=None, verified=lambda name: True):
     rows = []
     for route in [*routes, ('Local Qwen',)]:
         name = route[0]
@@ -14,8 +14,8 @@ def model_stats(routes, usage, performance, last, config, cooldown, allowed, now
         key, url, model = (True, 'local', 'qwen3.5:2b') if local else config(route)
         remaining = max(0, math.ceil(cooldown('text:'+name)-now))
         state = ('disabled' if not (key and url and model) or (not local and not url.startswith('https://'))
-                 else 'paused' if remaining else 'test' if not allowed(name)
-                 else 'local' if local else 'configured')
+                 else 'test' if not allowed(name) else 'unverified' if not verified(name)
+                 else 'paused' if remaining else 'local' if local else 'configured')
         tokens, attempts = usage.get(name, (0, 0))
         ok, errors, ms = performance.get(name, (0, 0, 0))
         measured = ok + errors
@@ -41,7 +41,7 @@ def model_stats(routes, usage, performance, last, config, cooldown, allowed, now
 
 
 STATES = {'configured': '🟢 Налаштовано', 'paused': '🟠 Пауза',
-          'disabled': '⚪ Вимкнено', 'test': '🧪 Лише тест', 'local': '🖥 Локальний резерв'}
+          'disabled': '⚪ Вимкнено', 'test': '🧪 Лише тест', 'unverified':'🔴 Потрібна перевірка', 'local': '🖥 Локальний резерв'}
 
 
 def model_pairs(row):
@@ -53,6 +53,8 @@ def model_pairs(row):
              ('Успішність виміряних API', fmt(row['rate'], '%')),
              ('Середній час успішних API', fmt(row['latency'], ' мс')),
              ('Останній результат', row['last'] or '—'), ('Ліміт', row['quota'])]
+    if row['state']=='unverified':
+        pairs.append(('Активація','/ai_diagnose — після успішного тесту'))
     if row['cooldown']:
         pairs.append(('Пауза ще', fmt(row['cooldown'], ' с')))
     if row['shared']:

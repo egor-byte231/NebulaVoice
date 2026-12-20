@@ -22,7 +22,7 @@ class TextStatsTest(unittest.TestCase):
         self.by_name = {r['name']: r for r in self.rows}
 
     def test_order_and_secret_exclusion(self):
-        self.assertEqual([r['name'] for r in self.rows[:8]], self.names)
+        self.assertEqual([r['name'] for r in self.rows[:len(NEW_TEXT_ROUTES)]], self.names)
         self.assertEqual(self.rows[-1]['name'], 'Local Qwen')
         self.assertNotIn('SECRET', json.dumps(self.rows))
         self.assertNotIn('https://', json.dumps(self.rows))
@@ -57,7 +57,7 @@ class TextStatsTest(unittest.TestCase):
         handler = next(n for n in main.body if isinstance(n, ast.FunctionDef) and n.name == 'text_api_failure')
         blocks = []
         ns = {'text_api_health': {}, 'block': lambda n, t: blocks.append((n,t)),
-              'rate_limit_routes': rate_limit_routes, 'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown}
+              'rate_limit_routes': rate_limit_routes, 'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown, 'text_set_verified': lambda *a: None}
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<handler>', 'exec'), ns)
         ns['text_api_failure'](self.vaaya, 403, label='потрібна верифікація GitHub')
         self.assertEqual(set(blocks), {('text:'+n,900) for n in rate_limit_routes(self.vaaya)})

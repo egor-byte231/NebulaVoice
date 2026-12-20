@@ -21,7 +21,8 @@ class FreeTextProviderTests(unittest.TestCase):
             'SandBase GLM 5.3 Flash', 'SilvR DeepSeek V4 Pro',
             'SandBase DeepSeek V4.1 Flash 1214', 'Vaaya DeepSeek V4 Flash',
         ])
-        self.assertEqual(result[4][0], 'Groq 1')
+        self.assertEqual(result[4][0], 'SandBase DeepSeek V4.1 Flash')
+        self.assertEqual(result[5][0], 'Groq 1')
         self.assertEqual(len(result), len(active) + len(existing))
         self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
                          route_priority(('SilvR DeepSeek V4 Pro',)))
@@ -74,8 +75,8 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(new_text_config(self.routes[flash], {'SANDBASE_API_KEY':'key'}), (
             'key', 'https://api.sandbase.ai/v1/chat/completions', 'deepseek/deepseek-v4.1-flash-1214:free'))
         self.assertEqual(provider_pace(glm), provider_pace(flash))
-        self.assertEqual(set(rate_limit_routes(glm)), {glm, flash})
-        self.assertEqual(set(rate_limit_routes(flash)), {glm, flash})
+        self.assertEqual(set(rate_limit_routes(glm)), {glm, flash, 'SandBase DeepSeek V4.1 Flash'})
+        self.assertEqual(set(rate_limit_routes(flash)), {glm, flash, 'SandBase DeepSeek V4.1 Flash'})
         self.assertEqual(quota_description(glm), quota_description(flash))
         self.assertIn(flash, LOW_REASONING_ROUTES)
 
@@ -98,12 +99,12 @@ class FreeTextProviderTests(unittest.TestCase):
         blocks = []
         ns = {'text_api_health': {}, 'block': lambda name, seconds: blocks.append((name, seconds)),
               'rate_limit_routes': rate_limit_routes, 'text_retry_delay': lambda headers: 41,
-              'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown}
+              'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown, 'text_set_verified': lambda *a: None}
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<handler>', 'exec'), ns)
         fail = ns['text_api_failure']
         fail('SandBase GLM 5.3 Flash', 429)
         self.assertEqual(set(blocks), {
-            ('text:SandBase GLM 5.3 Flash', 41), ('text:SandBase DeepSeek V4.1 Flash 1214', 41)})
+            ('text:SandBase GLM 5.3 Flash', 41), ('text:SandBase DeepSeek V4.1 Flash 1214', 41), ('text:SandBase DeepSeek V4.1 Flash', 41)})
         blocks.clear()
         fail('SilvR DeepSeek V4 Pro', 402)
         self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 1800)])

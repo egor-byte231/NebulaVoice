@@ -14,6 +14,7 @@ jobs:
       - run: python -m unittest -v test_nebulla_text_providers.py
       - run: python -m unittest -v test_nebulla_text_stats.py
       - run: python -m unittest -v test_nebulla_text_diagnostics.py
+      - run: python -m unittest -v test_text_route_verification.py
       - run: python -m unittest -v test_silent_add.py
       - run: node test_nebulla_maps_ui.js
       - run: node test_nebulla_owner_text_ui.js
@@ -62,7 +63,7 @@ jobs:
               assert 'Статистика' in m.text_report()
               assert all(len(page)<4096 for page in m.text_report_pages())
               rows=m.text_model_stats()
-              assert [r['name'] for r in rows[:8]]==[r[0] for r in m.NEW_TEXT_ROUTES]
+              assert [r['name'] for r in rows[:len(m.NEW_TEXT_ROUTES)]]==[r[0] for r in m.NEW_TEXT_ROUTES]
               collapsed,menu=m.text_stats_view('owner:ai')
               assert rows[0]['name'] not in collapsed
               assert menu.inline_keyboard[0][0].callback_data=='owner:ai:0:0'

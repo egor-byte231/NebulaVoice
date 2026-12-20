@@ -15,6 +15,7 @@ NEW_TEXT_ROUTES = [
     ("Vaaya Gemma 4 26B", "VAAYA_API_KEY", VAAYA_URL, "google/gemma-4-26b-a4b-it:free"),
     ("Vaaya GPT-OSS 120B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-120b:free"),
     ("Vaaya GPT-OSS 20B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-20b:free"),
+    ("SandBase DeepSeek V4.1 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "deepseek/deepseek-v4.1-flash:free"),
 ]
 NEW_ROUTE_NAMES = frozenset(route[0] for route in NEW_TEXT_ROUTES)
 PRIORITY = {route[0]: i for i, route in enumerate(NEW_TEXT_ROUTES[:4])}
@@ -23,6 +24,7 @@ PRIORITY["ModelScope DeepSeek V4 Pro"] = PRIORITY["SilvR DeepSeek V4 Pro"]
 LOW_REASONING_ROUTES = frozenset({
     "SandBase GLM 5.3 Flash", "SandBase DeepSeek V4.1 Flash 1214",
     "SilvR DeepSeek V4 Pro", "ModelScope DeepSeek V4 Pro", "Vaaya DeepSeek V4 Flash",
+    "SandBase DeepSeek V4.1 Flash",
 })
 
 
@@ -57,6 +59,8 @@ def route_priority(route):
     name = route[0]
     if name in PRIORITY:
         return PRIORITY[name], 0
+    if name == "SandBase DeepSeek V4.1 Flash":
+        return 3, 1
     return (4 if name.startswith("Groq ") else 5 if name == "SenseNova" else
             6 if name == "Vireonix" else 7, int("ALLAM" in name.upper()))
 

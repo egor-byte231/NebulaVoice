@@ -4899,6 +4899,7 @@ def text_api_failure(name,status,headers=None,label=None):
     elif name.startswith('Vaaya ') and (status==401 or (status==403 and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа'))):
         for affected in rate_limit_routes(name):
             block('text:'+affected,extra_cooldown(900,failures))
+            text_set_verified(affected,False)
     elif status==408 and name in NEW_ROUTE_NAMES: block('text:'+name,extra_cooldown(180,failures))
     elif status==402 and name.startswith('SilvR '): block('text:'+name,1800)
     elif status in (502,503,504) and (failures>=3 or name in NEW_ROUTE_NAMES):
@@ -6069,6 +6070,27 @@ def ensure_text_performance():
 
 ensure_text_performance()
 
+def ensure_text_verification():
+    with db:
+        db.execute('CREATE TABLE IF NOT EXISTS text_verified_routes (route TEXT PRIMARY KEY, verified INTEGER NOT NULL)')
+        # Import prior successful measured calls once per route, preserving
+        # any explicit failed/verified result stored on previous runs.
+        db.executemany('INSERT OR IGNORE INTO text_verified_routes VALUES (?,1)',[
+            (n,) for n,status in db.execute('SELECT route,status FROM text_last_status')
+            if n in NEW_ROUTE_NAMES and status=='HTTP 200 · OK'])
+
+ensure_text_verification()
+
+def text_route_verified(name):
+    if name not in NEW_ROUTE_NAMES: return True
+    row=db.execute('SELECT verified FROM text_verified_routes WHERE route=?',(name,)).fetchone()
+    return bool(row and row[0])
+
+def text_set_verified(name,verified):
+    if name in NEW_ROUTE_NAMES:
+        db.execute('INSERT INTO text_verified_routes VALUES (?,?) ON CONFLICT(route) DO UPDATE SET verified=excluded.verified',(name,int(verified)))
+        db.commit()
+
 @asynccontextmanager
 async def measured_text_post(session,name,url,**kwargs):
     day=text_day()
@@ -6076,8 +6098,10 @@ async def measured_text_post(session,name,url,**kwargs):
     ok=False
     cancelled=False
     status='Помилка API'
+    http_status=None
     try:
         async with session.post(url,**kwargs) as response:
+            http_status=response.status
             status='HTTP '+str(response.status)
             if response.status==200:
                 data=await response.json()
@@ -6101,6 +6125,10 @@ async def measured_text_post(session,name,url,**kwargs):
                 ensure_text_performance()
                 db.execute('INSERT INTO text_performance VALUES (?,?,?,?,?) ON CONFLICT(day,route) DO UPDATE SET ok=ok+excluded.ok,errors=errors+excluded.errors,ms=ms+excluded.ms',(day,name,int(ok),int(not ok),(time.monotonic()-started)*1000 if ok else 0))
                 db.execute('INSERT INTO text_last_status VALUES (?,?,?) ON CONFLICT(route) DO UPDATE SET status=excluded.status,ts=excluded.ts',(name,status,time.time()))
+                # A quota response is not evidence that a previously working
+                # model has disappeared. Preserve readiness until quota resets.
+                if name in NEW_ROUTE_NAMES and http_status not in (402,429):
+                    text_set_verified(name,ok)
                 db.commit()
             except Exception:
                 logging.exception('Text performance statistics write failed')
@@ -6203,6 +6231,9 @@ async def text_diagnose_provider(routes):
                 if response.status==200:
                     data=await response.json()
                     catalog={item.get('id') for item in data.get('data',[]) if isinstance(item,dict) and isinstance(item.get('id'),str)}
+                    if name.startswith('SandBase '):
+                        free_ids=sorted(i for i in catalog if re.fullmatch(r'[A-Za-z0-9._/-]{1,120}:free',i))
+                        if free_ids: lines.append('Free ID у каталозі: '+', '.join(free_ids[:15]))
                 else:
                     lines[-1]+=' · '+await response_error_label(response)
         except Exception as exc:
@@ -6216,6 +6247,12 @@ async def text_diagnose_provider(routes):
                 continue  # Keep catalog-only diagnostics for existing legacy APIs.
             if shared_block:
                 lines.append('Тест пропущено: '+shared_block)
+                continue
+            if name.startswith('SandBase ') and catalog is not None and model not in catalog:
+                text_set_verified(name,False)
+                with db:
+                    db.execute('INSERT INTO text_last_status VALUES (?,?,?) ON CONFLICT(route) DO UPDATE SET status=excluded.status,ts=excluded.ts',(name,'Каталог: точного ID немає',time.time()))
+                lines.append('POST пропущено: ID відсутній у каталозі; не переходжу на платний ID.')
                 continue
             # Explicit diagnostic bypasses an existing cooldown, but shares
             # rate pacing with production, and makes at most one call per model.
@@ -6592,7 +6629,7 @@ def text_model_stats():
     last=dict(db.execute('SELECT route,status FROM text_last_status'))
     return model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
         lambda n:user_traffic_allowed(n) and (n!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1'),
-        time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}')
+        time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}',text_route_verified)
 
 
 def text_stats_menu(page=0,total=None,selected=None,models=None):
@@ -8617,6 +8654,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         key,url,model=('local','http://127.0.0.1:11434/api/chat','qwen3.5:2b') if local else text_config(route)
         if not key or not url or not model or (not local and not url.startswith('https://')) or blocked('text:'+name)>time.time(): continue
         if (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): continue
+        if name in NEW_ROUTE_NAMES and not text_route_verified(name): continue
         if name in NEW_ROUTE_NAMES and new_api_budget-new_api_seconds<1: continue
         if not local and not await text_api_pace(name): continue
         if (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): continue
