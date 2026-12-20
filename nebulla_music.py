@@ -23,7 +23,7 @@ def music_button(message, username):
         return None
     return InlineKeyboardButton(text='🎧 Nebulla Music', url=f'https://t.me/{username}?start=nm_home')
 
-def track_music_keyboard(username, query, db, private=False, owner=False):
+def track_music_keyboard(username, query, db, private=False):
     import secrets
     from aiogram.types import InlineKeyboardMarkup
     if not username or not os.getenv('NEBULA_MUSIC_URL','').startswith('https://'):
@@ -34,8 +34,7 @@ def track_music_keyboard(username, query, db, private=False, owner=False):
         db.execute('INSERT INTO music_launch VALUES (?,?)',(token,query))
     base = os.getenv('NEBULA_MUSIC_URL').rstrip('/')
     rows=[[InlineKeyboardButton(text=label,url=f'https://t.me/{username}?start=nm_{action}_{token}')] for action,label in [('add','➕ Додати в плейлист'),('edit','🎛 Редагувати'),('play','🎧 Nebulla Music')]]
-    if owner:
-        rows.append([InlineKeyboardButton(text='🎬 Завантажити кліп',callback_data='musicclip:'+token)])
+    rows.append([InlineKeyboardButton(text='🎬 Завантажити кліп',callback_data='musicclip:'+token)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def install_music_routes(app, mini):

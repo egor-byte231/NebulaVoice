@@ -1,4 +1,4 @@
-"""Owner-only music clip actions; only configured authorized HTTPS media is downloaded."""
+"""Music clip search and delivery for Telegram users."""
 import asyncio
 import hashlib
 import json
@@ -17,7 +17,8 @@ from nebulla_post_upload import MAX_SIZE
 from nebulla_link_video import download_link_video, send_link_video, VideoProgress
 
 log = logging.getLogger('nebulla.music.clips')
-CLIP_SLOT = asyncio.Lock()
+CLIP_SLOT = asyncio.Semaphore(2)
+ACTIVE_CLIP_USERS = set()
 
 
 def query_hash(query):
@@ -178,10 +179,8 @@ async def download_authorized(url, path):
             return size
 
 
-async def clip_callback(callback, db, owner_id):
-    if callback.from_user.id != owner_id:
-        await callback.answer('Ця функція доступна лише власнику Nebulla.', show_alert=True)
-        return
+async def clip_callback(callback, db):
+    user_id = callback.from_user.id
     token = (callback.data or '').removeprefix('musicclip:')
     if not re.fullmatch(r'[a-f0-9]{32}', token):
         await callback.answer('Некоректний запит.', show_alert=True)
@@ -190,60 +189,76 @@ async def clip_callback(callback, db, owner_id):
     if not row:
         await callback.answer('Запит застарів. Знайди пісню знову.', show_alert=True)
         return
-    if CLIP_SLOT.locked():
-        await callback.answer('Інший кліп ще обробляється.', show_alert=True)
+    if user_id in ACTIVE_CLIP_USERS:
+        await callback.answer('Твій попередній кліп ще обробляється.',show_alert=True)
         return
-    async with CLIP_SLOT:
-        message = callback.message
-        # Inline callbacks expose no chat ID. Keep the existing inline audio unchanged.
-        chat = message.chat.id if message and getattr(message, 'date', None) else owner_id
-        options = {}
-        if message and getattr(message, 'date', None):
-            options['reply_parameters'] = ReplyParameters(message_id=message.message_id, allow_sending_without_reply=True)
-            if getattr(message, 'is_topic_message', False) and message.message_thread_id is not None:
-                options['message_thread_id'] = message.message_thread_id
-        await callback.answer('Шукаю кліп…' if message else 'Результат надійде в особистий чат із ботом.')
-        bot = callback.bot
-        status = await bot.send_message(chat, '🎬 Шукаю кліп…', **options)
-        try:
-            query = row[0]
-            audio = getattr(message, 'audio', None)
-            meta = read_music_metadata(db,(bot.id,query_hash(query))) or {}
-            if audio and audio.title and audio.performer:
-                meta = {'title':audio.title,'performer':audio.performer}
-            if not meta.get('title') or not meta.get('performer'):
-                song = await asyncio.wait_for(find_youtube_song(query),timeout=30)
-                if song:
-                    title, performer = youtube_song_labels(song, query)
-                    meta = {'title':title,'performer':performer}
-            canonical = ' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
-            direct = authorized_video(query, canonical)
-            vid = None if direct else await find_official_video(query,meta)
-            if not direct and not vid:
-                await status.edit_text('Не вдалося знайти відповідний офіційний кліп.')
-                return
-            url = direct or ('https://www.youtube.com/watch?v='+vid)
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text='▶️ Відкрити кліп',url=url)]])
+    if CLIP_SLOT.locked():
+        await callback.answer('Зараз обробляємо інші кліпи. Спробуй трохи пізніше.',show_alert=True)
+        return
+    ACTIVE_CLIP_USERS.add(user_id)
+    try:
+        async with CLIP_SLOT:
+            message = callback.message
+            # Inline callbacks expose no chat ID. Keep the existing inline audio unchanged.
+            chat = message.chat.id if message and getattr(message, 'date', None) else user_id
+            options = {}
+            if message and getattr(message, 'date', None):
+                options['reply_parameters'] = ReplyParameters(message_id=message.message_id, allow_sending_without_reply=True)
+                if getattr(message, 'is_topic_message', False) and message.message_thread_id is not None:
+                    options['message_thread_id'] = message.message_thread_id
+            bot = callback.bot
+            if options.get('reply_parameters'):
+                await callback.answer('Шукаю кліп…')
+                status = await bot.send_message(chat, '🎬 Шукаю кліп…', **options)
+            else:
+                try:
+                    status=await bot.send_message(user_id,'🎬 Шукаю кліп…')
+                except Exception:
+                    await callback.answer('Відкрий особистий чат із Nebulla та натисни /start, щоб отримати кліп.',show_alert=True)
+                    return
+                await callback.answer('Результат надійде в твій особистий чат із ботом.')
             try:
-                progress=VideoProgress(status,'кліп')
-                await progress('download')
-                with tempfile.TemporaryDirectory(prefix='nebulla-clip-') as folder:
-                    if direct:
-                        path = Path(folder)/'clip.mp4'
-                        await download_authorized(direct,path)
-                    else:
-                        path = await download_link_video(url,Path(folder),progress=progress)
-                    await send_link_video(bot,path,chat,caption=canonical[:1024],progress=progress,**options)
-                try: await status.delete()
-                except Exception: pass
+                query = row[0]
+                audio = getattr(message, 'audio', None)
+                meta = read_music_metadata(db,(bot.id,query_hash(query))) or {}
+                if audio and audio.title and audio.performer:
+                    meta = {'title':audio.title,'performer':audio.performer}
+                if not meta.get('title') or not meta.get('performer'):
+                    song = await asyncio.wait_for(find_youtube_song(query),timeout=30)
+                    if song:
+                        title, performer = youtube_song_labels(song, query)
+                        meta = {'title':title,'performer':performer}
+                canonical = ' '.join(filter(None,[meta.get('performer'),meta.get('title')])) or query
+                direct = authorized_video(query, canonical)
+                vid = None if direct else await find_official_video(query,meta)
+                if not direct and not vid:
+                    await status.edit_text('Не вдалося знайти відповідний офіційний кліп.')
+                    return
+                url = direct or ('https://www.youtube.com/watch?v='+vid)
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text='▶️ Відкрити кліп',url=url)]])
+                try:
+                    progress=VideoProgress(status,'кліп')
+                    await progress('download')
+                    with tempfile.TemporaryDirectory(prefix='nebulla-clip-') as folder:
+                        if direct:
+                            path = Path(folder)/'clip.mp4'
+                            await download_authorized(direct,path)
+                        else:
+                            path = await download_link_video(url,Path(folder),progress=progress)
+                        await send_link_video(bot,path,chat,caption=canonical[:1024],progress=progress,**options)
+                    try: await status.delete()
+                    except Exception: pass
+                except Exception:
+                    log.exception('Clip download or delivery failed')
+                    await status.edit_text('🎬 '+canonical+'\nНе вдалося завантажити або надіслати кліп. Можна відкрити оригінал.',
+                                           parse_mode=None,reply_markup=keyboard)
             except Exception:
-                log.exception('Clip download or delivery failed')
-                await status.edit_text('🎬 '+canonical+'\nНе вдалося завантажити або надіслати кліп. Можна відкрити оригінал.',
-                                       parse_mode=None,reply_markup=keyboard)
-        except Exception:
-            log.exception('Owner clip action failed')
-            try:
-                await status.edit_text('Не вдалося отримати кліп. Спробуй пізніше.')
-            except Exception:
-                pass
+                log.exception('Music clip action failed')
+                try:
+                    await status.edit_text('Не вдалося отримати кліп. Спробуй пізніше.')
+                except Exception:
+                    pass
+
+    finally:
+        ACTIVE_CLIP_USERS.discard(user_id)
