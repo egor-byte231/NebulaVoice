@@ -965,15 +965,18 @@ async def group_feature_gate(handler,event,data):
     ok,notice=await nebulla_group_rights_details(msg.chat.id,force=True)
     if ok:
         return await handler(event,data)
+    from nebulla_admin_levels import rights_notice_command, rights_notice_callback
     if isinstance(event,CallbackQuery):
+        if not rights_notice_callback(event.data):
+            return await event.answer()
         if notice==GROUP_RIGHTS_NOTICE:
             return await event.answer('Призначте Nebulla адміністратором групи.',show_alert=True)
         if '<blockquote>' in notice:
             missing=notice.split('</b>\n',1)[1].split('</blockquote>',1)[0]
             return await event.answer('Nebulla бракує прав:\n'+missing,show_alert=True)
         return await event.answer(notice,show_alert=True)
-    if quiet_social_text(msg.text):
-        return  # Still denied, including when only some Telegram rights are missing.
+    if not rights_notice_command(msg.text,has_reply=bool(msg.reply_to_message)):
+        return  # Still denied; never send unsolicited rights warnings.
     await msg.reply(notice,parse_mode='HTML')
 
 WELCOME = """🇺🇦 <b>Привіт! Я Nebulla</b> — український бот для ігор, спілкування та керування групами.
@@ -1341,11 +1344,7 @@ async def joined(event:ChatMemberUpdated):
         publication_membership(event.chat.id,publication_present(event.new_chat_member))
         _group_rights_cache.pop(event.chat.id,None)
         if event.old_chat_member.status in ('administrator','creator') and event.new_chat_member.status=='member':
-            try:
-                await event.bot.send_message(event.chat.id,
-                    '⚠️ Nebulla втратила права адміністратора. Функції, яким потрібні ці права, призупинено до їх повернення.')
-            except TelegramAPIError:
-                logging.info('Cannot deliver demotion notice in chat %s',event.chat.id)
+            logging.info('Nebulla admin rights removed in chat %s; restricted features paused',event.chat.id)
         if event.new_chat_member.status in ('administrator','creator') and event.old_chat_member.status not in ('administrator','creator'):
             from nebulla_mtproto_members import initial_roster_sync
             group_roster_schema()
@@ -1360,8 +1359,7 @@ async def joined(event:ChatMemberUpdated):
             )
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
         if silent_add_enabled(event.from_user.id): return
-        _,notice=group_rights_details(event.new_chat_member)
-        await bot.send_message(event.chat.id,WELCOME+('\n\n'+notice if notice else ''),parse_mode='HTML')
+        await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
 def need(k):
     v=os.getenv(k)
     if not v: raise ValueError('Не налаштовано '+k)
@@ -4658,7 +4656,6 @@ async def ignore_gate(handler,m,data):
         if pending: db.commit()
     if command in ('+ігнор','-ігнор','!ігнор','!ігнори'):
         if not await ignore_has_admin_rights(m):
-            await m.reply('⚠️ Надайте боту права адміністратора з можливістю видаляти повідомлення.')
             return
         if command in ('!ігнор','!ігнори'):
             labels=[]

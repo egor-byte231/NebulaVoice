@@ -173,7 +173,7 @@ async def admin_levels_command(message):
 COMMAND_LEVELS = {k:0 for k in (
     '/start','/help','/limit','/ai_stats','/premium','/paysupport','/ads','бот',
     'найти','/webapp','/myplaylist','/track','/social','зп','баланс','топ','хто ти','хто я',
-    '/game','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites',
+    '/game','/mafia','/mafiatest','/mafiagame','/mafiaprofile','/mafiabug','/lastword','/mafiainvites',
     '/whoami','/dare','/words','/leave','/extend','+ігнор','-ігнор','!ігнор',
     'рег','анрег','/detect','/morning','!рп','!ігнор рп','!зняти ігнор рп',
     'шлюб','розлучення','мій шлюб','шлюби','усиновити','романтичне побачення')}
@@ -369,6 +369,36 @@ def quiet_social_text(text):
     return raw in ALIASES or any(raw in words for words in FAMILY_ALIASES.values())
 
 
+# Only intentional game and administration commands may explain missing bot rights.
+RIGHTS_NOTICE_SLASH = frozenset({
+    '/game','/mafiagame','/mafiaprofile','/mafiabug','/mafiainvites','/gameinvites','/mafiasettings',
+    '/whoami','/whoamisettings','/whoamistop','/dare','/dare_settings','/dare_stop',
+    '/words','/words_settings','/words_stop','/stop','/leave','/extend','/lastword',
+    '/info','/ai_on','/ai_off','/questions_on','/questions_off','/top_settings',
+    '/morning_on','/morning_off','/smartmod_on','/smartmod_off','/smartmod_status',
+    '/lockjoin','/unlockjoin','/raidstats','/lockstats','/calltest','/aisettings_status',
+})
+_TARGET_MOD_COMMANDS = frozenset({'!мут','!розмут','!бан','!розбан','варн','-варн','!кік','!видалити','!закріпити','!відкріпити','!очистити варни','!репорт','!історія покарань'})
+
+def rights_notice_command(text,key=None,has_reply=False):
+    raw=' '.join((text or '').casefold().split())
+    if not raw: return False
+    first=raw.split(' ',1)[0].split('@',1)[0]
+    if first in RIGHTS_NOTICE_SLASH: return True
+    key=key or command_key(raw)
+    if key in ('panel','panel_only','+адмін','-адмін','калл','!стоп'): return True
+    if key not in MOD_LEVELS: return False
+    if raw.startswith(('!','/','+','-')): return True
+    _,rest=moderation_match(raw)
+    if key in _TARGET_MOD_COMMANDS:
+        return bool(has_reply or (rest and (NAME.fullmatch(rest.split()[0]) or (key=='!розбан' and rest.isdigit()))))
+    # Do not mistake ordinary sentences starting with "правила", "інфо", etc. for commands.
+    return not rest
+
+def rights_notice_callback(data):
+    return (data or '').startswith(('gamepick:','mafm:','mafcfg:','maft:','mafinvite:',
+        'td:','words:','wa:','nhist:','ncall:','jstats:','joininfo:','guardstats:','aiset:','channelact:'))
+
 async def bot_rights_error(bot,chat,key):
     try:
         member=await bot.get_chat_member(chat,bot.id)
@@ -394,6 +424,9 @@ async def command_gate(handler,event,data):
     # SmartMod owns report commands, including when its report switch is off.
     if key=='!репорт': return await handler(event,data)
     if key in FAST_ACTIONS:
+        # Bare moderation words can appear in ordinary conversation.
+        if not rights_notice_command(event.text,key,bool(getattr(event,'reply_to_message',None))):
+            if await bot_rights_error(event.bot,event.chat.id,key): return
         if event.sender_chat or not event.from_user:
             try:
                 if command_levels(event.chat.id).get(key)==DISABLED_LEVEL: return
@@ -404,21 +437,22 @@ async def command_gate(handler,event,data):
         return await handle(event)
     if key=='panel_only': return await event.reply('Ця функція доступна лише в налаштуваннях чату.')
     quiet=quiet_social_text(event.text)
+    notify=rights_notice_command(event.text,key,bool(getattr(event,'reply_to_message',None)))
     try:
         required=5 if key=='panel' else command_levels(event.chat.id).get(key,0)
         if required==DISABLED_LEVEL:
             return  # Disabled commands are silently ignored.
+        if key not in NO_BOT_ADMIN:
+            error=await bot_rights_error(event.bot,event.chat.id,key)
+            if error:
+                if not notify: return
+                return await event.reply(error)
         if required and (event.sender_chat or not event.from_user or await user_level(event.bot,event.chat.id,event.from_user.id)<required):
             if quiet: return
             return await event.reply(f'⛔ Потрібен рівень {required} або вище.')
     except Exception:
-        if quiet: return
+        if quiet or not notify: return
         return await event.reply('Не вдалося перевірити права.')
-    if key not in NO_BOT_ADMIN:
-        error=await bot_rights_error(event.bot,event.chat.id,key)
-        if error:
-            if quiet: return
-            return await event.reply(error)
     if key in MOD_LEVELS:
         from nebulla_test_moderation import handle
         return await handle(event)

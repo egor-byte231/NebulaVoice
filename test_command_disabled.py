@@ -116,5 +116,73 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
             rank.return_value=4
             self.assertFalse(await scope['ai_settings_actor_allowed'](bot,-42,user,'__command_permissions__'))
 
+    async def test_missing_bot_rights_only_for_games_and_admin_commands(self):
+        l=self.levels
+        bot=Obj(id=1,get_chat_member=AsyncMock(return_value=Obj(status='member')))
+        msg=Obj(chat=Obj(id=-42,type='supergroup'),bot=bot,from_user=Obj(id=1),sender_chat=None,
+                reply=AsyncMock(),reply_to_message=None)
+        handler=AsyncMock()
+        mod=ModuleType('nebulla_test_moderation')
+        mod.handle=AsyncMock()
+        with patch.dict('sys.modules',{'nebulla_test_moderation':mod}):
+            for text in ('шлюб','!ігнор','/social','бан був учора','мут це покарання','правила написали'):
+                msg.text=text
+                await l.command_gate(handler,msg,{})
+            msg.reply.assert_not_awaited()
+            mod.handle.assert_not_awaited()
+            handler.assert_not_awaited()
+            for text in ('/game','!налаштування чату','!правила'):
+                msg.text=text
+                await l.command_gate(handler,msg,{})
+            self.assertEqual(msg.reply.await_count,3)
+            msg.text='!бан @username'
+            await l.command_gate(handler,msg,{})
+            mod.handle.assert_awaited_once()
+            bot.get_chat_member.return_value=Obj(status='administrator')
+            msg.text='шлюб'
+            await l.command_gate(handler,msg,{})
+            handler.assert_awaited_once()
+
+    async def test_inner_gate_silences_nonadmin_messages_and_callbacks(self):
+        class Message(Obj): pass
+        class CallbackQuery(Obj): pass
+        lookup=AsyncMock(return_value=(False,'missing'))
+        scope=dict(Message=Message,CallbackQuery=CallbackQuery,nebulla_group_rights_details=lookup,
+                   GROUP_RIGHTS_NOTICE='missing',re=re)
+        gate=extract('main.py','group_feature_gate',scope)
+        chat=Obj(id=-42,type='supergroup')
+        msg=Message(chat=chat,text='шлюб',reply=AsyncMock(),reply_to_message=None,new_chat_members=None,
+                    left_chat_member=None,migrate_to_chat_id=None,migrate_from_chat_id=None,successful_payment=None)
+        handler=AsyncMock()
+        for text in ('шлюб','!ігнор','Привіт','звичайне повідомлення'):
+            msg.text=text
+            await gate(handler,msg,{})
+        msg.reply.assert_not_awaited()
+        handler.assert_not_awaited()
+        for text in ('/game','!налаштування чату','!мут @username'):
+            msg.text=text
+            await gate(handler,msg,{})
+        self.assertEqual(msg.reply.await_count,3)
+        query=CallbackQuery(message=msg,data='rp:123',answer=AsyncMock())
+        await gate(handler,query,{})
+        query.answer.assert_awaited_once_with()
+        query.answer.reset_mock()
+        query.data='gamepick:mafia:1'
+        await gate(handler,query,{})
+        query.answer.assert_awaited_once_with('Призначте Nebulla адміністратором групи.',show_alert=True)
+        lookup.return_value=(True,'')
+        msg.text='шлюб'
+        await gate(handler,msg,{})
+        handler.assert_awaited_once()
+
+    async def test_demotion_sends_no_unsolicited_warning(self):
+        scope=dict(publication_membership=Mock(),publication_present=lambda m:True,
+                   _group_rights_cache={},logging=logging,ChatMemberUpdated=Obj)
+        joined=extract('main.py','joined',scope)
+        bot=Obj(send_message=AsyncMock())
+        await joined(Obj(bot=bot,chat=Obj(id=-42,type='supergroup'),
+                         old_chat_member=Obj(status='administrator'),new_chat_member=Obj(status='member')))
+        bot.send_message.assert_not_awaited()
+
 if __name__=='__main__':
     unittest.main()

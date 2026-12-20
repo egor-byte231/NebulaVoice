@@ -1,5 +1,6 @@
 """Access checks without starting polling or connecting to production storage."""
 import ast
+import logging
 import sqlite3
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ def main_handlers():
     # Load only the relevant handlers; importing main creates a real bot.
     tree=ast.parse(Path(__file__).with_name("main.py").read_text())
     scope=dict(Message=Message, CallbackQuery=CallbackQuery, ChatMemberUpdated=ChatMemberUpdated,
-               quiet_social_text=levels.quiet_social_text, publication_membership=lambda *a:None,
+               logging=logging, quiet_social_text=levels.quiet_social_text, publication_membership=lambda *a:None,
                publication_present=lambda m:True, _group_rights_cache={})
     for fn in tree.body:
         if isinstance(fn,ast.AsyncFunctionDef) and fn.name in ('joined','group_feature_gate'):
@@ -52,7 +53,7 @@ class Rights(unittest.IsolatedAsyncioTestCase):
             self.m.text=text
             await levels.command_gate(self.handler,self.m,{})
         self.handler.assert_not_awaited()
-        self.assertEqual(self.m.reply.await_count,3)
+        self.assertEqual(self.m.reply.await_count,1)
         for text in ('/help','хто я','просто текст'):
             self.m.text=text
             await levels.command_gate(self.handler,self.m,{})
@@ -86,10 +87,10 @@ class Rights(unittest.IsolatedAsyncioTestCase):
         for key in levels.FAST_ACTIONS:
             self.assertIn('обмежувати',await levels.bot_rights_error(self.bot,-42,key))
 
-    async def test_only_demotion(self):
+    async def test_demotion_stays_silent(self):
         for old,new in [('administrator','member'),('member','member'),('member','left'),('administrator','administrator')]:
             await self.main.joined(Obj(bot=self.bot,chat=self.m.chat,old_chat_member=Obj(status=old),new_chat_member=Obj(status=new)))
-        self.bot.send_message.assert_awaited_once()
+        self.bot.send_message.assert_not_awaited()
 
     async def test_background_pauses_and_resumes(self):
         db=sqlite3.connect(':memory:')
