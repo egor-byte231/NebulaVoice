@@ -11,6 +11,7 @@ jobs:
       - run: python -m compileall -q main.py nebula_miniapp.py nebulla_*.py
       - run: pip install -r requirements.txt
       - run: python -m unittest -v test_nebulla_maps.py
+      - run: python -m unittest -v test_nebulla_text_providers.py
       - run: node test_nebulla_maps_ui.js
       - name: Offline smoke tests
         env:
@@ -55,7 +56,7 @@ jobs:
               asyncio.run(check_history())
               assert 'Статистика' in m.report()
               assert 'Статистика' in m.text_report()
-              assert len(m.text_report())<4096
+              assert all(len(page)<4096 for page in m.text_report_pages())
               assert len(m.report())<4096
               print('Offline smoke tests passed')
           PY

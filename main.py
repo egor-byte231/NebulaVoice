@@ -1,4 +1,6 @@
 from nebulla_profile_links import profile_link, profile_url
+from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
+    user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description)
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -4863,16 +4865,25 @@ def text_retry_delay(headers):
 def text_api_failure(name,status,headers=None):
     failures=text_api_health.get(name,0)+1
     text_api_health[name]=failures
-    if status==429: block('text:'+name,text_retry_delay(headers or {}))
+    if status==429:
+        for affected in rate_limit_routes(name):
+            block('text:'+affected,text_retry_delay(headers or {}))
     elif status in (502,503,504) and failures>=3: block('text:'+name,120)
-    elif status in (401,403,404): block('text:'+name,300)
+    elif status in (401,403,404) or (name in NEW_ROUTE_NAMES and status in (400,402)):
+        block('text:'+name,300)
 
 async def text_api_pace(name):
-    lock=text_api_locks.setdefault(name,asyncio.Lock())
+    scope,interval=provider_pace(name)
+    lock=text_api_locks.setdefault(scope,asyncio.Lock())
     async with lock:
-        await asyncio.sleep(max(0,text_api_next.get(name,0)-time.monotonic()))
+        delay=max(0,text_api_next.get(scope,0)-time.monotonic())
+        # New providers have low shared free-tier limits. Prefer immediate
+        # fallback rather than delaying users or hitting the same API.
+        if name in NEW_ROUTE_NAMES and delay>0: return False
+        if name.startswith('ModelScope ') and modelscope_slots.locked(): return False
+        await asyncio.sleep(delay)
         if blocked('text:'+name)>time.time(): return False
-        text_api_next[name]=time.monotonic()+0.25
+        text_api_next[scope]=time.monotonic()+interval
         return True
 
 def text_api_order(routes,offset=0):
@@ -4950,7 +4961,9 @@ async def run_load_test(message,config):
                 active+=1
                 peak=max(peak,active)
                 try:
-                    for route in text_api_order(order,i+cycle):
+                    ordered=text_api_order(order,i+cycle)
+                    if config['mode']=='auto': ordered=sorted(ordered,key=route_priority)
+                    for route in ordered:
                         if not testing_enabled(): break
                         name=route[0]
                         if name in inferway_routes:
@@ -4978,7 +4991,7 @@ async def run_load_test(message,config):
                         key,url,model=text_config(route)
                         if not key or not url or not model or not url.startswith('https://'): continue
                         if blocked('text:'+name)>time.time(): continue
-                        if text_api_next.get(name,0)>time.monotonic(): continue
+                        if text_api_next.get(provider_pace(name)[0],0)>time.monotonic(): continue
                         if not await text_api_pace(name): continue
                         reasons[i]='API '+name
                         day=text_day()
@@ -4988,7 +5001,10 @@ async def run_load_test(message,config):
                         row=stats[name]
                         sent=time.monotonic()
                         try:
-                            async with text_post(session,name,url,headers=text_headers(name,key),json={'model':model,'messages':[{'role':'user','content':'Відповідай українською: скільки буде 2+2?'}],'max_tokens':512},allow_redirects=False) as response:
+                            payload={'model':model,'messages':[{'role':'user','content':'Відповідай українською: скільки буде 2+2?'}],'max_tokens':512}
+                            if name.startswith('SandBase GLM') or name in ('Vaaya DeepSeek V4 Flash','ModelScope DeepSeek V4 Pro'):
+                                payload['reasoning_effort']='low'
+                            async with text_post(session,name,url,headers=text_headers(name,key),json=payload,allow_redirects=False) as response:
                                 if response.status!=200:
                                     status_code=str(response.status)
                                     row[status_code if status_code in ('429','403') else 'errors']+=1
@@ -5934,7 +5950,8 @@ async def quota_reset_monitor():
                     name=route[0]
                     key,url,model=text_config(route)
                     used=db.execute('SELECT COALESCE(SUM(tokens),0) FROM text_usage WHERE day=? AND route=?',(day,name)).fetchone()[0]
-                    state='ключ налаштовано' if key else 'ключ відсутній'
+                    state='ключ налаштовано' if key else 'вимкнено / ключ відсутній'
+                    if key and not user_traffic_allowed(name): state+='; лише тест'
                     if blocked('text:'+name)>time.time(): state+='; тимчасове обмеження'
                     lines.append(f'🤖 {name} • {model or route[3]} — {state}; облік: {used} токенів')
                 lines.extend(['','Локальні добові лічильники почали новий період. Фактичні квоти та час їх поновлення залежать від API.'])
@@ -5947,6 +5964,7 @@ async def quota_reset_monitor():
 
 # Private text AI pilot. Only explicitly configured free routes are enabled.
 TEXT_ROUTES=[
+ *NEW_TEXT_ROUTES,
  ('Groq 1','GROQ_API_KEY_1','https://api.groq.com/openai/v1/chat/completions','openai/gpt-oss-120b'),
  ('Groq 1 20B','GROQ_API_KEY_1','https://api.groq.com/openai/v1/chat/completions','openai/gpt-oss-20b'),
  ('Groq 2','GROQ_API_KEY_2','https://api.groq.com/openai/v1/chat/completions','openai/gpt-oss-120b'),
@@ -5971,6 +5989,8 @@ text_lock=asyncio.Lock()
 text_history=[]
 def text_config(route):
     name,key,url,model=route
+    if name in NEW_ROUTE_NAMES:
+        return new_text_config(route)
     if name=='Vireonix':
         return ('no-auth' if os.getenv('VIREONIX_ENABLED','0')=='1' else None),url,model
     prefix=key.removesuffix('_API_KEY')
@@ -5983,6 +6003,7 @@ def text_headers(name,key):
 from contextlib import asynccontextmanager
 vireonix_slots=asyncio.Semaphore(6)
 sensenova_slots=asyncio.Semaphore(6)
+modelscope_slots=asyncio.Semaphore(1)
 sensenova_rate_lock=asyncio.Lock()
 sensenova_starts=[]
 
@@ -6085,6 +6106,10 @@ async def text_post(session,name,url,**kwargs):
                 db.commit()
             except Exception:
                 logging.exception('Vireonix statistics write failed')
+    elif name.startswith('ModelScope '):
+        async with modelscope_slots:
+            async with measured_text_post(session,name,url,**kwargs) as response:
+                yield response
     elif name=='SenseNova':
         async with sensenova_slots:
             await sensenova_rate_wait()
@@ -6126,10 +6151,10 @@ async def retired_text_model_callback(c:CallbackQuery):
 async def text_diagnose(m:Message):
     lines=[]
     for route in TEXT_ROUTES:
-        if route[0] not in ('Routeway','Airforce'): continue
+        if route[0] not in ('Routeway','Airforce') and route[0] not in NEW_ROUTE_NAMES: continue
         key,url,model=text_config(route)
         if not key: 
-            lines.append(route[0]+': ключ відсутній')
+            lines.append(route[0]+': вимкнено / ключ відсутній')
             continue
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
@@ -6237,7 +6262,7 @@ def activity_chart_html(scope):
 def rich_stats_html(body,parse_mode=None):
     plain=lambda x: html.unescape(re.sub(r'<[^>]+>','',x)) if parse_mode=='HTML' else x
     esc=lambda x: html.escape(plain(x))
-    if 'API | Спроби | Токени | Залишок' in body:
+    if 'API | Спроби | Токени | Залишок / квота' in body:
         lines=body.splitlines()
         entries=[plain(x).split(' | ') for x in lines if x.startswith(('🟢 ','🟠 ','⚪ ')) and x.count(' | ')==3]
         table='<table><tr><th>API</th><th>Спр.</th><th>Токени</th><th>Зал.</th></tr>'+''.join('<tr>'+''.join('<td>'+html.escape(v)+'</td>' for v in row)+'</tr>' for row in entries)+'</table>'
@@ -6448,7 +6473,7 @@ async def groups_page(c:CallbackQuery):
         await bot.send_message(c.message.chat.id,'⚠️ Помилка сторінки груп: '+type(e).__name__)
 
 
-def text_stats_menu(page=0,total=5):
+def text_stats_menu(page=0,total=7):
     page=max(0,min(total-1,page))
     rows=[[InlineKeyboardButton(text='◀️',callback_data='owner:ai:'+str(max(0,page-1))),InlineKeyboardButton(text=f'{page+1}/{total} · 🔄',callback_data='owner:ai:'+str(page)),InlineKeyboardButton(text='▶️',callback_data='owner:ai:'+str(min(total-1,page+1)))],
           [InlineKeyboardButton(text='📊 Vireonix',callback_data='owner:vireonix'),InlineKeyboardButton(text='🖥 Qwen',callback_data='localqwen:show')],
@@ -6466,24 +6491,29 @@ def text_report_pages():
     first='\n<b>'+html.escape(TEXT_ROUTES[0][0])+' ·'
     if first in intro: intro=intro.split(first,1)[0].rstrip()
     pages=[intro.replace('Статистика текстового ШІ','Статистика ШІ · 1/5',1)]
-    groups=[[r for r in TEXT_ROUTES if r[0].startswith('Groq ')],[r for r in TEXT_ROUTES if not r[0].startswith('Groq ')]]
+    groups=[[r for r in TEXT_ROUTES if r[0] in NEW_ROUTE_NAMES],
+            [r for r in TEXT_ROUTES if r[0].startswith('Groq ')],
+            [r for r in TEXT_ROUTES if r[0] not in NEW_ROUTE_NAMES and not r[0].startswith('Groq ')]]
+    total=1+2*len(groups)
+    pages[0]=pages[0].replace('1/5',f'1/{total}',1)
     for i,routes in enumerate(groups,2):
-        lines=[f'<b>🤖 Провайдери · {i}/5</b>',f'Дата: {text_day()} UTC','API | Спроби | Токени | Залишок']
+        lines=[f'<b>🤖 Провайдери · {i}/{total}</b>',f'Дата: {text_day()} UTC','API | Спроби | Токени | Залишок / квота']
         for route in routes:
             name=route[0]
             key,url,model=text_config(route)
             t,a=usage.get(name,(0,0))
             status='⚪' if not key else '🟠' if blocked('text:'+name)>time.time() else '🟢'
             quota=500000 if name.endswith(' ALLAM') else 200000 if name.startswith('Groq ') else None
-            left=str(max(0,quota-t)) if quota else ('год.' if name=='Vireonix' else '—')
+            left=str(max(0,quota-t)) if quota else (quota_description(name) or ('год.' if name=='Vireonix' else '—'))
+            if key and status!='🟠' and not user_traffic_allowed(name): status='🧪'
             lines.append(html.escape(f'{status} {name} | {a} | {t} | {left}'))
-        lines.append('🟢 налаштовано · 🟠 пауза · ⚪ вимкнено')
+        lines.append('🟢 налаштовано · 🟠 пауза · ⚪ вимкнено · 🧪 лише тест')
         lines.append('Залишки Groq — оцінка; облік включає тести.')
         pages.append('\n'.join(lines))
     ensure_text_performance()
     perf={name:(ok,errors,ms) for name,ok,errors,ms in db.execute('SELECT route,ok,errors,ms FROM text_performance WHERE day=?',(text_day(),))}
-    for i,routes in enumerate(groups,4):
-        lines=[f'<b>📈 Продуктивність API · {i}/5</b>',f'Дата: {text_day()} UTC','API | Успіх | Час | Помилки']
+    for i,routes in enumerate(groups,2+len(groups)):
+        lines=[f'<b>📈 Продуктивність API · {i}/{total}</b>',f'Дата: {text_day()} UTC','API | Успіх | Час | Помилки']
         for route in routes:
             name=route[0]
             ok,errors,ms=perf.get(name,(0,0,0))
@@ -6526,6 +6556,8 @@ def text_report():
         if quota:
             remaining=max(0,quota-t)
             details+=f'\nБазова квота: {quota}\nЗалишок (оцінка): {remaining}\nДоступно: {remaining/quota:.1%}'
+        elif quota_description(name):
+            details+='\n'+quota_description(name)
         elif name=='Vireonix':
             details+='\nПогодинна квота: окрема статистика Vireonix'
         else:
@@ -8482,9 +8514,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     messages=[{'role':'system','content':base+slang_note},{'role':'user','content':speaker_note+(question if simple and not context else context+'\nПоточна репліка користувача:\n'+question[:4000])}]
     diagnostic['system_prompt_bytes']=len(messages[0]['content'].encode('utf-8'))
     # Group rollout excludes routes whose free terms or reliability are not established.
-    routes=[r for r in TEXT_ROUTES if r[0]!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1']
+    routes=[r for r in TEXT_ROUTES if user_traffic_allowed(r[0]) and (r[0]!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1')]
     ordered=text_api_order(routes,m.message_id)
-    ordered=sorted(ordered,key=lambda r: (0 if r[0].startswith('Groq ') else 1 if r[0]=='SenseNova' else 2 if r[0]=='Vireonix' else 3, 1 if 'ALLAM' in r[0].upper() else 0))
+    ordered=sorted(ordered,key=route_priority)
     drafts_received=0
     for route in ordered+[("Local Qwen",)]:
         if group and not group_enabled(chat): return
@@ -8528,6 +8560,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             else:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
                     payload={'model':model,'messages':messages,'max_tokens':route_limit}
+                    if name.startswith('SandBase GLM') or name in ('Vaaya DeepSeek V4 Flash','ModelScope DeepSeek V4 Pro'):
+                        payload['reasoning_effort']='low'
                     if name=='SenseNova':
                         payload['reasoning_effort']='none' if 'flash-lite' in model else 'minimal'
                         attempt['reasoning_effort_requested']=payload['reasoning_effort']
