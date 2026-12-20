@@ -1,10 +1,10 @@
-import os
+import ast
+from pathlib import Path
 import unittest
-from unittest.mock import patch
 
 from nebulla_text_providers import (
     NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config, user_traffic_allowed,
-    route_priority, provider_pace, rate_limit_routes, quota_description,
+    route_priority, provider_pace, rate_limit_routes, quota_description, LOW_REASONING_ROUTES,
 )
 
 
@@ -14,13 +14,16 @@ class FreeTextProviderTests(unittest.TestCase):
 
     def test_priority_over_existing_providers(self):
         existing = [('Groq 1',), ('SenseNova',), ('Vireonix',), ('OpenRouter',)]
-        result = sorted(existing + list(reversed(NEW_TEXT_ROUTES)), key=route_priority)
-        self.assertEqual([r[0] for r in result[:3]], [
-            'SandBase GLM 5.3 Flash', 'ModelScope DeepSeek V4 Pro',
-            'Vaaya DeepSeek V4 Flash',
+        active = [r for r in NEW_TEXT_ROUTES if user_traffic_allowed(r[0], {})]
+        result = sorted(existing + list(reversed(active)), key=route_priority)
+        self.assertEqual([r[0] for r in result[:4]], [
+            'SandBase GLM 5.3 Flash', 'SilvR DeepSeek V4 Pro',
+            'SandBase DeepSeek V4.1 Flash 1214', 'Vaaya DeepSeek V4 Flash',
         ])
-        self.assertEqual(result[3][0], 'Groq 1')
-        self.assertEqual(len(result), len(NEW_TEXT_ROUTES) + len(existing))
+        self.assertEqual(result[4][0], 'Groq 1')
+        self.assertEqual(len(result), len(active) + len(existing))
+        self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
+                         route_priority(('SilvR DeepSeek V4 Pro',)))
 
     def test_no_keys_means_disabled(self):
         for route in NEW_TEXT_ROUTES:
@@ -28,7 +31,7 @@ class FreeTextProviderTests(unittest.TestCase):
 
     def test_free_ids_and_hosts_cannot_be_overwritten(self):
         for route in NEW_TEXT_ROUTES:
-            if route[0].startswith('ModelScope '):
+            if route[0].startswith(('ModelScope ', 'SilvR ')):
                 continue
             key, url, model = new_text_config(route, {
                 route[1]: 'test-key',
@@ -53,6 +56,28 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertTrue(user_traffic_allowed(route[0], env))
         self.assertTrue(user_traffic_allowed('Vaaya DeepSeek V4 Flash', {}))
 
+    def test_silvr_requires_unfunded_free_plan_confirmation(self):
+        route = self.routes['SilvR DeepSeek V4 Pro']
+        env = {'SILVR_API_KEY': 'token'}
+        self.assertIsNone(new_text_config(route, env)[0])
+        env.update(SILVR_FREE_PLAN_CONFIRMED='1', SILVR_TEXT_MODEL='paid-alias',
+                   SILVR_TEXT_URL='https://invalid.example')
+        self.assertEqual(new_text_config(route, env), (
+            'token', 'https://api.silvrai.net/v1/chat/completions', 'deepseek-v4-pro'))
+        self.assertIn('$3.50/добу', quota_description(route[0]))
+        self.assertIn(route[0], LOW_REASONING_ROUTES)
+
+    def test_sandbase_new_model_shares_existing_key_and_cooldown(self):
+        glm = 'SandBase GLM 5.3 Flash'
+        flash = 'SandBase DeepSeek V4.1 Flash 1214'
+        self.assertEqual(new_text_config(self.routes[flash], {'SANDBASE_API_KEY':'key'}), (
+            'key', 'https://api.sandbase.ai/v1/chat/completions', 'deepseek/deepseek-v4.1-flash-1214:free'))
+        self.assertEqual(provider_pace(glm), provider_pace(flash))
+        self.assertEqual(set(rate_limit_routes(glm)), {glm, flash})
+        self.assertEqual(set(rate_limit_routes(flash)), {glm, flash})
+        self.assertEqual(quota_description(glm), quota_description(flash))
+        self.assertIn(flash, LOW_REASONING_ROUTES)
+
     def test_shared_provider_pacing_and_cooldowns(self):
         vaaya = [name for name in NEW_ROUTE_NAMES if name.startswith('Vaaya ')]
         self.assertEqual(len(vaaya), 4)
@@ -62,6 +87,28 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(rate_limit_routes('Groq 1'), ['Groq 1'])
         self.assertGreaterEqual(provider_pace('SandBase GLM 5.3 Flash')[1], 3)
         self.assertIn('спільно', quota_description(vaaya[0]))
+
+    def test_production_failure_handler_falls_back_on_shared_limits(self):
+        # Execute the actual handler in isolation, avoiding startup, bot
+        # credentials, and external calls.
+        main = ast.parse(Path(__file__).with_name('main.py').read_text())
+        handler = next(node for node in main.body if isinstance(node, ast.FunctionDef)
+                       and node.name == 'text_api_failure')
+        blocks = []
+        ns = {'text_api_health': {}, 'block': lambda name, seconds: blocks.append((name, seconds)),
+              'rate_limit_routes': rate_limit_routes, 'text_retry_delay': lambda headers: 41,
+              'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES}
+        exec(compile(ast.Module(body=[handler], type_ignores=[]), '<handler>', 'exec'), ns)
+        fail = ns['text_api_failure']
+        fail('SandBase GLM 5.3 Flash', 429)
+        self.assertEqual(set(blocks), {
+            ('text:SandBase GLM 5.3 Flash', 41), ('text:SandBase DeepSeek V4.1 Flash 1214', 41)})
+        blocks.clear()
+        fail('SilvR DeepSeek V4 Pro', 402)
+        self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 1800)])
+        blocks.clear()
+        fail('SilvR DeepSeek V4 Pro', 503)
+        self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 120)])
 
     def test_routes_are_unique_and_fit_telegram_callback(self):
         self.assertEqual(len(NEW_ROUTE_NAMES), len(NEW_TEXT_ROUTES))

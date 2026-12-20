@@ -4,17 +4,26 @@ import os
 VAAYA_URL = "https://vaaya.ai/api/llm/v1/chat/completions"
 SANDBASE_URL = "https://api.sandbase.ai/v1/chat/completions"
 MODELSCOPE_URL = "https://api-inference.modelscope.ai/v1/chat/completions"
+SILVR_URL = "https://api.silvrai.net/v1/chat/completions"
 
 NEW_TEXT_ROUTES = [
     ("SandBase GLM 5.3 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "z-ai/glm-5.3-flash:free"),
-    ("ModelScope DeepSeek V4 Pro", "MODELSCOPE_API_KEY", MODELSCOPE_URL, "deepseek-ai/DeepSeek-V4-Pro"),
+    ("SilvR DeepSeek V4 Pro", "SILVR_API_KEY", SILVR_URL, "deepseek-v4-pro"),
+    ("SandBase DeepSeek V4.1 Flash 1214", "SANDBASE_API_KEY", SANDBASE_URL, "deepseek/deepseek-v4.1-flash-1214:free"),
     ("Vaaya DeepSeek V4 Flash", "VAAYA_API_KEY", VAAYA_URL, "deepseek/deepseek-v4-flash:free"),
+    ("ModelScope DeepSeek V4 Pro", "MODELSCOPE_API_KEY", MODELSCOPE_URL, "deepseek-ai/DeepSeek-V4-Pro"),
     ("Vaaya Gemma 4 26B", "VAAYA_API_KEY", VAAYA_URL, "google/gemma-4-26b-a4b-it:free"),
     ("Vaaya GPT-OSS 120B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-120b:free"),
     ("Vaaya GPT-OSS 20B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-20b:free"),
 ]
 NEW_ROUTE_NAMES = frozenset(route[0] for route in NEW_TEXT_ROUTES)
-PRIORITY = {route[0]: i for i, route in enumerate(NEW_TEXT_ROUTES[:3])}
+PRIORITY = {route[0]: i for i, route in enumerate(NEW_TEXT_ROUTES[:4])}
+# Optional free ModelScope Pro remains a backup for SilvR Pro.
+PRIORITY["ModelScope DeepSeek V4 Pro"] = PRIORITY["SilvR DeepSeek V4 Pro"]
+LOW_REASONING_ROUTES = frozenset({
+    "SandBase GLM 5.3 Flash", "SandBase DeepSeek V4.1 Flash 1214",
+    "SilvR DeepSeek V4 Pro", "ModelScope DeepSeek V4 Pro", "Vaaya DeepSeek V4 Flash",
+})
 
 
 def new_text_config(route, env=None):
@@ -27,6 +36,12 @@ def new_text_config(route, env=None):
         # Enable only after verifying the unsuffixed native free route in the
         # user's account. No DashScope or other commercial provider suffix.
         if env.get("MODELSCOPE_FREE_PRO_ENABLED") != "1":
+            key = ""
+    elif name.startswith("SilvR "):
+        # SilvR uses the same model ID for free grants and topped-up balances.
+        # The owner must confirm an unfunded free-plan account; this is not
+        # a claim that the gateway has a provider-side free-only switch.
+        if env.get("SILVR_FREE_PLAN_CONFIRMED") != "1":
             key = ""
     return key or None, url, model
 
@@ -42,8 +57,8 @@ def route_priority(route):
     name = route[0]
     if name in PRIORITY:
         return PRIORITY[name], 0
-    return (3 if name.startswith("Groq ") else 4 if name == "SenseNova" else
-            5 if name == "Vireonix" else 6, int("ALLAM" in name.upper()))
+    return (4 if name.startswith("Groq ") else 5 if name == "SenseNova" else
+            6 if name == "Vireonix" else 7, int("ALLAM" in name.upper()))
 
 
 def provider_pace(name):
@@ -54,6 +69,9 @@ def provider_pace(name):
         return "SandBase", 3.1
     if name.startswith("ModelScope "):
         return "ModelScope", 1.0
+    if name.startswith("SilvR "):
+        # No published RPM guarantee; use conservative local pacing.
+        return "SilvR", 1.0
     return name, 0.25
 
 
@@ -70,6 +88,8 @@ def quota_description(name):
         return "200k ток./добу спільно (IST)"
     if name.startswith("SandBase "):
         return "200 зап./добу спільно (UTC)"
+    if name.startswith("SilvR "):
+        return "$3.50/добу спільно (Free)"
     if name.startswith("ModelScope "):
         return "Квота акаунта; перевірити"
     return None

@@ -1,7 +1,9 @@
 # Free text AI routes (Azure VPS)
 
-Live priority: **GLM-5.3 Flash (SandBase) → DeepSeek V4 Pro (ModelScope) →
-DeepSeek V4 Flash (Vaaya)**, followed by existing providers and local Qwen.
+Live priority: **GLM-5.3 Flash (SandBase) → DeepSeek V4 Pro (SilvR) →
+DeepSeek V4.1 Flash 1214 (SandBase) → DeepSeek V4 Flash (Vaaya)**,
+followed by existing providers and local Qwen. The optional ModelScope
+V4 Pro route remains a backup at the Pro priority, disabled by default.
 All existing routes remain present. Unconfigured, rate-limited, or failed routes
 are skipped by the existing quality/failover loop. Vaaya also supplies Gemma 4
 26B and GPT-OSS 120B/20B as additional fallback routes.
@@ -11,24 +13,32 @@ are skipped by the existing quality/failover loop. Vaaya also supplies Gemma 4
 Configure these in the existing private VPS `.env` file, never in the repository.
 
 - `SANDBASE_API_KEY`: https://www.sandbase.ai/models/z-ai/glm-5.3-flash-free —
-  Bronze: 200 requests/day and 20/minute, workspace-wide.
+  Bronze: 200 requests/day and 20/minute, workspace-wide. The same key and quota
+  cover `deepseek/deepseek-v4.1-flash-1214:free`; it is not another 200 calls.
+- `SILVR_API_KEY`: https://dashboard.silvrai.net/ — the Free plan advertises
+  a renewable $3.50/day grant shared across models. Model: `deepseek-v4-pro`.
+  Published tariff: $1.32/M uncached input tokens, $3.96/M output tokens
+  (thinking counts too), and $0.044/M cached input. The provider refuses requests
+  when an unfunded free balance runs out. Set `SILVR_FREE_PLAN_CONFIRMED=1`
+  only on a Free account with no purchased balance or paid plan; never top up
+  or enable a paid plan if using this configuration. This local opt-in is
+  not a remote billing switch, since the paid and free grant use the same ID.
+  Check https://silvrai.net/status — V4 Pro was marked Down at integration
+  time, so owner load testing and automatic fallback are essential.
 - `VAAYA_API_KEY`: https://vaaya.ai/free-llm-api/key — 200,000 tokens/day
   across the four free models, 30 requests/minute, reset at midnight IST.
   GitHub verification is required. Fixed IDs end in `:free`; no paid variant.
-- `MODELSCOPE_API_KEY`: https://modelscope.ai/ — verify in the account's
-  Inference panel that the native unsuffixed `deepseek-ai/DeepSeek-V4-Pro` is
-  actually free and usable from the account. The international model card can
-  list a paid DashScope provider instead. Set `MODELSCOPE_FREE_PRO_ENABLED=1`
-  only if the exact native route is confirmed free. Owner load tests can then
-  call it. Set `MODELSCOPE_USER_TRAFFIC=1` only if the account's free terms allow
-  traffic from this bot; the mainland-China service has different eligibility
-  and non-commercial conditions. Otherwise it remains test-only or disabled.
-  No paid provider suffix is used. The stated international limit of up to
-  2,000 calls/day across models is not a guaranteed allowance for V4 Pro.
+- `MODELSCOPE_API_KEY`: optional, leave unset if card or binding is required.
+  Verify native, unsuffixed `deepseek-ai/DeepSeek-V4-Pro` is actually free
+  in https://modelscope.ai/ before setting `MODELSCOPE_FREE_PRO_ENABLED=1`.
+  Owner load tests can then call it. Set `MODELSCOPE_USER_TRAFFIC=1` only if the
+  terms allow traffic from this bot; the mainland-China service has different
+  eligibility and non-commercial conditions. No paid provider suffix is used.
 
 The fixed provider URLs prevent a model environment override from accidentally
 selecting a paid variant. Shared provider rate pacing and HTTP 429 cooldowns
-allow fallback to another provider. ModelScope is serialized. No provider
+allow fallback to another provider. SilvR's quota exhaustion (402) and
+outages (502/503/504) trigger cooldowns. ModelScope is serialized. No provider
 credentials are necessary for the bot's previous routes to keep working.
 
 Use owner /ai_diagnose to check configured model IDs, the existing owner load

@@ -1,6 +1,7 @@
 from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
-    user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description)
+    user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
+    LOW_REASONING_ROUTES)
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -4868,7 +4869,9 @@ def text_api_failure(name,status,headers=None):
     if status==429:
         for affected in rate_limit_routes(name):
             block('text:'+affected,text_retry_delay(headers or {}))
-    elif status in (502,503,504) and failures>=3: block('text:'+name,120)
+    elif status==402 and name.startswith('SilvR '): block('text:'+name,1800)
+    elif status in (502,503,504) and (failures>=3 or name.startswith('SilvR ')):
+        block('text:'+name,120)
     elif status in (401,403,404) or (name in NEW_ROUTE_NAMES and status in (400,402)):
         block('text:'+name,300)
 
@@ -5002,7 +5005,7 @@ async def run_load_test(message,config):
                         sent=time.monotonic()
                         try:
                             payload={'model':model,'messages':[{'role':'user','content':'Відповідай українською: скільки буде 2+2?'}],'max_tokens':512}
-                            if name.startswith('SandBase GLM') or name in ('Vaaya DeepSeek V4 Flash','ModelScope DeepSeek V4 Pro'):
+                            if name in LOW_REASONING_ROUTES:
                                 payload['reasoning_effort']='low'
                             async with text_post(session,name,url,headers=text_headers(name,key),json=payload,allow_redirects=False) as response:
                                 if response.status!=200:
@@ -8560,7 +8563,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             else:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
                     payload={'model':model,'messages':messages,'max_tokens':route_limit}
-                    if name.startswith('SandBase GLM') or name in ('Vaaya DeepSeek V4 Flash','ModelScope DeepSeek V4 Pro'):
+                    if name in LOW_REASONING_ROUTES:
                         payload['reasoning_effort']='low'
                     if name=='SenseNova':
                         payload['reasoning_effort']='none' if 'flash-lite' in model else 'minimal'
