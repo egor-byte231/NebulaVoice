@@ -28,6 +28,25 @@ LOW_REASONING_ROUTES = frozenset({
 })
 
 
+DEEPSEEK_ROUTES = frozenset(route[0] for route in NEW_TEXT_ROUTES if 'deepseek' in route[3].lower())
+
+
+def generation_limits(name, base_limit):
+    """Allow DeepSeek internal reasoning without increasing the visible answer target."""
+    if name not in DEEPSEEK_ROUTES:
+        return base_limit, base_limit
+    return {
+        256: (768, 1536),
+        512: (1024, 2048),
+        1024: (1536, 3072),
+        2048: (3072, 4096),
+    }.get(base_limit, (base_limit, base_limit))
+
+
+def generation_after_truncation(limit, ceiling):
+    return min(ceiling, limit + max(256, limit // 2))
+
+
 def new_text_config(route, env=None):
     """Fixed hosts and IDs: never switch a free route to its paid equivalent."""
     env = os.environ if env is None else env

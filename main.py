@@ -1,7 +1,8 @@
 from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
-    LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL)
+    LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
+    DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
@@ -6097,6 +6098,7 @@ async def measured_text_post(session,name,url,**kwargs):
     started=time.monotonic()
     ok=False
     cancelled=False
+    truncated=False
     status='Помилка API'
     http_status=None
     try:
@@ -6107,8 +6109,9 @@ async def measured_text_post(session,name,url,**kwargs):
                 data=await response.json()
                 choices=data.get('choices') or []
                 content=(choices[0].get('message') or {}).get('content') if choices else None
-                ok=bool(isinstance(content,str) and content.strip() and choices[0].get('finish_reason') not in ('length','max_tokens'))
-                status='HTTP 200 · OK' if ok else 'HTTP 200 · порожня або обрізана відповідь'
+                truncated=bool(choices and choices[0].get('finish_reason') in ('length','max_tokens'))
+                ok=bool(isinstance(content,str) and content.strip() and not truncated)
+                status='HTTP 200 · OK' if ok else 'HTTP 200 · вичерпано ліміт генерації' if truncated else 'HTTP 200 · порожня відповідь'
             elif name in NEW_ROUTE_NAMES:
                 status+=' · '+await response_error_label(response)
             yield response
@@ -6117,6 +6120,7 @@ async def measured_text_post(session,name,url,**kwargs):
         raise
     except Exception as exc:
         ok=False
+        truncated=False
         status='TimeoutError' if isinstance(exc,asyncio.TimeoutError) else 'Помилка API: '+type(exc).__name__
         raise
     finally:
@@ -6125,9 +6129,9 @@ async def measured_text_post(session,name,url,**kwargs):
                 ensure_text_performance()
                 db.execute('INSERT INTO text_performance VALUES (?,?,?,?,?) ON CONFLICT(day,route) DO UPDATE SET ok=ok+excluded.ok,errors=errors+excluded.errors,ms=ms+excluded.ms',(day,name,int(ok),int(not ok),(time.monotonic()-started)*1000 if ok else 0))
                 db.execute('INSERT INTO text_last_status VALUES (?,?,?) ON CONFLICT(route) DO UPDATE SET status=excluded.status,ts=excluded.ts',(name,status,time.time()))
-                # A quota response is not evidence that a previously working
-                # model has disappeared. Preserve readiness until quota resets.
-                if name in NEW_ROUTE_NAMES and http_status not in (402,429):
+                # Quota exhaustion and length stops do not invalidate a
+                # previously verified route, but neither proves initial readiness.
+                if name in NEW_ROUTE_NAMES and http_status not in (402,429) and not truncated:
                     text_set_verified(name,ok)
                 db.commit()
             except Exception:
@@ -6266,6 +6270,7 @@ async def text_diagnose_provider(routes):
             started=time.monotonic()
             try:
                 payload=probe_payload(model,name in LOW_REASONING_ROUTES)
+                payload['max_tokens']=generation_limits(name,256)[0]
                 async with text_post(session,name,url,headers=text_headers(name,key),
                                      json=payload,allow_redirects=False) as response:
                     elapsed=time.monotonic()-started
@@ -6298,15 +6303,20 @@ async def text_diagnose_provider(routes):
 
 @dp.message(Command('ai_diagnose'),F.chat.type=='private',F.from_user.id==OWNER)
 async def text_diagnose(m:Message):
+    parts=(m.text or '').split(maxsplit=1)
+    scope_filter=parts[1].strip().casefold() if len(parts)>1 else ''
+    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce'}:
+        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway або airforce.')
     if text_diagnose_lock.locked():
         return await m.answer('⏳ Діагностика вже триває.')
     async with text_diagnose_lock:
-        await m.answer('🔎 Перевіряю каталоги й надсилаю короткий тест OK новим API. Це може зайняти 1–2 хвилини.')
+        await m.answer('🔎 Перевіряю '+(scope_filter or 'усі каталоги')+' й надсилаю короткий тест OK новим API. Це може зайняти до 2 хвилин.')
         groups={}
         disabled=[]
         for route in TEXT_ROUTES:
             name=route[0]
             if name not in ('Routeway','Airforce') and name not in NEW_ROUTE_NAMES: continue
+            if scope_filter and provider_pace(name)[0].casefold()!=scope_filter: continue
             key,url,model=text_config(route)
             if not key or not url or not model or not url.startswith('https://'):
                 disabled.append(name+': вимкнено / ключ або підтвердження відсутні')
@@ -8633,12 +8643,13 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     speaker_note=('\nПоточний співрозмовник (дані): '+ai_speaker_name(m)[:120]+'\n') if group else ''
     prompt_limit,output_limit=(50,256) if simple else (100,512) if icebreaker else (600,2048) if 'Історія надана' in context else (400,1024)
     generation_target={256:128,512:256,1024:768,2048:1536}[output_limit]
-    base+=f' Перевір логіку й граматику. Лише готова відповідь, до {prompt_limit} токенів; вся генерація бажано до {generation_target}.'
+    base+=f' Перевір логіку й граматику. Лише готова відповідь, до {prompt_limit} токенів.'
+    standard_generation_note=f' Вся генерація бажано до {generation_target} токенів.'
     diagnostic['generation_target']=generation_target
 
     diagnostic['prompt_output_target']=prompt_limit
     diagnostic['api_output_limit']=output_limit
-    messages=[{'role':'system','content':base+slang_note},{'role':'user','content':speaker_note+(question if simple and not context else context+'\nПоточна репліка користувача:\n'+question[:4000])}]
+    messages=[{'role':'system','content':base+standard_generation_note+slang_note},{'role':'user','content':speaker_note+(question if simple and not context else context+'\nПоточна репліка користувача:\n'+question[:4000])}]
     diagnostic['system_prompt_bytes']=len(messages[0]['content'].encode('utf-8'))
     # Group rollout excludes routes whose free terms or reliability are not established.
     routes=[r for r in TEXT_ROUTES if user_traffic_allowed(r[0]) and (r[0]!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1')]
@@ -8669,10 +8680,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 db.commit()
             return await send_quota_notice(m,chat)
         adaptive_key=(name,model,output_limit)
-        adaptive=text_adaptive_limits.setdefault(adaptive_key,{'limit':output_limit,'truncated':0,'ok':0})
-        route_limit=output_limit
+        initial_limit,ceiling=generation_limits(name,output_limit)
+        adaptive=text_adaptive_limits.setdefault(adaptive_key,{'limit':initial_limit,'truncated':0,'ok':0})
+        route_limit=max(initial_limit,min(ceiling,adaptive['limit']))
+        generation_note=' Не показуй внутрішніх міркувань. Відповідай прямо й стисло.' if name in DEEPSEEK_ROUTES else standard_generation_note
         compact_note = ' Попередня спроба не вклалася в бюджет. Дай лише головну думку, одним коротким завершеним реченням або стислим підсумком.' if adaptive['truncated'] else ''
-        messages[0]['content']=base+slang_note+compact_note+f' Загальний бюджет генерації (міркування і відповідь): {route_limit} токенів. Не витрачай бюджет на розгорнуті міркування. Для простих реплік відповідай одразу. Залиши запас токенів, закінчи останнє речення та зупини генерацію до ліміту.'
+        messages[0]['content']=base+generation_note+slang_note+compact_note+f' Загальний бюджет генерації (міркування і відповідь): {route_limit} токенів. Не витрачай бюджет на розгорнуті міркування. Для простих реплік відповідай одразу. Залиши запас токенів, закінчи останнє речення та зупини генерацію до ліміту.'
         attempt={'model':name+' • '+model,'tokens':None,'status':'attempted','api_output_limit':route_limit}
         attempt['system_prompt_bytes']=len(messages[0]['content'].encode('utf-8'))
         diagnostic['attempts'].append(attempt)
@@ -8695,6 +8708,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                     payload={'model':model,'messages':messages,'max_tokens':route_limit}
                     if name in LOW_REASONING_ROUTES:
                         payload['reasoning_effort']='low'
+                        attempt['reasoning_effort_requested']=payload['reasoning_effort']
                     if name=='SenseNova':
                         payload['reasoning_effort']='none' if 'flash-lite' in model else 'minimal'
                         attempt['reasoning_effort_requested']=payload['reasoning_effort']
@@ -8733,7 +8747,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 attempt['status']='rejected: truncated response'
                 adaptive['ok']=0
                 adaptive['truncated']+=1
-                # A length stop is not a provider outage. Keep the configured cap.
+                # Give the next request bounded extra room; do not retry the same draft.
+                adaptive['limit']=max(adaptive['limit'],generation_after_truncation(route_limit,ceiling))
                 continue
             answer=choice['message']['content']
             if not isinstance(answer,str) or not answer.strip():
@@ -8882,8 +8897,11 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         adaptive['truncated']=0
         adaptive['ok']+=1
         if adaptive['ok']>=5:
-            adaptive['limit']=max(output_limit,adaptive['limit']-max(128,output_limit//2))
+            adaptive['limit']=max(initial_limit,adaptive['limit']-max(128,initial_limit//2))
             adaptive['ok']=0
+        diagnostic['base_api_output_limit']=output_limit
+        diagnostic['api_output_limit']=route_limit
+        diagnostic['system_prompt_bytes']=attempt['system_prompt_bytes']
         transmitted_input=(local_messages if local else messages)[-1]['content']
         await deliver_text_answer(m,question,answer,diagnostic,icebreaker,transmitted_input,day)
         text_api_health[name]=0

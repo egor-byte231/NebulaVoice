@@ -6,6 +6,7 @@ import unittest
 from nebulla_text_providers import (
     NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config, user_traffic_allowed,
     route_priority, provider_pace, rate_limit_routes, quota_description, LOW_REASONING_ROUTES,
+    DEEPSEEK_ROUTES, generation_limits, generation_after_truncation,
 )
 
 
@@ -26,6 +27,22 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(len(result), len(active) + len(existing))
         self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
                          route_priority(('SilvR DeepSeek V4 Pro',)))
+
+    def test_deepseek_gets_bounded_reasoning_headroom(self):
+        for name in DEEPSEEK_ROUTES:
+            self.assertEqual(generation_limits(name, 256), (768, 1536))
+            for base in (256, 512, 1024, 2048):
+                initial, ceiling = generation_limits(name, base)
+                self.assertGreater(initial, base)
+                self.assertLessEqual(ceiling, 4096)
+                limit = initial
+                for _ in range(10):
+                    limit = generation_after_truncation(limit, ceiling)
+                self.assertEqual(limit, ceiling)
+        for name in ('Groq 1', 'Vaaya Gemma 4 26B', 'Local Qwen'):
+            for base in (256, 512, 1024, 2048):
+                self.assertEqual(generation_limits(name, base), (base, base))
+                self.assertEqual(generation_after_truncation(base, base), base)
 
     def test_no_keys_means_disabled(self):
         for route in NEW_TEXT_ROUTES:

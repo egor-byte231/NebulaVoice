@@ -70,6 +70,11 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         await self.call(success)
         self.assertTrue(self.ready(self.name))
         await self.call(Response(200,{'choices':[{'message':{'content':''},'finish_reason':'length'}]}))
+        self.assertTrue(self.ready(self.name))
+        self.assertEqual(self.db.execute('SELECT status FROM text_last_status WHERE route=?',(self.name,)).fetchone()[0],
+                         'HTTP 200 · вичерпано ліміт генерації')
+        self.scope['text_set_verified'](self.name,False)
+        await self.call(Response(200,{'choices':[{'message':{'content':'partial'},'finish_reason':'max_tokens'}]}))
         self.assertFalse(self.ready(self.name))
 
     def test_existing_success_migrates_but_explicit_failure_preserved(self):
