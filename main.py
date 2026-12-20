@@ -952,7 +952,7 @@ async def group_feature_gate(handler,event,data):
     if isinstance(event,Message):
         if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id or event.migrate_from_chat_id or event.successful_payment:
             return await handler(event,data)
-        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','group_ai_control','premium_offer','music_webapp_command') or module in ('music_playlists','music_karaoke','nebulla_recognition'):
+        if name in ('voice','music_search_command','recognition','help_command','start','limit','show_limit','social_top_command','social_top_settings','group_ai_control','premium_offer','music_webapp_command','member_profile_command') or module in ('music_playlists','music_karaoke','nebulla_recognition') or (module=='watermark_detector' and name=='launch'):
             return await handler(event,data)
         if name=='text_message':
             raw=(event.text or '').strip()
@@ -6615,6 +6615,33 @@ async def groups_names_command(m:Message):
     await progress.edit_text(chunks[0],parse_mode=None)
     for chunk in chunks[1:]:
         await m.answer(chunk,parse_mode=None)
+
+_command_health_lock=asyncio.Lock()
+
+@dp.message(Command('command_health'),F.chat.type=='private',F.from_user.id==OWNER)
+async def command_health(m:Message):
+    from nebulla_command_health import known_groups, group_config, inspect_groups, report_pages
+    if _command_health_lock.locked():
+        return await m.answer('Перевірка груп уже триває.')
+    async with _command_health_lock:
+        progress=await m.answer('🔍 Перевіряю доступність команд у відомих групах. Без повідомлень у групах.')
+        try:
+            groups,excluded=known_groups(db)
+            configs=group_config(db,groups)
+            testing=testing_enabled()
+            try:
+                me=await asyncio.wait_for(bot.get_me(),8)
+                privacy=getattr(me,'can_read_all_group_messages',None)
+            except Exception:
+                privacy=None
+            results=await inspect_groups(bot,groups)
+            pages=report_pages(results,configs,excluded,testing,privacy,admin_levels_enabled)
+            await progress.edit_text(pages[0],parse_mode=None)
+            for page in pages[1:]:
+                await m.answer(page,parse_mode=None)
+        except Exception as exc:
+            logging.exception('Command health check failed')
+            await progress.edit_text('⚠️ Не вдалося завершити перевірку: '+type(exc).__name__,parse_mode=None)
 
 @dp.message(Command('groups','group'),F.chat.type=='private',F.from_user.id==OWNER)
 async def groups_command(m:Message):

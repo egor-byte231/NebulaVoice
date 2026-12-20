@@ -220,6 +220,36 @@ class CommandDisabled(unittest.IsolatedAsyncioTestCase):
             await l.command_gate(handler,msg,{})
             handler.assert_awaited_once()
 
+    async def test_public_group_commands_pass_both_gates_without_admin(self):
+        class Message(Obj): pass
+        class CallbackQuery(Obj): pass
+        lookup=AsyncMock(return_value=(False,'missing'))
+        scope=dict(Message=Message,CallbackQuery=CallbackQuery,nebulla_group_rights_details=lookup,
+                   GROUP_RIGHTS_NOTICE='missing',re=re)
+        gate=extract('main.py','group_feature_gate',scope)
+        bot=Obj(id=1,get_chat_member=AsyncMock(side_effect=RuntimeError('not available')))
+        msg=Message(bot=bot,chat=Obj(id=-42,type='supergroup'),from_user=Obj(id=10),sender_chat=None,
+                    text='',reply=AsyncMock(),reply_to_message=None,new_chat_members=None,left_chat_member=None,
+                    migrate_to_chat_id=None,migrate_from_chat_id=None,successful_payment=None)
+        handler=AsyncMock()
+        async def route(event,data): return await gate(handler,event,data)
+        cases=(('/help','help_command','main'),('/limit','show_limit','main'),
+               ('хто я','member_profile_command','main'),('хто ти','member_profile_command','main'),
+               ('/detect','launch','watermark_detector'),('бот','text_message','main'),
+               ('найти пісню','music_search_command','main'),('топ','social_top_command','main'),
+               ('/track','recognition','nebulla_recognition'),('/webapp','music_webapp_command','main'))
+        for chat in (-42,-1001234567890):
+            msg.chat.id=chat
+            msg.chat.type='group' if chat==-42 else 'supergroup'
+            for command,name,module in cases:
+                msg.text=command
+                matched=Obj(callback=Obj(__name__=name,__module__=module))
+                await self.levels.command_gate(route,msg,{'handler':matched})
+        self.assertEqual(handler.await_count,len(cases)*2)
+        bot.get_chat_member.assert_not_awaited()
+        lookup.assert_not_awaited()
+        msg.reply.assert_not_awaited()
+
     async def test_inner_gate_silences_nonadmin_messages_and_callbacks(self):
         class Message(Obj): pass
         class CallbackQuery(Obj): pass
