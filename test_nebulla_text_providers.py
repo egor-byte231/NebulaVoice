@@ -1,3 +1,4 @@
+from nebulla_text_diagnostics import extra_cooldown
 import ast
 from pathlib import Path
 import unittest
@@ -97,7 +98,7 @@ class FreeTextProviderTests(unittest.TestCase):
         blocks = []
         ns = {'text_api_health': {}, 'block': lambda name, seconds: blocks.append((name, seconds)),
               'rate_limit_routes': rate_limit_routes, 'text_retry_delay': lambda headers: 41,
-              'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES}
+              'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown}
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<handler>', 'exec'), ns)
         fail = ns['text_api_failure']
         fail('SandBase GLM 5.3 Flash', 429)
@@ -108,7 +109,7 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 1800)])
         blocks.clear()
         fail('SilvR DeepSeek V4 Pro', 503)
-        self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 120)])
+        self.assertEqual(blocks, [('text:SilvR DeepSeek V4 Pro', 240)])
 
     def test_routes_are_unique_and_fit_telegram_callback(self):
         self.assertEqual(len(NEW_ROUTE_NAMES), len(NEW_TEXT_ROUTES))

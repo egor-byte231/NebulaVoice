@@ -3,6 +3,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL)
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
+from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -4863,21 +4864,21 @@ def text_retry_delay(headers):
         try: return max(1,parsedate_to_datetime(value).timestamp()-time.time())
         except Exception: return 60
 
-def text_api_failure(name,status,headers=None):
+def text_api_failure(name,status,headers=None,label=None):
     failures=text_api_health.get(name,0)+1
     text_api_health[name]=failures
     if status==429:
         for affected in rate_limit_routes(name):
             block('text:'+affected,text_retry_delay(headers or {}))
-    elif status in (401,403) and name.startswith('Vaaya '):
+    elif name.startswith('Vaaya ') and (status==401 or (status==403 and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа'))):
         for affected in rate_limit_routes(name):
-            block('text:'+affected,900)
-    elif status==408 and name in NEW_ROUTE_NAMES: block('text:'+name,180)
+            block('text:'+affected,extra_cooldown(900,failures))
+    elif status==408 and name in NEW_ROUTE_NAMES: block('text:'+name,extra_cooldown(180,failures))
     elif status==402 and name.startswith('SilvR '): block('text:'+name,1800)
     elif status in (502,503,504) and (failures>=3 or name in NEW_ROUTE_NAMES):
-        block('text:'+name,120)
+        block('text:'+name,extra_cooldown(120,failures) if name in NEW_ROUTE_NAMES else 120)
     elif status in (401,403,404) or (name in NEW_ROUTE_NAMES and status in (400,402)):
-        block('text:'+name,300)
+        block('text:'+name,extra_cooldown(300,failures) if name in NEW_ROUTE_NAMES else 300)
 
 async def text_api_pace(name):
     scope,interval=provider_pace(name)
@@ -5015,8 +5016,8 @@ async def run_load_test(message,config):
                                 if response.status!=200:
                                     status_code=str(response.status)
                                     row[status_code if status_code in ('429','403') else 'errors']+=1
-                                    attempts.append(name+': HTTP '+str(response.status))
-                                    text_api_failure(name,response.status,response.headers)
+                                    attempts.append(name+': HTTP '+str(response.status)+(' · '+response._nebulla_error_summary if getattr(response,'_nebulla_error_summary',None) else ''))
+                                    text_api_failure(name,response.status,response.headers,getattr(response,'_nebulla_error_summary',None))
                                     continue
                                 data=await response.json()
                             actual=(data.get('usage') or {}).get('total_tokens')
@@ -6058,6 +6059,8 @@ async def measured_text_post(session,name,url,**kwargs):
                 content=(choices[0].get('message') or {}).get('content') if choices else None
                 ok=bool(isinstance(content,str) and content.strip() and choices[0].get('finish_reason') not in ('length','max_tokens'))
                 status='HTTP 200 · OK' if ok else 'HTTP 200 · порожня або обрізана відповідь'
+            elif name in NEW_ROUTE_NAMES:
+                status+=' · '+await response_error_label(response)
             yield response
     except asyncio.CancelledError:
         cancelled=True
@@ -6159,33 +6162,99 @@ def text_charge(day,name,tokens,attempts=0,category=None,system_tokens=0):
 async def retired_text_model_callback(c:CallbackQuery):
     await c.answer('Ручний вибір вимкнено',show_alert=True)
 
-@dp.message(Command('ai_diagnose'),F.chat.type=='private',F.from_user.id==OWNER)
-async def text_diagnose(m:Message):
+# Owner-only real test: a short synthetic prompt, not any user's messages.
+text_diagnose_lock=asyncio.Lock()
+
+async def text_diagnose_provider(routes):
+    name,key,url,model=routes[0]
     lines=[]
-    for route in TEXT_ROUTES:
-        if route[0] not in ('Routeway','Airforce') and route[0] not in NEW_ROUTE_NAMES: continue
-        key,url,model=text_config(route)
-        if not key: 
-            lines.append(route[0]+': вимкнено / ключ відсутній')
-            continue
+    catalog=None
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18,connect=5)) as session:
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                async with session.get(url.rsplit('/chat/completions',1)[0]+'/models',headers={'Authorization':'Bearer '+key},allow_redirects=False) as response:
-                    lines.append(f'{route[0]}: HTTP {response.status}, ID: {model}')
+            async with session.get(url.rsplit('/chat/completions',1)[0]+'/models',
+                                   headers=text_headers(name,key),allow_redirects=False) as response:
+                lines.append('Каталог: HTTP '+str(response.status))
+                if response.status==200:
+                    data=await response.json()
+                    catalog={item.get('id') for item in data.get('data',[]) if isinstance(item,dict) and isinstance(item.get('id'),str)}
+                else:
+                    lines[-1]+=' · '+await response_error_label(response)
+        except Exception as exc:
+            lines.append('Каталог: '+type(exc).__name__)
+        shared_block=None
+        for name,key,url,model in routes:
+            lines.extend(['',name+' · '+model])
+            if catalog is not None:
+                lines.append(catalog_match(catalog,model))
+            if name not in NEW_ROUTE_NAMES:
+                continue  # Keep catalog-only diagnostics for existing legacy APIs.
+            if shared_block:
+                lines.append('Тест пропущено: '+shared_block)
+                continue
+            # Explicit diagnostic bypasses an existing cooldown, but shares
+            # rate pacing with production, and makes at most one call per model.
+            scope,interval=provider_pace(name)
+            async with text_api_locks.setdefault(scope,asyncio.Lock()):
+                await asyncio.sleep(max(0,text_api_next.get(scope,0)-time.monotonic()))
+                text_api_next[scope]=time.monotonic()+interval
+            day=text_day()
+            previous_until=blocked('text:'+name)
+            text_charge(day,name,0,1)
+            started=time.monotonic()
+            try:
+                payload=probe_payload(model,name in LOW_REASONING_ROUTES)
+                async with text_post(session,name,url,headers=text_headers(name,key),
+                                     json=payload,allow_redirects=False) as response:
+                    elapsed=time.monotonic()-started
                     if response.status!=200:
-                        if route[0].startswith('Vaaya ') and response.status==403:
-                            lines.append('Перевір активацію Free LLM через GitHub та дозвіл LLM router.')
-                        elif response.status==404:
-                            lines.append('Каталог моделей недоступний; звір ID у кабінеті API.')
+                        label=await response_error_label(response)
+                        lines.append(f'POST: HTTP {response.status} · {elapsed:.1f} с · {label}')
+                        text_api_failure(name,response.status,response.headers,getattr(response,'_nebulla_error_summary',None))
+                        if response.status in (401,402,429) or (response.status==403 and name.startswith('Vaaya ') and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа')):
+                            shared_block='спільний ключ/квота відхилили попередній запит'
                         continue
                     data=await response.json()
-                    ids=[x.get('id','') for x in data.get('data',[]) if isinstance(x,dict)]
-                    lines.append('Поточний ID: '+('знайдено' if model in ids else 'не знайдено'))
-                    free=[x for x in ids if isinstance(x,str) and x.endswith(':free')]
-                    lines.append('Free ID: '+(', '.join(free[:25]) or 'не знайдено'))
-        except Exception as e:
-            lines.append(route[0]+': '+type(e).__name__)
-    await m.answer('\n'.join(lines)[:3900],parse_mode=None)
+                    used=(data.get('usage') or {}).get('total_tokens')
+                    if type(used) is int and used>=0:
+                        text_charge(day,name,used,category='test')
+                    choices=data.get('choices') or []
+                    choice=choices[0] if choices and isinstance(choices[0],dict) else {}
+                    content=(choice.get('message') or {}).get('content')
+                    if isinstance(content,str) and content.strip() and choice.get('finish_reason') not in ('length','max_tokens'):
+                        lines.append(f'POST: HTTP 200 · відповідь отримано · {elapsed:.1f} с')
+                        text_api_health[name]=0
+                        # Do not clear any newer cooldown set by another request.
+                        db.execute('DELETE FROM cooldowns WHERE provider=? AND until=?',('text:'+name,previous_until))
+                        db.commit()
+                    else:
+                        lines.append(f'POST: HTTP 200 · порожня або обрізана відповідь · {elapsed:.1f} с')
+            except Exception as exc:
+                lines.append(f'POST: {type(exc).__name__} · {time.monotonic()-started:.1f} с')
+                text_api_failure(name,408 if isinstance(exc,asyncio.TimeoutError) else 503)
+    return '\n'.join(lines)
+
+@dp.message(Command('ai_diagnose'),F.chat.type=='private',F.from_user.id==OWNER)
+async def text_diagnose(m:Message):
+    if text_diagnose_lock.locked():
+        return await m.answer('⏳ Діагностика вже триває.')
+    async with text_diagnose_lock:
+        await m.answer('🔎 Перевіряю каталоги й надсилаю короткий тест OK новим API. Це може зайняти 1–2 хвилини.')
+        groups={}
+        disabled=[]
+        for route in TEXT_ROUTES:
+            name=route[0]
+            if name not in ('Routeway','Airforce') and name not in NEW_ROUTE_NAMES: continue
+            key,url,model=text_config(route)
+            if not key or not url or not model or not url.startswith('https://'):
+                disabled.append(name+': вимкнено / ключ або підтвердження відсутні')
+                continue
+            groups.setdefault((provider_pace(name)[0],url),[]).append((name,key,url,model))
+        results=await asyncio.gather(*(text_diagnose_provider(routes) for routes in groups.values()),return_exceptions=True)
+        for (scope,_),result in zip(groups,results):
+            body=f'🔎 {scope}\n'+(result if isinstance(result,str) else 'Помилка діагностики: '+type(result).__name__)
+            await m.answer(body[:3900],parse_mode=None)
+        if disabled:
+            await m.answer('\n'.join(disabled)[:3900],parse_mode=None)
 
 def vireonix_menu():
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🔄 Оновити',callback_data='owner:vireonix')],[InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:ai')]])
@@ -8570,7 +8639,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                     async with text_post(session,name,url,headers=text_headers(name,key),json=payload,allow_redirects=False) as response:
                         attempt['status']='HTTP '+str(response.status)
                         if response.status!=200:
-                            text_api_failure(name,response.status,response.headers)
+                            if getattr(response,'_nebulla_error_summary',None):
+                                attempt['status']+=' · '+response._nebulla_error_summary
+                            text_api_failure(name,response.status,response.headers,getattr(response,'_nebulla_error_summary',None))
                             continue
                         data=await response.json()
             actual=(data.get('usage') or {}).get('total_tokens')

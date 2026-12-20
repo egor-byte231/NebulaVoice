@@ -1,3 +1,4 @@
+from nebulla_text_diagnostics import extra_cooldown
 import ast
 import json
 import unittest
@@ -56,10 +57,13 @@ class TextStatsTest(unittest.TestCase):
         handler = next(n for n in main.body if isinstance(n, ast.FunctionDef) and n.name == 'text_api_failure')
         blocks = []
         ns = {'text_api_health': {}, 'block': lambda n, t: blocks.append((n,t)),
-              'rate_limit_routes': rate_limit_routes, 'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES}
+              'rate_limit_routes': rate_limit_routes, 'NEW_ROUTE_NAMES': NEW_ROUTE_NAMES, 'extra_cooldown': extra_cooldown}
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<handler>', 'exec'), ns)
-        ns['text_api_failure'](self.vaaya, 403)
+        ns['text_api_failure'](self.vaaya, 403, label='потрібна верифікація GitHub')
         self.assertEqual(set(blocks), {('text:'+n,900) for n in rate_limit_routes(self.vaaya)})
+        blocks.clear()
+        ns['text_api_failure'](self.vaaya, 403, label='доступ заборонено; точну причину API не вказав')
+        self.assertEqual(blocks, [('text:'+self.vaaya,600)])
         blocks.clear()
         ns['text_api_failure'](self.silvr, 408)
         self.assertEqual(blocks, [('text:'+self.silvr,180)])

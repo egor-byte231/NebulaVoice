@@ -60,7 +60,19 @@ For live requests, new routes have a 6-second (simple) or 12-second
 (other) per-call timeout, and share a 12/20-second attempt budget before
 the established fallback routes. The overall request can still take
 longer, including queueing, an established fallback and quality checks.
-A timeout blocks a new route for three minutes; 401/403 from Vaaya pauses
-its shared key's routes for 15 minutes. A 404 remains a model-specific
+A timeout blocks a new route for three minutes; 401 or a confirmed shared-key 403 from Vaaya pauses
+its shared key's routes for 15 minutes. An ambiguous 403 pauses only that model. A 404 remains a model-specific
 cooldown; it is not a reason to try a paid model. Check Vaaya's free
 activation at https://vaaya.ai/free-llm-api/key and LLM router permission.
+
+Use owner-only /ai_diagnose after updating credentials or when upstream
+models fail. It checks each configured provider's catalog once and sends
+one small synthetic OK request to each configured new model. GET-only
+checks are retained for Routeway and Airforce. Successful probes clear the
+tested route's existing cooldown; subsequent failures back off
+exponentially (up to one hour). A shared-key denial or rate limit stops
+further probes on that key. No raw provider error bodies or API keys are
+included in diagnostics: fixed labels classify known error patterns.
+Model IDs remain pinned to the free variants; a catalog-only alias is
+reported, never automatically called or switched to a paid model.
+The diagnostic makes real API calls and counts towards available free quotas.
