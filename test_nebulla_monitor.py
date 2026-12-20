@@ -29,6 +29,13 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("ordinary log",parse_journal({"MESSAGE":"ordinary log"},redact)["message"])
             self.assertTrue(scope_matches(event,"errors_ai"))
             self.assertFalse(scope_matches(event,"errors_bot"))
+    def test_stable_journal_event_identity(self):
+        row={"MESSAGE":"WARNING:root:retry","__REALTIME_TIMESTAMP":"1234567890000000","__CURSOR":"first"}
+        event=parse_journal(row)
+        self.assertEqual(event["journal_id"],parse_journal(dict(row))["journal_id"])
+        self.assertNotEqual(event["journal_id"],parse_journal(dict(row,__CURSOR="second"))["journal_id"])
+        self.assertEqual(event["journal_id"],parse_journal(dict(row,__CURSOR="last",_MONITOR_FIRST_CURSOR="first"))["journal_id"])
+        self.assertNotIn("first",event["journal_id"])
     def test_command_and_ai_events(self):
         msg=lambda obj:{"MESSAGE":"INFO:nebulla.monitor:NEBULLA_MONITOR "+json.dumps(obj)}
         api=parse_journal(msg(dict(kind="api",route="Groq 1",status="HTTP 503",ms=50)))

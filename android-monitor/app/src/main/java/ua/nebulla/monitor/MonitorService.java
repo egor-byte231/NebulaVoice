@@ -17,19 +17,22 @@ public final class MonitorService extends Service {
     static volatile JSONObject snapshot=new JSONObject();
     static volatile String status="Не підключено", streamStatus="Не підключено";
     static volatile boolean running=false;
-    static final ArrayDeque<JSONObject> logs=new ArrayDeque<>();
     static final ArrayDeque<Float> cpuHistory=new ArrayDeque<>();
     private final AtomicBoolean alive=new AtomicBoolean();
     private ExecutorService streamExecutor;
+    private ScheduledExecutorService historyExecutor;
+    private final AtomicBoolean syncing=new AtomicBoolean();
+    private volatile HttpsURLConnection historyConnection;
+    private String endpoint,baseUrl,token;
+    static volatile String historyStatus="";
     private ScheduledExecutorService pollExecutor;
     private volatile HttpsURLConnection streamConnection,pollConnection;
     private String cursor="",lastBotState="";
     private long lastAlert=0,lastBroadcast=0;
     private final Handler notifications=new Handler(Looper.getMainLooper());
     private final Runnable pushChange=this::changed;
-    static synchronized List<JSONObject> logCopy(){return new ArrayList<>(logs);}
     static synchronized List<Float> chartCopy(){return new ArrayList<>(cpuHistory);}
-    static synchronized void clearData(){snapshot=new JSONObject();logs.clear();cpuHistory.clear();status="Не підключено";streamStatus="Не підключено";}
+    static synchronized void clearData(){snapshot=new JSONObject();historyStatus="";cpuHistory.clear();status="Не підключено";streamStatus="Не підключено";}
     private void changed(){
         Intent i=new Intent(ACTION).setPackage(getPackageName());
         sendBroadcast(i);
@@ -50,19 +53,23 @@ public final class MonitorService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null && STOP.equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
         if(!alive.compareAndSet(false,true)) return START_NOT_STICKY;
+        try{baseUrl=Secrets.url(this);token=Secrets.token(this);endpoint=LogStore.hash(baseUrl+"\n"+token);}
+        catch(Exception e){alive.set(false);status="Ключ недоступний";stopSelf();return START_NOT_STICKY;}
         running=true;status="Підключення…";streamStatus="Потік: підключення";
         startForeground(17,foreground());
         streamExecutor=Executors.newSingleThreadExecutor();
+        historyExecutor=Executors.newSingleThreadScheduledExecutor();
         pollExecutor=Executors.newSingleThreadScheduledExecutor();
         pollExecutor.scheduleWithFixedDelay(this::poll,0,5,TimeUnit.SECONDS);
+        historyExecutor.scheduleWithFixedDelay(this::syncHistory,30,30,TimeUnit.SECONDS);
         streamExecutor.submit(this::streamLoop);changed();
         return START_NOT_STICKY;
     }
     private HttpsURLConnection connect(String path,int time) throws Exception {
-        URL url=new URL(Secrets.url(this)+path);
+        URL url=new URL(baseUrl+path);
         HttpsURLConnection c=(HttpsURLConnection)url.openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(time);
-        c.setRequestProperty("Authorization","Bearer "+Secrets.token(this));
+        c.setRequestProperty("Authorization","Bearer "+token);
         c.setRequestProperty("Cache-Control","no-cache");
         return c;
     }
@@ -102,7 +109,7 @@ public final class MonitorService extends Service {
                 if(!cursor.isEmpty())c.setRequestProperty("Last-Event-ID",cursor);
                 int code=c.getResponseCode();
                 if(code!=200){streamStatus="Потік HTTP "+code;changed();throw new IOException();}
-                streamStatus="Потік наживо";changed();delay=1500;
+                streamStatus="Потік наживо";syncHistory();changed();delay=1500;
                 long connected=System.currentTimeMillis();
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
                     String line,id="",event="",data="";
@@ -113,11 +120,11 @@ public final class MonitorService extends Service {
                         else if(line.startsWith("data:"))data=line.substring(5).trim();
                         else if(line.isEmpty()){
                             if("gap".equals(event)){
-                                JSONObject g=new JSONObject();g.put("ts",System.currentTimeMillis()/1000.0);g.put("level","warning");g.put("category","system");g.put("message","Перепідключення: частина давніх логів могла бути пропущена");append(g);
+                                syncHistory();
                             }else if(!data.isEmpty()){
                                 JSONObject log=new JSONObject(data);
                                 if(!id.isEmpty()&&!id.equals(cursor)){
-                                    append(log);cursor=id;
+                                    LogStore.get(this).add(endpoint,log);cursor=id;
                                     if("error".equals(log.optString("level")) && log.optDouble("ts")*1000>=connected-2000)
                                         alert("Помилка Nebulla","Відкрий журнал для діагностики.");
                                 }
@@ -134,12 +141,44 @@ public final class MonitorService extends Service {
             changed();try{Thread.sleep(delay);}catch(InterruptedException e){break;}delay=Math.min(30000,delay*2);
         }
     }
-    private static synchronized void append(JSONObject item){logs.add(item);while(logs.size()>750)logs.removeFirst();}
+    private void syncHistory(){
+        if(!alive.get()||!syncing.compareAndSet(false,true))return;
+        try{historyExecutor.execute(this::recoverHistory);}catch(RejectedExecutionException e){syncing.set(false);}
+    }
+    private void recoverHistory(){
+        HttpsURLConnection c=null;boolean complete=false;
+        try{
+            historyStatus="Відновлення журналу…";changed();
+            LogStore db=LogStore.get(this);
+            double previous=db.through(endpoint),max=previous;
+            long since=Math.max(0,(long)Math.floor(previous)-60);
+            c=connect("v1/history?scope=all"+(since>0?"&since="+since:""),90000);historyConnection=c;
+            if(c.getResponseCode()!=200)throw new IOException("History HTTP "+c.getResponseCode());
+            int count=0;List<JSONObject> batch=new ArrayList<>();
+            try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
+                String line;
+                while(alive.get()&&(line=r.readLine())!=null){
+                    JSONObject e=new JSONObject(line);
+                    if("end".equals(e.optString("type"))){complete=e.optBoolean("complete")&&e.optInt("count",-1)==count;break;}
+                    if(e.has("message")){count++;max=Math.max(max,e.optDouble("ts",0));batch.add(e);}
+                    if(batch.size()>=200){db.addBatch(endpoint,batch);batch.clear();changed();}
+                }
+                db.addBatch(endpoint,batch);
+            }
+            if(complete&&alive.get()){db.checkpoint(endpoint,max);historyStatus="Історію синхронізовано";}
+            else {complete=false;historyStatus="Історія неповна · повторюю";}
+        }catch(Exception e){complete=false;historyStatus="Історія недоступна · повторюю";}
+        finally{
+            historyConnection=null;if(c!=null)c.disconnect();syncing.set(false);
+            if(alive.get())changed();
+        }
+    }
     private synchronized void alert(String title,String message){ /* Errors remain in the in-app journal. */ }
     @Override public void onTimeout(int startId,int fgsType){stopSelf();}
     @Override public void onDestroy(){
         alive.set(false);notifications.removeCallbacks(pushChange);running=false;status="Моніторинг зупинено";streamStatus="Потік зупинено";
         if(streamConnection!=null)streamConnection.disconnect();if(pollConnection!=null)pollConnection.disconnect();
+        if(historyConnection!=null)historyConnection.disconnect();if(historyExecutor!=null)historyExecutor.shutdownNow();
         if(streamExecutor!=null)streamExecutor.shutdownNow();if(pollExecutor!=null)pollExecutor.shutdownNow();
         stopForeground(STOP_FOREGROUND_REMOVE);changed();super.onDestroy();
     }

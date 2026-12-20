@@ -5,6 +5,7 @@ import asyncio
 import collections
 import datetime
 import hmac
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,13 @@ def journal_message(row):
     return raw if isinstance(raw,str) else "[non-text journal entry]"
 
 def parse_journal(row,redact=None):
+    event=_parse_journal(row,redact)
+    cursor=row.get('_MONITOR_FIRST_CURSOR') or row.get('__CURSOR')
+    if isinstance(cursor,str) and cursor:
+        event['journal_id']=hashlib.sha256(cursor.encode()).hexdigest()
+    return event
+
+def _parse_journal(row,redact=None):
     raw=journal_message(row)
     redact=redact or Redactor()
     try: stamp=int(row.get("__REALTIME_TIMESTAMP",0))/1e6 or time.time()
@@ -170,7 +178,7 @@ class JournalTracebacks:
                 return result
             result.extend(self.flush())
         if start:
-            self.pending=dict(row,MESSAGE=raw)
+            self.pending=dict(row,MESSAGE=raw,_MONITOR_FIRST_CURSOR=row.get("__CURSOR"))
             self.size=len(raw)
         else:
             result.append(row)
