@@ -33,12 +33,12 @@ class Access(unittest.IsolatedAsyncioTestCase):
         env=extract('main.py',{'group_feature_gate'},dict(Message=Message,CallbackQuery=CallbackQuery,re=re,nebulla_group_rights_details=lookup))
         gate=env['group_feature_gate']; handler=AsyncMock()
         m=Message();m.chat=Obj(id=-42,type='supergroup');m.text='/social';m.new_chat_members=m.left_chat_member=m.migrate_to_chat_id=m.migrate_from_chat_id=m.successful_payment=None
-        for name,module in [('social_webapp_command','main'),('social_group_money','main'),('rp_message','nebulla_rp'),('marriage_message','nebulla_rp'),('adopt','nebulla_rp')]:
+        for name,module in [('social_top_command','main'),('social_webapp_command','main'),('social_group_money','main'),('rp_message','nebulla_rp'),('marriage_message','nebulla_rp'),('adopt','nebulla_rp')]:
             await gate(handler,m,{'handler':Obj(callback=Obj(__name__=name,__module__=module))})
-        for prefix in ('musicclip:','rp:','mar:','adopt:'):
+        for prefix in ('socialtop:','musicclip:','rp:','mar:','adopt:'):
             c=CallbackQuery();c.message=m;c.data=prefix+'test'
             await gate(handler,c,{})
-        self.assertEqual(handler.await_count,9)
+        self.assertEqual(handler.await_count,11)
         lookup.assert_not_awaited()
         # With actual moderator controls the rights query is still made.
         fake=types.ModuleType('nebulla_admin_levels')
@@ -48,7 +48,7 @@ class Access(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules,{'nebulla_admin_levels':fake}):
             await gate(handler,m,{'handler':Obj(callback=Obj(__name__='rp_message',__module__='nebulla_rp'))})
         lookup.assert_awaited_once()
-        self.assertEqual(handler.await_count,9)
+        self.assertEqual(handler.await_count,11)
 
     async def test_internal_gate_preserves_configured_user_levels(self):
         fake=types.ModuleType('nebulla_rp');fake.ACTIONS=[('обійняти','обнять')]
@@ -63,16 +63,36 @@ class Access(unittest.IsolatedAsyncioTestCase):
               reply=AsyncMock(),text='/social')
         handler=AsyncMock()
         with patch.dict(sys.modules,{'nebulla_rp':fake}):
-            for txt in ('/social','зп','баланс','!рп','шлюб'):
+            for txt in ('топ','/social','зп','баланс','!рп','шлюб'):
                 m.text=txt;await env['command_gate'](handler,m,{})
-            self.assertEqual(handler.await_count,5)
+            self.assertEqual(handler.await_count,6)
             m.text='обійняти';await env['command_gate'](handler,m,{})
             m.reply.assert_awaited_once()
             user_level.return_value=1
             await env['command_gate'](handler,m,{})
-            self.assertEqual(handler.await_count,6)
+            self.assertEqual(handler.await_count,7)
             lookup.assert_not_awaited()
             self.assertTrue(env['needs_bot_admin']('!бан'))
+
+    async def test_top_delete_by_author_without_membership_lookup(self):
+        class TelegramBadRequest(Exception): pass
+        class TelegramForbiddenError(Exception): pass
+        perm=AsyncMock(return_value=False)
+        env=extract('main.py',{'social_top_page'},dict(CallbackQuery=CallbackQuery,
+            group_permission=perm,TelegramBadRequest=TelegramBadRequest,TelegramForbiddenError=TelegramForbiddenError))
+        c=CallbackQuery()
+        c.bot=Obj(get_chat_member=AsyncMock(side_effect=RuntimeError('not admin')))
+        c.message=Obj(chat=Obj(id=-42,type='supergroup'),reply_to_message=Obj(from_user=Obj(id=10)),delete=AsyncMock())
+        c.from_user=Obj(id=10);c.data='socialtop:delete';c.answer=AsyncMock()
+        await env['social_top_page'](c)
+        c.message.delete.assert_awaited_once()
+        c.bot.get_chat_member.assert_not_awaited()
+        perm.assert_not_awaited()
+        c.from_user.id=11;c.message.delete.reset_mock()
+        await env['social_top_page'](c)
+        c.message.delete.assert_not_awaited()
+        perm.assert_awaited_once()
+        self.assertTrue(c.answer.await_args.kwargs['show_alert'])
 
     async def test_clip_author_gate_and_status_failure(self):
         env=extract('nebulla_music_clips.py',{'clip_callback'},dict(

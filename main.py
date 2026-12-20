@@ -7322,9 +7322,9 @@ async def social_top_page(c:CallbackQuery):
     if not c.message or c.message.chat.type not in ('group','supergroup'): return await c.answer()
     value=c.data.split(':',1)[1]
     if value=='delete':
-        member=await c.bot.get_chat_member(c.message.chat.id,c.from_user.id)
         original=c.message.reply_to_message
-        if not await group_permission(c.bot,c.message.chat.id,c.from_user.id,'!видалити') and (not original or not original.from_user or original.from_user.id!=c.from_user.id):
+        is_author=bool(original and original.from_user and original.from_user.id==c.from_user.id)
+        if not is_author and not await group_permission(c.bot,c.message.chat.id,c.from_user.id,'!видалити'):
             return await c.answer('Лише автор запиту або адміністратор.',show_alert=True)
         await c.answer()
         try: await c.message.delete()
