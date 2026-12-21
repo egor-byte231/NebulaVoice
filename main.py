@@ -7,7 +7,7 @@ from nebulla_conversation import conversational_intent, social_style, casual_tem
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 import nebulla_aether_quota as aether_quota
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
-from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
+from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown, DiagnosticProgress, diagnostic_progress_updates
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
 import aiohttp
@@ -6307,10 +6307,14 @@ async def retired_text_model_callback(c:CallbackQuery):
 # Owner-only real test: a short synthetic prompt, not any user's messages.
 text_diagnose_lock=asyncio.Lock()
 
-async def text_diagnose_provider(routes):
+async def text_diagnose_provider(routes,progress=None):
     name,key,url,model=routes[0]
     lines=[]
     catalog=None
+    def update(name,state,detail):
+        if progress is not None: progress.set(name,state,detail)
+    for route in routes:
+        update(route[0],'active','перевірка каталогу')
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18,connect=5)) as session:
         try:
             async with session.get(url.rsplit('/chat/completions',1)[0]+'/models',
@@ -6327,23 +6331,29 @@ async def text_diagnose_provider(routes):
         except Exception as exc:
             lines.append('Каталог: '+type(exc).__name__)
         shared_block=None
+        for route in routes:
+            update(route[0],'waiting','очікує тесту')
         for name,key,url,model in routes:
             lines.extend(['',name+' · '+model])
             if catalog is not None:
                 lines.append(catalog_match(catalog,model))
             if name not in NEW_ROUTE_NAMES:
+                update(name,'catalog' if catalog is not None else 'error','лише каталог' if catalog is not None else 'каталог недоступний')
                 continue  # Keep catalog-only diagnostics for existing legacy APIs.
             if shared_block:
                 lines.append('Тест пропущено: '+shared_block)
+                update(name,'skipped','спільний ключ або квота')
                 continue
             if name.startswith('SandBase ') and catalog is not None and model not in catalog:
                 text_set_verified(name,False)
                 with db:
                     db.execute('INSERT INTO text_last_status VALUES (?,?,?) ON CONFLICT(route) DO UPDATE SET status=excluded.status,ts=excluded.ts',(name,'Каталог: точного ID немає',time.time()))
                 lines.append('POST пропущено: ID відсутній у каталозі; не переходжу на платний ID.')
+                update(name,'skipped','ID відсутній у каталозі')
                 continue
             # Explicit diagnostic bypasses an existing cooldown, but shares
             # rate pacing with production, and makes at most one call per model.
+            update(name,'active','очікування ліміту частоти')
             scope,interval=provider_pace(name)
             async with text_api_locks.setdefault(scope,asyncio.Lock()):
                 await asyncio.sleep(max(0,text_api_next.get(scope,0)-time.monotonic()))
@@ -6352,6 +6362,7 @@ async def text_diagnose_provider(routes):
             previous_until=blocked('text:'+name)
             text_charge(day,name,0,1)
             started=time.monotonic()
+            update(name,'active','запит до API…')
             try:
                 payload=probe_payload(model,name in LOW_REASONING_ROUTES)
                 payload['max_tokens']=generation_limits(name,256)[0]
@@ -6361,6 +6372,7 @@ async def text_diagnose_provider(routes):
                     if response.status!=200:
                         label=await response_error_label(response)
                         lines.append(f'POST: HTTP {response.status} · {elapsed:.1f} с · {label}')
+                        update(name,'error',f'HTTP {response.status} · {elapsed:.1f} с')
                         text_api_failure(name,response.status,response.headers,getattr(response,'_nebulla_error_summary',None))
                         if response.status in (401,402,429) or (response.status==403 and name.startswith('Vaaya ') and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа')):
                             shared_block='спільний ключ/квота відхилили попередній запит'
@@ -6374,18 +6386,22 @@ async def text_diagnose_provider(routes):
                     content=(choice.get('message') or {}).get('content')
                     if isinstance(content,str) and content.strip() and choice.get('finish_reason') not in ('length','max_tokens'):
                         lines.append(f'POST: HTTP 200 · відповідь отримано · {elapsed:.1f} с')
+                        update(name,'ok',f'HTTP 200 · {elapsed:.1f} с')
                         text_api_health[name]=0
                         # Do not clear any newer cooldown set by another request.
                         db.execute('DELETE FROM cooldowns WHERE provider=? AND until=?',('text:'+name,previous_until))
                         db.commit()
                     else:
                         lines.append(f'POST: HTTP 200 · порожня або обрізана відповідь · {elapsed:.1f} с')
+                        update(name,'error',f'порожня або обрізана · {elapsed:.1f} с')
             except aether_quota.AetherBudgetExceeded:
                 text_charge(day,name,0,-1)
                 lines.append('POST пропущено: локальна квота AetherComputee вичерпана')
+                update(name,'skipped','локальна квота вичерпана')
                 continue
             except Exception as exc:
                 lines.append(f'POST: {type(exc).__name__} · {time.monotonic()-started:.1f} с')
+                update(name,'error',f'{type(exc).__name__} · {time.monotonic()-started:.1f} с')
                 text_api_failure(name,408 if isinstance(exc,asyncio.TimeoutError) else 503)
     return '\n'.join(lines)
 
@@ -6398,19 +6414,42 @@ async def text_diagnose(m:Message):
     if text_diagnose_lock.locked():
         return await m.answer('⏳ Діагностика вже триває.')
     async with text_diagnose_lock:
-        await m.answer('🔎 Перевіряю '+(scope_filter or 'усі каталоги')+' й надсилаю короткий тест OK новим API. Це може зайняти до 2 хвилин.')
         groups={}
         disabled=[]
+        candidates=[]
+        disabled_names=[]
         for route in TEXT_ROUTES:
             name=route[0]
             if name not in ('Routeway','Airforce') and name not in NEW_ROUTE_NAMES: continue
             if scope_filter and provider_pace(name)[0].casefold()!=scope_filter: continue
+            candidates.append(name)
             key,url,model=text_config(route)
             if not key or not url or not model or not url.startswith('https://'):
                 disabled.append(name+': вимкнено / ключ або підтвердження відсутні')
+                disabled_names.append(name)
                 continue
             groups.setdefault((provider_pace(name)[0],url),[]).append((name,key,url,model))
-        results=await asyncio.gather(*(text_diagnose_provider(routes) for routes in groups.values()),return_exceptions=True)
+        progress=DiagnosticProgress(candidates)
+        for name in disabled_names:
+            progress.set(name,'skipped','вимкнено / ключ відсутній')
+        status=await m.answer(progress.render(),parse_mode=None)
+        async def edit_progress(body):
+            await status.edit_text(body,parse_mode=None)
+        stop=asyncio.Event()
+        ticker=asyncio.create_task(diagnostic_progress_updates(progress,edit_progress,stop))
+        try:
+            results=await asyncio.gather(*(text_diagnose_provider(routes,progress) for routes in groups.values()),return_exceptions=True)
+            for routes,result in zip(groups.values(),results):
+                if isinstance(result,BaseException):
+                    progress.fail_unfinished([r[0] for r in routes])
+        finally:
+            stop.set()
+            await ticker
+        progress.fail_unfinished(candidates)
+        try:
+            await asyncio.wait_for(edit_progress(progress.render(finished=True)),timeout=8)
+        except Exception:
+            pass
         for (scope,_),result in zip(groups,results):
             body=f'🔎 {scope}\n'+(result if isinstance(result,str) else 'Помилка діагностики: '+type(result).__name__)
             await m.answer(body[:3900],parse_mode=None)

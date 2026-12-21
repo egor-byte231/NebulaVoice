@@ -1,6 +1,7 @@
 """Safe diagnostics: never emit upstream response bodies, prompts or credentials."""
 import asyncio
 import re
+import time
 
 
 def classify_error(status, body=''):
@@ -75,3 +76,54 @@ def probe_payload(model, reasoning=False):
 def extra_cooldown(seconds, failures):
     """Preserve first outage delay; extend repeated failures to at most an hour."""
     return min(3600, seconds * 2**min(5, max(0, failures-1)))
+
+
+class DiagnosticProgress:
+    """One safe, bounded status view for concurrent provider diagnostics."""
+    terminal = frozenset({'ok','error','skipped','catalog'})
+    icons = {'waiting':'⏳', 'active':'🔄', 'ok':'✅', 'error':'❌', 'skipped':'⏭', 'catalog':'📋'}
+
+    def __init__(self, names, clock=time.monotonic):
+        self.clock=clock
+        self.started=clock()
+        self.rows={name:('waiting','очікує') for name in names}
+
+    def set(self,name,state,detail):
+        if name in self.rows:
+            self.rows[name]=(state,detail)
+
+    def fail_unfinished(self,names):
+        for name in names:
+            if self.rows.get(name,('error',''))[0] not in self.terminal:
+                self.set(name,'error','діагностику перервано')
+
+    def render(self,finished=False):
+        total=len(self.rows)
+        done=sum(state in self.terminal for state,_ in self.rows.values())
+        pct=100*done//total if total else 100
+        bars=pct//10
+        elapsed=max(0,int(self.clock()-self.started))
+        lines=['✅ Діагностику завершено' if finished else '🔎 Діагностика API',
+               f'[{"█"*bars}{"░"*(10-bars)}] {pct}% · {done}/{total}',
+               f'⏱ Час: {elapsed//60:02d}:{elapsed%60:02d}', '']
+        if finished:
+            lines.append('Успішно: '+str(sum(s=='ok' for s,_ in self.rows.values()))+' · Помилки: '+str(sum(s=='error' for s,_ in self.rows.values()))+' · Пропущено: '+str(sum(s=='skipped' for s,_ in self.rows.values()))+' · Лише каталог: '+str(sum(s=='catalog' for s,_ in self.rows.values())))
+        for name,(state,detail) in self.rows.items():
+            lines.append(f'{self.icons[state]} {name} — {detail}')
+        if not total:
+            lines.append('Немає моделей для перевірки.')
+        return '\n'.join(lines)[:3900]
+
+
+async def diagnostic_progress_updates(progress,edit,stop,interval=4):
+    """Heartbeat keeps elapsed time visible; Telegram failures cannot stop probes."""
+    while True:
+        try:
+            await asyncio.wait_for(stop.wait(),timeout=interval)
+            break
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await asyncio.wait_for(edit(progress.render()),timeout=8)
+        except Exception:
+            pass

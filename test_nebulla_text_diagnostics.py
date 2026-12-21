@@ -1,6 +1,8 @@
 import unittest
+import asyncio
 from nebulla_text_diagnostics import (
-    classify_error, response_error_label, catalog_match, probe_payload, extra_cooldown
+    classify_error, response_error_label, catalog_match, probe_payload, extra_cooldown,
+    DiagnosticProgress, diagnostic_progress_updates
 )
 
 
@@ -47,6 +49,44 @@ class ErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first,await response_error_label(r))
         self.assertEqual(r.content.calls,1)
         self.assertNotIn('sk-private',first)
+
+
+class ProgressTests(unittest.IsolatedAsyncioTestCase):
+    def test_progress_counts_and_current_stage(self):
+        now=[0]
+        progress=DiagnosticProgress(['DeepSeek','GLM','Claude','MiMo','Other'],clock=lambda:now[0])
+        progress.set('DeepSeek','ok','HTTP 200 · 2.0 с')
+        progress.set('GLM','active','очікування ліміту частоти')
+        progress.set('Claude','skipped','спільний ключ або квота')
+        now[0]=65
+        initial=progress.render()
+        self.assertIn('40% · 2/5',initial)
+        self.assertIn('01:05',initial)
+        self.assertIn('🔄 GLM — очікування ліміту частоти',initial)
+        self.assertIn('✅ DeepSeek',initial)
+        progress.fail_unfinished(['GLM','MiMo','Other'])
+        final=progress.render(finished=True)
+        self.assertIn('100% · 5/5',final)
+        self.assertIn('Успішно: 1 · Помилки: 3 · Пропущено: 1',final)
+
+    async def test_heartbeat_survives_failed_telegram_edit(self):
+        progress=DiagnosticProgress(['A','B'])
+        stop=asyncio.Event()
+        frames=[]
+        async def edit(body):
+            frames.append(body)
+            if len(frames)==1:
+                raise RuntimeError('Telegram error')
+            stop.set()
+        await asyncio.wait_for(diagnostic_progress_updates(progress,edit,stop,interval=0.005),1)
+        self.assertEqual(len(frames),2)
+        self.assertIn('0/2',frames[-1])
+
+    def test_no_models_and_catalog_only(self):
+        self.assertIn('100% · 0/0',DiagnosticProgress([]).render(finished=True))
+        p=DiagnosticProgress(['Routeway'])
+        p.set('Routeway','catalog','лише каталог')
+        self.assertIn('Лише каталог: 1',p.render(finished=True))
 
 
 if __name__=='__main__':
