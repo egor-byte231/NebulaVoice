@@ -13,6 +13,8 @@ CHAT = -1003926014033  # Legacy test group, retained for migration/tests.
 _WAKE = asyncio.Event()
 KYIV = ZoneInfo("Europe/Kyiv")
 PRIZES = {"daily": (100, 75, 50, 30, 20), "weekly": (500, 350, 250, 150, 100)}
+MIN_MESSAGES = {"daily": 100, "weekly": 200}
+MIN_GROUP_MEMBERS = 20
 PAGE_SIZE = 20
 PAGE_PREFIX = "socialtop:digest:"
 TIERS = [('Бронза',50),('Срібло',150),('Золото',400),('Легендарне',1000),('Міфічне',2500)]
@@ -89,7 +91,7 @@ def name_link(db, chat, uid, name, message):
     return f'<a href="{url}">{label}</a>'
 
 
-def format_report_pages(db, chat, kind, start, end, preview=False):
+def format_report_pages(db, chat, kind, start, end, preview=False, *, member_count=None):
     params = (chat,int(start.timestamp()),int(end.timestamp()))
     total, users = db.execute("SELECT COUNT(*),COUNT(DISTINCT author) FROM social_messages WHERE chat=? AND at>=? AND at<? AND author>0",params).fetchone()
     rows = db.execute("""SELECT m.author,COUNT(*) n,COALESCE(s.name,'Учасник'),MAX(m.message)
@@ -102,6 +104,12 @@ def format_report_pages(db, chat, kind, start, end, preview=False):
     period = f'{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M}'
     header=(f'{heading}\n{period} (Київ)\n\n💬 Повідомлень: <b>{total}</b>\n👥 Активних учасників: <b>{users}</b>'
             +'\n\n<b>Рейтинг активних учасників</b>')
+    minimum=MIN_MESSAGES[kind]
+    group_reason=None
+    if member_count is None:
+        group_reason='не вдалося перевірити кількість учасників групи'
+    elif member_count < MIN_GROUP_MEMBERS:
+        group_reason=f'у групі {member_count} учасн., потрібно щонайменше {MIN_GROUP_MEMBERS}'
     lines = []
     rewards = []
     for i,(uid,n,name,msg) in enumerate(rows):
@@ -109,23 +117,33 @@ def format_report_pages(db, chat, kind, start, end, preview=False):
         medal={1:'🥇',2:'🥈',3:'🥉'}.get(rank,f'{rank}.')
         line=f'{medal} {name_link(db,chat,uid,name,msg)} — <b>{n}</b> повід.'
         if i<len(PRIZES[kind]):
-            prize=PRIZES[kind][i]
-            line+=f' · +{prize} N-Coins'
-            rewards.append((uid,prize))
+            if not group_reason and n >= minimum:
+                prize=PRIZES[kind][i]
+                line+=f' · +{prize} N-Coins'
+                rewards.append((uid,prize))
+            elif n < minimum:
+                line+=f' · без нагороди (мін. {minimum} повід.)'
         lines.append(line)
+    footer=f'🏅 N-Coins отримують лише перші 5 учасників: від {minimum} повід. за період; від {MIN_GROUP_MEMBERS} учасників у групі.'
+    if group_reason:
+        footer+=f'\n❌ Нагороди не видано: {group_reason}.'
+    elif not rewards:
+        footer+=f'\n❌ Нагороди не видано: ніхто не набрав {minimum} повідомлень.'
+    elif len(rows)<len(PRIZES[kind]):
+        footer+=f'\nℹ️ Не всі призові місця зайнято: активних учасників — {len(rows)}.'
     count=max(1,(len(lines)+PAGE_SIZE-1)//PAGE_SIZE)
     pages=[]
     for page in range(count):
         chunk=lines[page*PAGE_SIZE:(page+1)*PAGE_SIZE] or ['За цей період ще немає зафіксованих повідомлень.']
         position=f' · {page+1}/{count}' if count>1 else ''
         pages.append(header+position+'\n<blockquote expandable>'+'\n'.join(chunk)
-            +'</blockquote>\n\n🏅 N-Coins отримують лише перші 5 учасників.'
+            +'</blockquote>\n\n'+footer
             +'\n🪙 N-Coins можна витратити в /social: кейси, рулетки та RP-предмети.')
     return pages,rewards
 
 
-def format_report(db,chat,kind,start,end,preview=False):
-    pages,rewards=format_report_pages(db,chat,kind,start,end,preview)
+def format_report(db,chat,kind,start,end,preview=False,*,member_count=None):
+    pages,rewards=format_report_pages(db,chat,kind,start,end,preview,member_count=member_count)
     return pages[0],rewards
 
 
@@ -139,6 +157,30 @@ def enqueue_report(db,chat,kind,start,end,due):
                    ((chat,ref,i,body) for i,body in enumerate(pages)))
     for uid,prize in rewards:
         db.execute("INSERT OR IGNORE INTO group_digest_awards VALUES (?,?,?,?)",(chat,ref,uid,prize))
+
+
+def refresh_pending_report(path,chat,ref,member_count):
+    """Finalize a pending report using the current membership and reward rules.
+
+    Also replaces legacy pending award plans; already delivered snapshots are untouched.
+    """
+    kind,date=ref.split(':',1)
+    due=at(datetime.fromisoformat(date).date(),21)
+    start,end=(at(due.date()),due) if kind=='daily' else (at(due.date()-timedelta(days=7)),at(due.date()))
+    with closing(sqlite3.connect(path,timeout=5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT sent FROM group_digest_outbox WHERE chat=? AND ref=?",(chat,ref)).fetchone()
+        if not row or row[0]!=0:
+            return None
+        pages,rewards=format_report_pages(db,chat,kind,start,end,member_count=member_count)
+        db.execute("UPDATE group_digest_outbox SET body=? WHERE chat=? AND ref=?",(pages[0],chat,ref))
+        db.execute("DELETE FROM group_digest_pages WHERE chat=? AND ref=?",(chat,ref))
+        db.execute("DELETE FROM group_digest_awards WHERE chat=? AND ref=?",(chat,ref))
+        db.executemany("INSERT INTO group_digest_pages(chat,ref,page,body) VALUES (?,?,?,?)",
+                       ((chat,ref,i,body) for i,body in enumerate(pages)))
+        db.executemany("INSERT INTO group_digest_awards(chat,ref,uid,amount) VALUES (?,?,?,?)",
+                       ((chat,ref,uid,amount) for uid,amount in rewards))
+        return pages[0],len(pages)
 
 
 def saved_page(path,chat,ref,page):
@@ -376,15 +418,27 @@ async def monitor(bot,path='state.db'):
             else:
                 rows=await asyncio.to_thread(pending_only,path,datetime.now(KYIV))
             deferred_chats=set()
+            member_counts={}
             for chat,ref,body in rows:
                 if chat in deferred_chats:
                     continue
                 try:
                     kwargs={}
                     if ref.startswith(('daily:','weekly:')):
-                        saved=await asyncio.to_thread(saved_page,path,chat,ref,0)
-                        if saved and saved[1]>1:
-                            kwargs['reply_markup']=page_markup(ref,0,saved[1])
+                        if chat not in member_counts:
+                            try:
+                                member_counts[chat]=await asyncio.wait_for(bot.get_chat_member_count(chat),timeout=5)
+                            except TelegramRetryAfter:
+                                raise
+                            except Exception as exc:
+                                LOG.warning('Group digest member count unavailable chat=%s type=%s',chat,type(exc).__name__)
+                                member_counts[chat]=None
+                        saved=await asyncio.to_thread(refresh_pending_report,path,chat,ref,member_counts[chat])
+                        if not saved:
+                            continue
+                        body,total_pages=saved
+                        if total_pages>1:
+                            kwargs['reply_markup']=page_markup(ref,0,total_pages)
                     await bot.send_message(chat,body,parse_mode='HTML',disable_web_page_preview=True,disable_notification=True,**kwargs)
                 except TelegramRetryAfter as exc:
                     await asyncio.to_thread(postpone,path,chat,ref,max(1,exc.retry_after))

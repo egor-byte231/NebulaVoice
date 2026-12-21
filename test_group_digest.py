@@ -59,9 +59,10 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         g.prepare(self.path,due)
         for chat,ref,_ in rows:
             if chat==g.CHAT:
+                body,_=g.refresh_pending_report(self.path,chat,ref,20)
+                self.assertIn('Нагороди не видано: ніхто не набрав',body)
                 g.mark_sent(self.path,chat,ref);g.mark_sent(self.path,chat,ref)
-        self.assertEqual([tuple(r) for r in self.conn.execute('SELECT uid,SUM(delta) FROM social_ledger GROUP BY uid ORDER BY uid')],
-                         [(1,600),(2,425),(3,300),(4,180),(5,120)])
+        self.assertEqual(list(self.conn.execute('SELECT uid,delta FROM social_ledger')),[])
         self.assertEqual({r[0] for r in g.prepare(self.path,due)},{OTHER})
 
     async def test_chat_retry_blocks_only_target_and_keeps_outbox(self):
@@ -83,12 +84,16 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         due=self.now.replace(hour=21,minute=0)
         stamp=int(self.now.timestamp())
         with self.conn:
+            for uid in range(1,6):
+                self.conn.executemany("INSERT INTO social_messages VALUES(?,?,?,?)",
+                                      ((g.CHAT,100000+uid*1000+n,uid,stamp) for n in range(200)))
             for uid in range(7,46):
                 self.conn.execute("INSERT INTO social_message_names VALUES(?,?)",(uid,f'Participant-{uid}'))
                 self.conn.execute("INSERT INTO social_messages VALUES(?,?,?,?)",(g.CHAT,90000+uid,uid,stamp))
         g.prepare(self.path,self.now)
         g.prepare(self.path,due)
         ref='daily:2026-12-21'
+        g.refresh_pending_report(self.path,g.CHAT,ref,20)
         first,n=g.saved_page(self.path,g.CHAT,ref,0)
         second,n2=g.saved_page(self.path,g.CHAT,ref,1)
         third,n3=g.saved_page(self.path,g.CHAT,ref,2)
@@ -108,7 +113,7 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(g.page_buttons(ref,1,3)[0],('◀️',g.PAGE_PREFIX+ref+':0'))
         self.assertEqual(len(g.page_buttons(ref,2,3)),2)
         self.assertEqual(g.page_buttons(ref,0,1),[])
-        weekly,rewards=g.format_report_pages(self.conn,g.CHAT,'weekly',g.at(due.date()),due)
+        weekly,rewards=g.format_report_pages(self.conn,g.CHAT,'weekly',g.at(due.date()),due,member_count=20)
         self.assertEqual(len(weekly),3)
         self.assertEqual(rewards,list(enumerate(g.PRIZES['weekly'],1)))
         self.assertIn('45. ',weekly[-1])
@@ -121,6 +126,55 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         g.mark_sent(self.path,g.CHAT,ref);g.mark_sent(self.path,g.CHAT,ref)
         self.assertEqual([tuple(r) for r in self.conn.execute("SELECT uid,delta FROM social_ledger ORDER BY uid")],
                          list(enumerate(g.PRIZES['daily'],1)))
+
+    async def test_reward_thresholds_group_size_and_legacy_pending(self):
+        due=self.now.replace(hour=21,minute=0)
+        # Exact boundary, one below, and eligible users outside the top five.
+        with self.conn:
+            self.conn.execute("DELETE FROM social_messages WHERE chat=?",(g.CHAT,))
+            for day,counts in ((21,[105,104,103,102,100,100,99]),(20,[205,204,203,202,200,200,199])):
+                stamp=int(datetime(2026,12,day,10,tzinfo=g.KYIV).timestamp())
+                for uid,count in enumerate(counts,1):
+                    self.conn.executemany("INSERT INTO social_messages VALUES(?,?,?,?)",
+                        ((g.CHAT,day*100000+uid*1000+n,uid,stamp) for n in range(count)))
+        g.prepare(self.path,self.now)
+        g.prepare(self.path,due)
+        for kind in ('daily','weekly'):
+            ref=f'{kind}:2026-12-21'
+            # Simulate pending rewards from before this update.
+            with self.conn:
+                self.conn.execute("INSERT INTO group_digest_awards VALUES(?,?,?,?)",(g.CHAT,ref,7,999))
+            for members,reason in ((19,'у групі 19'),(None,'не вдалося перевірити')):
+                body,_=g.refresh_pending_report(self.path,g.CHAT,ref,members)
+                self.assertIn(reason,body)
+                self.assertNotIn(' · +',body)
+                self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM group_digest_awards WHERE chat=? AND ref=?",(g.CHAT,ref)).fetchone()[0],0)
+            body,_=g.refresh_pending_report(self.path,g.CHAT,ref,20)
+            self.assertEqual(body.count(' · +'),5)
+            self.assertIn('7. ',body)
+            self.assertEqual([tuple(r) for r in self.conn.execute("SELECT uid,amount FROM group_digest_awards WHERE chat=? AND ref=? ORDER BY uid",(g.CHAT,ref))],
+                             list(enumerate(g.PRIZES[kind],1)))
+            g.mark_sent(self.path,g.CHAT,ref)
+            g.mark_sent(self.path,g.CHAT,ref)
+            self.assertIsNone(g.refresh_pending_report(self.path,g.CHAT,ref,19))
+        self.assertEqual([tuple(r) for r in self.conn.execute('SELECT uid,SUM(delta) FROM social_ledger GROUP BY uid ORDER BY uid')],
+                         [(1,600),(2,425),(3,300),(4,180),(5,120)])
+
+    async def test_partial_rewards_explain_insufficient_messages(self):
+        due=self.now.replace(hour=21,minute=0)
+        for kind,day in (('daily',21),('weekly',20)):
+            minimum=g.MIN_MESSAGES[kind]
+            stamp=int(datetime(2026,12,day,10,tzinfo=g.KYIV).timestamp())
+            with self.conn:
+                self.conn.execute("DELETE FROM social_messages WHERE chat=?",(g.CHAT,))
+                for uid,count in ((1,minimum),(2,minimum-1)):
+                    self.conn.executemany("INSERT INTO social_messages VALUES(?,?,?,?)",
+                        ((g.CHAT,uid*1000+n,uid,stamp) for n in range(count)))
+            start,end=(g.at(due.date()),due) if kind=='daily' else (g.at(due.date()-g.timedelta(days=7)),g.at(due.date()))
+            pages,rewards=g.format_report_pages(self.conn,g.CHAT,kind,start,end,member_count=20)
+            self.assertEqual(rewards,[(1,g.PRIZES[kind][0])])
+            self.assertIn(f'без нагороди (мін. {minimum} повід.)',pages[0])
+            self.assertNotIn('Нагороди не видано:',pages[0])
 
     def event(self,chat,uid,mid,stamp,kind='supergroup'):
         return Obj(chat=Obj(id=chat,type=kind),from_user=Obj(id=uid,full_name='Test <user>',username='test_user',is_bot=False),
