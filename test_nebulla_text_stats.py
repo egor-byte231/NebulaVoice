@@ -3,7 +3,7 @@ import ast
 import json
 import unittest
 from pathlib import Path
-from nebulla_text_stats import model_stats, model_pairs, page_selection
+from nebulla_text_stats import model_stats, model_pairs, page_selection, quota_summary
 from nebulla_text_providers import NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, rate_limit_routes, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE
 
 
@@ -45,6 +45,23 @@ class TextStatsTest(unittest.TestCase):
         self.assertEqual(page_selection('owner:ai:0:9', 26), (0, 4, None))
         self.assertEqual(page_selection('owner:ai:99:25', 26), (3, 4, 25))
 
+    def test_quota_totals_shared_unknown_and_disabled(self):
+        def row(name,provider,model='m',state='configured',tokens=10):
+            return dict(name=name,provider=provider,model=model,state=state,tokens=tokens,attempts=2)
+        rows=[row('AetherComputee one','AetherComputee'),row('AetherComputee two','AetherComputee',state='unverified'),
+              row('Vaaya one','Vaaya'),row('Vaaya two','Vaaya'),
+              row('Munito DeepSeek V4.1 Flash 1017','Munito'),row('Munito Qwen4 35B-A3B','Munito',state='test'),
+              row('Groq 1','Groq','openai/gpt-oss-120b'),row('Groq 2','Groq','openai/gpt-oss-120b'),
+              row('Groq 1 ALLAM','Groq','allam-2-7b'),row('SandBase one','SandBase'),row('ModelScope DeepSeek','ModelScope',state='disabled'),
+              dict(row('Exa','Exa'),kind='external'),row('Local Qwen','Local Qwen',state='local')]
+        q=quota_summary(rows,{'limit':1_500_000,'used':1_000},{'Munito DeepSeek V4.1 Flash 1017':500},200)
+        self.assertEqual(len(q['pools']),4)
+        self.assertEqual(sum(p['limit'] for p in q['pools']),3_900_000)
+        self.assertEqual(sum(p['used'] for p in q['pools']),1720)
+        self.assertEqual([x['provider'] for x in q['unknown']],['Groq','SandBase','ModelScope'])
+        self.assertEqual(q['inactive'][0]['name'],'Munito Qwen4 35B-A3B')
+        self.assertEqual(next(p for p in q['pools'] if p['provider']=='Groq')['used'],20)
+        self.assertNotIn('Exa',str(q))
     def test_timeout_budget(self):
         self.assertEqual(NEW_TEXT_BUDGET_SIMPLE, 12)
         self.assertEqual(live_text_timeout(self.silvr, True, 12), 6)

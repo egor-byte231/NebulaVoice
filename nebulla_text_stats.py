@@ -1,8 +1,65 @@
 """Owner-only text API statistics; no credentials or provider response bodies."""
 import math
-from nebulla_text_providers import quota_description
+from nebulla_text_providers import quota_description, MUNITO_MODELS
 
 PAGE_SIZE = 8
+
+# Public free-tier figures; Groq keys can belong to the same organization.
+# Count one budget per model across keys unless independent limits are known.
+GROQ_FREE_DAILY = {'openai/gpt-oss-120b': 200_000, 'openai/gpt-oss-20b': 200_000,
+                   'qwen/qwen3.8-27b': 200_000}
+
+
+def quota_summary(rows, aether, munito_used, vaaya_used):
+    """Estimate currently configured capacity, never double-count shared pools.
+
+    Usage follows each provider's quota window when available, otherwise a
+    conservative estimate. The main UTC statistics remain a separate ledger.
+    """
+    pools = {}
+    unknown = {}
+    inactive = []
+    eligible = {'configured', 'paused', 'unverified'}
+
+    def describe(row):
+        return dict(name=row['name'],provider=row['provider'],state=row['state'],
+                    tokens=row['tokens'],attempts=row['attempts'])
+
+    for row in rows:
+        name, provider, state = row['name'], row['provider'], row['state']
+        if row.get('kind') == 'external' or state == 'local' or name == 'Local Qwen':
+            continue  # weather/search and local hardware are not text API token budgets
+        if name in MUNITO_MODELS:
+            identifier, limit = name, MUNITO_MODELS[name][1]
+            used = max(munito_used.get(name,0),row['tokens'])
+            label, basis = name.removeprefix('Munito '), 'UTC · облік з резервами'
+        elif provider == 'AetherComputee':
+            identifier, limit, used = provider, aether['limit'], aether['used']
+            label, basis = 'Спільна квота', 'IST · облік з резервами'
+        elif provider == 'Vaaya':
+            identifier, limit, used = provider, 200_000, vaaya_used
+            label, basis = 'Спільна квота', 'IST · верхня оцінка витрат'
+        elif provider == 'Groq' and row['model'] in GROQ_FREE_DAILY:
+            identifier, limit = 'Groq:'+row['model'], GROQ_FREE_DAILY[row['model']]
+            used = sum(r['tokens'] for r in rows if r['provider']=='Groq' and r['model']==row['model'])
+            label, basis = row['model'], 'UTC · оцінка, обидва ключі разом'
+        else:
+            reason = {'SandBase':'200 запитів/добу, не токени',
+                      'SilvR':'$3,50/добу, не токени',
+                      'Vireonix':'Погодинний ліміт, добовий не підтверджено'}.get(provider,'Добова квота токенів не підтверджена')
+            group = unknown.setdefault(provider,dict(provider=provider,reason=reason,tokens=0,attempts=0,routes=[]))
+            group['tokens']+=row['tokens'];group['attempts']+=row['attempts'];group['routes'].append(describe(row))
+            continue
+        if state not in eligible:
+            inactive.append(describe(row))
+            continue
+        pool = pools.setdefault(identifier,dict(provider=provider,label=label,limit=limit,used=used,
+                                                remaining=max(0,limit-used),basis=basis,ready=False,routes=[]))
+        pool['ready'] |= state=='configured'
+        pool['routes'].append(name)
+
+    return dict(pools=list(pools.values()),unknown=list(unknown.values()),inactive=inactive)
+
 
 
 def provider_name(name):
@@ -25,8 +82,8 @@ def model_stats(routes, usage, performance, last, config, cooldown, allowed, now
         tokens, attempts = usage.get(name, (0, 0))
         ok, errors, ms = performance.get(name, (0, 0, 0))
         measured = ok + errors
-        quota = 500000 if name.endswith(' ALLAM') else 200000 if name.startswith('Groq ') else None
-        quota_note = (f'{quota:,} ток./добу; залишок ≈ {max(0, quota-tokens):,}'.replace(',', ' ')
+        quota = GROQ_FREE_DAILY.get(model) if name.startswith('Groq ') else None
+        quota_note = (f'{quota:,} ток./добу на організацію (оцінка); спільний облік ключів у добовій таблиці'.replace(',', ' ')
                       if quota else quota_description(name) or
                       ('Погодинна квота; окремий звіт' if name == 'Vireonix' else
                        'Локальний резерв' if local else 'Невідомий'))

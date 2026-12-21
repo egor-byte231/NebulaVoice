@@ -152,8 +152,9 @@ is sent. Successful measured probes restore verified status.
 - Use an unfunded Free organization, with verified phone. Do not add credits:
   flex is a service tier, not a free-only billing switch.
 - Set `MUNITO_API_KEY` and `MUNITO_FREE_PLAN_CONFIRMED=1`; run
-  `/ai_diagnose munito` in the owner's private chat. Set
-  `MUNITO_USER_TRAFFIC=1` after confirming the plan and successful probes.
+  `/ai_diagnose munito` in the owner's private chat. The confirmed free plan is
+  enabled for public traffic by default; set `MUNITO_USER_TRAFFIC=1` if previously disabled.
+  Routes remain verification-gated. Set `MUNITO_USER_TRAFFIC=0` to opt out.
 - DeepSeek 1017: 2M/day, 200 RPM; Qwen4 35B-A3B: 4M/day, 150 RPM;
   Gemma 4 12B: 4M/day, 20 RPM; Inkling 2 Mini: 4M/day, 15 RPM;
   DeepSeek 1214: 4M/day, 2.5 RPM. Separate limits (18M theoretical total).

@@ -6,7 +6,7 @@ const start = source.indexOf('function renderTextAI(');
 const end = source.indexOf('function renderPage(', start);
 assert(start > 0 && end > start);
 class Element {
-  constructor(tag, cls, text) { this.tag=tag; this.cls=cls; this.text=text; this.children=[]; this.dataset={}; this.open=false; this.value=''; this.classList={add:()=>{},remove:()=>{}}; }
+  constructor(tag, cls, text) { this.tag=tag; this.cls=cls; this.text=text; this.children=[]; this.dataset={}; this.open=false; this.value=''; this.style={}; this.classList={add:()=>{},remove:()=>{}}; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children=nodes; }
   setAttribute(name,value) { this[name]=value; }
@@ -88,3 +88,18 @@ dialog.onclick({target:dialog});
 assert.equal(dialog.open,false);
 assert(!ctx.renderTextAI.closeMenu);
 console.log('Floating provider menu, search, filtering, refresh, dismissal and priority order passed');
+
+data.text_ai.daily_quota={pools:[{provider:'Vaaya',label:'Спільна квота',limit:200000,used:1000,remaining:199000,ready:true,basis:'IST'},{provider:'Groq',label:'gpt-oss',limit:200000,used:2000,remaining:198000,ready:false,basis:'UTC'}],unknown:[{provider:'SandBase',reason:'200 запитів/добу',tokens:100,attempts:5}],inactive:[{provider:'SilvR',name:'SilvR DeepSeek',state:'test'}]};
+const quotaPanel=renderPanel();
+const findCard=(p,title)=>content(p).children.find(n=>n.children?.some(c=>c.text===title));
+const budget=findCard(quotaPanel,'Добова квота токенів');
+assert.deepEqual(Array.from(budget.metrics,x=>Array.from(x)),[['Максимум ≈','400000'],['Витрачено / резерв ≈','3000'],['Залишок ≈','397000'],['Квота готових API ≈','200000']]);
+assert(findCard(quotaPanel,'API поза розрахунком').rows.some(r=>r[0].includes('SandBase')));
+assert(findCard(quotaPanel,'Вимкнені / лише тест'));
+const quotaTrigger=quotaPanel.children.find(n=>n.cls==='provider-nav').children[0];
+quotaTrigger.onclick();
+const quotaOptions=quotaPanel.children.find(n=>n.tag==='dialog').children[0].children.find(n=>n.cls==='provider-options');
+quotaOptions.children.find(n=>n.dataset.provider==='Vaaya').onclick();
+assert.equal(findCard(quotaPanel,'Добова квота токенів').metrics[0][1],'200000');
+assert(!findCard(quotaPanel,'API поза розрахунком'));
+console.log('Daily quota totals, unknown quota separation and provider filtering passed');

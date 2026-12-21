@@ -139,7 +139,7 @@ def user_traffic_allowed(name, env=None):
     if name.startswith("AetherComputee "):
         return env.get("AETHERCOMPUTEE_USER_TRAFFIC") == "1"
     if name in MUNITO_MODELS:
-        return env.get("MUNITO_USER_TRAFFIC") == "1"
+        return env.get("MUNITO_FREE_PLAN_CONFIRMED") == "1" and env.get("MUNITO_USER_TRAFFIC", "1") == "1"
     return True
 
 

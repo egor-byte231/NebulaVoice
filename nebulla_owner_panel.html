@@ -234,6 +234,32 @@ function renderTextAIContent(parent,data,scope,opened){
  const metrics=[['Спроби API',num(sum('attempts'))],['Токени',num(sum('tokens'))],['Успішні API',measured?num(sum('ok')):'—'],['Помилки API',measured?num(sum('errors')):'—']];
  metricGrid(total,metrics);
  if(!scope.priority)pairsTable(total,[['Моделей / маршрутів',num(models.length)],['Успішність виміряних API',measured?(100*sum('ok')/measured).toFixed(1)+'%':'—']]);
+ const quotas=stats.daily_quota;
+ if(quotas){
+  const pool=(quotas.pools||[]).filter(x=>scope.priority||x.provider===scope.selected);
+  const unknown=(quotas.unknown||[]).filter(x=>scope.priority||x.provider===scope.selected);
+  const inactive=(quotas.inactive||[]).filter(x=>scope.priority||x.provider===scope.selected);
+  const qsum=k=>pool.reduce((n,x)=>n+(x[k]||0),0);
+  const box=card(parent);box.append(el('h2','','Добова квота токенів'));
+  if(pool.length){
+   metricGrid(box,[['Максимум ≈',num(qsum('limit'))],['Витрачено / резерв ≈',num(qsum('used'))],['Залишок ≈',num(qsum('remaining'))],['Квота готових API ≈',num(pool.filter(x=>x.ready).reduce((n,x)=>n+x.limit,0))]]);
+   const bar=el('div','bar'),fill=el('span');fill.style.width=(qsum('limit')?Math.min(100,qsum('used')/qsum('limit')*100):0)+'%';bar.append(fill);box.append(bar);
+   const detail=el('details');detail.append(el('summary','','Розрахунок за квотами'));
+   statsTable(detail,['API / квота','Макс.','Витрачено ≈','Залишок ≈'],pool.map(x=>[(scope.priority?x.provider+' · ':'')+x.label+' · '+x.basis,num(x.limit),num(x.used),num(x.remaining)]));box.append(detail);
+   box.append(el('p','note','Суми за поточними вікнами провайдерів (UTC/IST), з резервами та оцінками. Спільні квоти враховані один раз. Groq — один ліміт на модель для обох ключів; Vaaya — консервативна оцінка за UTC-днями. Налаштовані, але неперевірені або призупинені API включені в потенційний максимум; доступність не гарантована.'));
+  }else box.append(el('p','note','Підтвердженої добової квоти токенів для активних маршрутів немає.'));
+  if(unknown.length){
+   const excluded=card(parent);excluded.append(el('h2','','API поза розрахунком'),el('p','note','Невідома добова квота токенів або ліміт вимірюється не токенами. Ці API залишаються в маршрутизації згідно з їхнім станом.'));
+   metricGrid(excluded,[['Токени за UTC',num(unknown.reduce((n,x)=>n+x.tokens,0))],['Спроби API',num(unknown.reduce((n,x)=>n+x.attempts,0))]]);
+   statsTable(excluded,['Провайдер / причина','Токени UTC'],unknown.map(x=>[x.provider+' · '+x.reason,num(x.tokens)]));
+  }
+  if(inactive.length){
+   const excluded=card(parent);excluded.append(el('h2','','Вимкнені / лише тест'));
+   pairsTable(excluded,inactive.map(x=>[x.name,states[x.state]||'—']));
+   excluded.append(el('p','note','Відомі квоти недоступних користувачам маршрутів не входять у максимум.'));
+  }
+ }
+
  const q=stats.aether_quota;
  if(q&&(scope.priority||scope.selected==='AetherComputee')){
   const a=card(parent);a.append(el('h2','','AetherComputee — спільна квота'),el('small','',q.day+' · IST'));

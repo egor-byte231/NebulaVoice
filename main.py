@@ -9,7 +9,7 @@ import nebulla_aether_quota as aether_quota
 import nebulla_munito_quota as munito_quota
 import nebulla_text_recovery as text_recovery
 import nebulla_testing_reminder as testing_reminder
-from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
+from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES, quota_summary
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown, DiagnosticProgress, diagnostic_progress_updates
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
 from pathlib import Path
@@ -6568,20 +6568,21 @@ async def text_recovery_once():
 
 
 async def text_recovery_monitor():
+    # Check immediately on startup, then follow persistent per-route backoff.
     while True:
-        await asyncio.sleep(30)
         try:
             await text_recovery_once()
         except Exception as exc:
             logging.warning('Text recovery monitor failed: %s',type(exc).__name__)
+        await asyncio.sleep(30)
 
 
 @dp.message(Command('ai_diagnose'),F.chat.type=='private',F.from_user.id==OWNER)
 async def text_diagnose(m:Message):
     parts=(m.text or '').split(maxsplit=1)
     scope_filter=parts[1].strip().casefold() if len(parts)>1 else ''
-    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce','aethercomputee','munito'}:
-        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway, airforce, aethercomputee або munito.')
+    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce','aethercomputee','munito','pending'}:
+        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway, airforce, aethercomputee, munito або pending (лише моделі, що потребують перевірки).')
     if text_diagnose_lock.locked():
         return await m.answer('⏳ Діагностика вже триває.')
     async with text_diagnose_lock:
@@ -6592,7 +6593,9 @@ async def text_diagnose(m:Message):
         for route in TEXT_ROUTES:
             name=route[0]
             if name not in ('Routeway','Airforce') and name not in NEW_ROUTE_NAMES: continue
-            if scope_filter and (('munito' if name in MUNITO_MODELS else provider_pace(name)[0].casefold())!=scope_filter): continue
+            if scope_filter=='pending':
+                if name not in NEW_ROUTE_NAMES or text_route_verified(name) or not user_traffic_allowed(name): continue
+            elif scope_filter and (('munito' if name in MUNITO_MODELS else provider_pace(name)[0].casefold())!=scope_filter): continue
             candidates.append(name)
             key,url,model=text_config(route)
             if not key or not url or not model or not url.startswith('https://'):
@@ -6600,6 +6603,8 @@ async def text_diagnose(m:Message):
                 disabled_names.append(name)
                 continue
             groups.setdefault(('Munito' if name in MUNITO_MODELS else provider_pace(name)[0],url),[]).append((name,key,url,model))
+        if not candidates:
+            return await m.answer('✅ Немає моделей, які потребують перевірки.')
         progress=DiagnosticProgress(candidates)
         for name in disabled_names:
             progress.set(name,'skipped','вимкнено / ключ відсутній')
@@ -7341,7 +7346,17 @@ async def owner_panel_action(action, payload=None):
         return view(*music_stats_view(action.rsplit(':',1)[-1]))
     if action=='owner:ai' or re.fullmatch(r'owner:ai:[0-9]+',action):
         data=view(text_report())
-        data['text_ai']={'day':text_day(),'models':text_model_stats(),'aether_quota':aether_quota.panel_snapshot(db)}
+        day=text_day()
+        models=text_model_stats()
+        aether=aether_quota.panel_snapshot(db)
+        # Vaaya's day starts at midnight India time. Until we have an
+        # exact IST ledger, include the overlapping UTC days conservatively.
+        now=datetime.datetime.now(datetime.timezone.utc)
+        ist=datetime.timezone(datetime.timedelta(hours=5,minutes=30))
+        start=now.astimezone(ist).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(datetime.timezone.utc).date().isoformat()
+        vaaya_used=db.execute("SELECT COALESCE(SUM(tokens),0) FROM text_usage WHERE day BETWEEN ? AND ? AND route LIKE 'Vaaya %'",(start,day)).fetchone()[0]
+        quotas=quota_summary(models,aether,{name:munito_quota.used(db,name) for name in MUNITO_MODELS},vaaya_used)
+        data['text_ai']={'day':day,'models':models,'aether_quota':aether,'daily_quota':quotas}
         return data
     if action=='owner:vireonix': return view(await vireonix_report())
     if action=='owner:questions':
