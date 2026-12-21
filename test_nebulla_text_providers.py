@@ -8,6 +8,7 @@ from nebulla_text_providers import (
     route_priority, provider_pace, rate_limit_routes, quota_description, LOW_REASONING_ROUTES,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation,
     AETHER_ROUTES, live_text_timeout, route_wait_skip, TEXT_PRIORITY_ORDER,
+    QUALITY_TEXT_PRIORITY_ORDER, FAST_TEXT_FIRST, text_route_profile,
 )
 
 
@@ -25,16 +26,41 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(len(routes), 36)
         self.assertEqual(len(set(ordered)), 36)
         self.assertEqual(tuple(ordered), TEXT_PRIORITY_ORDER)
-        self.assertEqual(ordered[:4], [
+        self.assertEqual(ordered[:5], [
+            "Munito DeepSeek V4.1 Flash 1017", "Vaaya DeepSeek V4 Flash",
+            "Munito Qwen4 35B-A3B", "Groq 1", "Groq 2",
+        ])
+        quality=[r[0] for r in sorted(reversed(routes),key=lambda r:route_priority(r,quality=True))]
+        self.assertEqual(tuple(quality),QUALITY_TEXT_PRIORITY_ORDER)
+        self.assertEqual(quality[:4], [
             "AetherComputee Claude Fable 5.2", "SilvR DeepSeek V4 Pro",
             "ModelScope DeepSeek V4 Pro", "Munito DeepSeek V4.1 Flash 1214",
         ])
+        self.assertEqual(set(quality),set(ordered))
         self.assertEqual(ordered[-9:], [
             "SenseNova", "Requesty", "Routeway", "DreamPrompting", "xKiro",
             "OpenRouter", "Vireonix", "Vikasit", "Airforce",
         ])
         self.assertEqual(len(set(route_priority(r) for r in routes)), 36)
         self.assertGreater(route_priority(("Unknown",)), route_priority(("Airforce",)))
+
+    def test_text_profile_and_actual_generation_order(self):
+        for question in ('Як справи?', 'Що таке рента?', 'Розкажи анекдот', 'привіт'):
+            self.assertEqual(text_route_profile(question),'fast')
+        for question in ('Порівняй ці моделі', 'Напиши код бота', 'Поясни детально',
+                         'Докажи теорему', 'Проаналізуй всі відповіді', 'a'*351, 'abc `'+'``'):
+            self.assertEqual(text_route_profile(question),'quality')
+        for flags in ({'history':True},{'web':True},{'media':True}):
+            self.assertEqual(text_route_profile('Що це?',**flags),'quality')
+        # Verify the actual generator uses the selected profile, not only the
+        # priority used in the owner panel.
+        main=ast.parse(Path(__file__).with_name('main.py').read_text())
+        fn=next(n for n in main.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='generate_text')
+        sorting=next(n for n in ast.walk(fn) if isinstance(n,ast.Assign) and ast.unparse(n)=="ordered = sorted(ordered, key=lambda r: route_priority(r, quality=profile == 'quality'))")
+        for profile,expected in [('fast',FAST_TEXT_FIRST[0]),('quality',QUALITY_TEXT_PRIORITY_ORDER[0])]:
+            scope={'ordered':[(n,) for n in reversed(TEXT_PRIORITY_ORDER)],'route_priority':route_priority,'profile':profile}
+            exec(compile(ast.Module(body=[sorting],type_ignores=[]),'<routing>','exec'),scope)
+            self.assertEqual(scope['ordered'][0][0],expected)
 
     def test_aether_owner_measured_priority_and_latency(self):
         expected=['Claude Fable 5.2','GLM 5.4','DeepSeek V4.1 Flash','MiMo 2.6 Flash','GLM 5.3 Flash']

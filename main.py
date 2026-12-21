@@ -1,6 +1,6 @@
 from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
-    user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
+    user_traffic_allowed, route_priority, text_route_profile, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, route_wait_skip, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation, MUNITO_MODELS)
 from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
@@ -6978,6 +6978,8 @@ def text_model_stats():
     budget=aether_quota.snapshot(db)
     frontier, requests=budget['frontier'],budget['frontier_requests']
     for row in rows:
+        if row.get('priority') is not None:
+            row['quality_priority']=route_priority((row['name'],),quality=True)+1
         if row['name'] in MUNITO_MODELS:
             name=row['name']
             used=munito_quota.used(db,name)
@@ -8653,6 +8655,7 @@ def text_diag_page(number,d,page,total):
         status=str(a.get('status','—'))
         output=a.get('output_tokens')
         lines.append(f'\n{i+1}. {model}\nСтан: {status}\nТокени генерації: {output if output is not None else "—"}')
+        if a.get('elapsed_seconds') is not None: lines.append(f"Час API: {a['elapsed_seconds']:.2f} с")
         buttons.append([InlineKeyboardButton(text=f'{i+1}. {model}'[:60],callback_data=f'tdiag:d:{number}:{i}')])
     nav=[]
     if page: nav.append(InlineKeyboardButton(text='⬅️',callback_data=f'tdiag:p:{number}:{page-1}'))
@@ -9147,7 +9150,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     # Group rollout excludes routes whose free terms or reliability are not established.
     routes=[r for r in TEXT_ROUTES if user_traffic_allowed(r[0]) and (r[0]!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1')]
     ordered=text_api_order(routes,m.message_id)
-    ordered=sorted(ordered,key=route_priority)
+    profile=text_route_profile(question,history=history_request or forced_history,web=bool(web_results),media=bool(reply_media_type(reply)))
+    diagnostic['route_profile']=profile
+    ordered=sorted(ordered,key=lambda r:route_priority(r,quality=profile=='quality'))
     drafts_received=0
     new_api_seconds=0.0
     new_api_budget=NEW_TEXT_BUDGET_SIMPLE if simple else NEW_TEXT_BUDGET_NORMAL
@@ -9279,7 +9284,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             logging.warning('Text AI %s: %s',name,type(e).__name__)
             continue
         finally:
-            if name in NEW_ROUTE_NAMES: new_api_seconds+=time.monotonic()-api_started
+            api_elapsed=time.monotonic()-api_started
+            attempt['elapsed_seconds']=round(api_elapsed,3)
+            if name in NEW_ROUTE_NAMES: new_api_seconds+=api_elapsed
         if icebreaker and re.search(r'(?i)\b(?:вста(?:ти|в|ла|ли|не|нуть)|встала?\s+б|встали\s+б|встать|встал[аи]?(?:\s+бы)?|прокину(?:тися|вся|лася)|проснуться)\s+(?:спати|спать|заснути|уснуть)\b',answer):
             attempt['status']='rejected: contradictory action'
             continue

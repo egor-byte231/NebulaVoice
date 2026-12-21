@@ -171,3 +171,14 @@ is sent. Successful measured probes restore verified status.
   Upstream quota/capacity always takes precedence; no rollover or paid fallback.
 - Preview models can change; free traffic has low priority (429/503 possible).
 - Existing provider routing remains as backup.
+
+### Fast and quality routing
+
+Ordinary text requests now try Munito DeepSeek V4.1 Flash 1017, Vaaya
+DeepSeek V4 Flash, Munito Qwen4 35B-A3B, Groq 1 (GPT-OSS 120B), then
+Groq 2 (GPT-OSS 120B), followed by the remaining existing routes.
+A local heuristic selects the original capability-first order for
+long, explicitly analytical, chat-history, media, or web-grounded requests.
+No extra classifier API calls or changes to quotas are introduced. The
+owner panel lists ordinary priority and shows complex priority in model
+details; request diagnostics record the routing profile and API attempt times.

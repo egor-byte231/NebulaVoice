@@ -1,5 +1,6 @@
 """Free-only text routes; credentials and user-traffic permission are explicit."""
 import os
+import re
 
 VAAYA_URL = "https://vaaya.ai/api/llm/v1/chat/completions"
 SANDBASE_URL = "https://api.sandbase.ai/v1/chat/completions"
@@ -40,7 +41,7 @@ NEW_TEXT_ROUTES = [
 NEW_ROUTE_NAMES = frozenset(route[0] for route in NEW_TEXT_ROUTES)
 # Capability-first priority (approximate, not measured provider speed). The final nine
 # external providers are deliberately kept behind every other configured API.
-TEXT_PRIORITY_ORDER = (
+QUALITY_TEXT_PRIORITY_ORDER = (
     "AetherComputee Claude Fable 5.2",
     "SilvR DeepSeek V4 Pro",
     "ModelScope DeepSeek V4 Pro",
@@ -78,7 +79,36 @@ TEXT_PRIORITY_ORDER = (
     "Vikasit",
     "Airforce",
 )
+# Ordinary chats favor the five routes measured to be consistently fast.
+# Keep the original capability order for complex requests and remaining reserves.
+FAST_TEXT_FIRST = (
+    "Munito DeepSeek V4.1 Flash 1017",
+    "Vaaya DeepSeek V4 Flash",
+    "Munito Qwen4 35B-A3B",
+    "Groq 1",
+    "Groq 2",
+)
+TEXT_PRIORITY_ORDER = FAST_TEXT_FIRST + tuple(n for n in QUALITY_TEXT_PRIORITY_ORDER if n not in FAST_TEXT_FIRST)
 PRIORITY = {name: index for index, name in enumerate(TEXT_PRIORITY_ORDER)}
+QUALITY_PRIORITY = {name: index for index, name in enumerate(QUALITY_TEXT_PRIORITY_ORDER)}
+
+# Cheap local routing heuristic; no additional LLM round trip.
+_COMPLEX_REQUEST = re.compile(
+    r"(?i)\b(?:проаналіз\w*|анализ\w*|порівн\w*|сравн\w*|"
+    r"обґрунту\w*|обосну\w*|доведи|докажи|доказ\w*|"
+    r"детальн\w*|докладн\w*|подробн\w*|покроков\w*|пошагов\w*|"
+    r"розраху\w*|рассчита\w*|обчисл\w*|вычисл\w*|"
+    r"програмув\w*|программир\w*|код\w*|алгоритм\w*|"
+    r"математ\w*|рівнян\w*|уравнен\w*|юридич\w*|юридическ\w*|"
+    r"analyse|analyze|compare|prove|calculate|step.by.step|debug|algorithm|programming)\b"
+)
+
+def text_route_profile(question, *, history=False, web=False, media=False):
+    """Choose routing independently of the prompt's answer length/style."""
+    q = (question or '').strip()
+    if history or web or media or len(q)>350 or len(q.split())>55 or '```' in q or _COMPLEX_REQUEST.search(q):
+        return "quality"
+    return "fast"
 LOW_REASONING_ROUTES = frozenset({
     "SandBase GLM 5.3 Flash", "SandBase DeepSeek V4.1 Flash 1214",
     "SilvR DeepSeek V4 Pro", "ModelScope DeepSeek V4 Pro", "Vaaya DeepSeek V4 Flash",
@@ -147,10 +177,11 @@ def user_traffic_allowed(name, env=None):
     return True
 
 
-def route_priority(route):
+def route_priority(route, *, quality=False):
     # Unknown or synthetic test-only routes cannot outrank configured APIs.
     # Local Qwen remains the separate final emergency fallback.
-    return PRIORITY.get(route[0], len(PRIORITY))
+    ranks = QUALITY_PRIORITY if quality else PRIORITY
+    return ranks.get(route[0], len(ranks))
 
 
 def provider_pace(name):

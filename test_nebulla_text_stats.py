@@ -39,6 +39,12 @@ class TextStatsTest(unittest.TestCase):
         self.assertIsNone(self.by_name['Local Qwen']['errors'])
         self.assertIn(('Помилки API', '—'), model_pairs(self.by_name['Local Qwen']))
 
+    def test_two_priorities_in_details(self):
+        row=dict(self.by_name[self.glm],priority=12,quality_priority=5)
+        pairs=model_pairs(row)
+        self.assertIn(('Пріоритет звичайних запитів','12'),pairs)
+        self.assertIn(('Пріоритет складних запитів','5'),pairs)
+
     def test_page_selection(self):
         self.assertEqual(page_selection('owner:ai', 26), (0, 4, None))
         self.assertEqual(page_selection('owner:ai:0:3', 26), (0, 4, 3))

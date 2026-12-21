@@ -23,7 +23,7 @@ const ctx={el,add,root:{querySelectorAll:()=>[]},card:(p)=>{const x=el('section'
 vm.createContext(ctx);
 vm.runInContext(source.slice(start,end),ctx);
 const names=['SandBase GLM 5.3 Flash','SilvR DeepSeek V4 Pro','SandBase DeepSeek V4.1 Flash 1214','Vaaya DeepSeek V4 Flash','Groq 1'];
-const data={text_ai:{day:'2026-12-20',models:names.map(name=>({name,model:'test',state:'configured',attempts:2,tokens:100,ok:1,errors:1,rate:50,latency:200,last:'HTTP 404',quota:'free'}))}};
+const data={text_ai:{day:'2026-12-20',models:names.map((name,i)=>({name,priority:i+1,quality_priority:5-i,model:'test',state:'configured',attempts:2,tokens:100,ok:1,errors:1,rate:50,latency:200,last:'HTTP 404',quota:'free'}))}};
 data.text_ai.models.push({name:'Exa',model:'Вебпошук',kind:'external',state:'configured',attempts:3,tokens:0,ok:2,errors:1,rate:67,latency:125,monthly_attempts:15,total_attempts:27,quota:'Квота акаунта'});
 names.push('Exa');
 const renderPanel=()=>{const p=el('div');ctx.renderTextAI(p,data);return p};
@@ -33,6 +33,8 @@ let rows=render();
 assert.deepEqual(rows.map(r=>r.dataset.textModel),names);
 assert(rows.every(r=>r.tag==='details'&&!r.open&&r.children[0].tag==='summary'));
 assert(rows[0].children[1].pairs.some(([k,v])=>k==='Останній результат'&&v==='HTTP 404'));
+assert(rows[0].children[1].pairs.some(([k,v])=>k==='Пріоритет звичайних запитів'&&v==='1'));
+assert(rows[0].children[1].pairs.some(([k,v])=>k==='Пріоритет складних запитів'&&v==='5'));
 assert(rows[5].children[1].pairs.some(([k,v])=>k==='Запитів за місяць'&&v==='15'));
 assert(rows[5].children[1].pairs.some(([k,v])=>k==='Усього після оновлення'&&v==='27'));
 assert(!rows[5].children[1].pairs.some(([k])=>k==='Токени'));
