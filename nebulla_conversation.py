@@ -8,7 +8,7 @@ import re
 _END = r"[\s.!?…(),😂🤣🙂😅😏🙃😭]*"
 _LAUGH = re.compile(r"(?:[хh][аaхhвvпp]{2,}|[апaрp][хh][ахвпaхhvp]{1,}|[😂🤣]+|(?:x+d+|лол+|кек+|lmao|rofl|ахах+))" + _END, re.I)
 _REACTION = re.compile(
-    r"(?:ага+|угу+|ок(?:ей)?|okay|ясно|понятно|поняв|поняла|понял|зрозумів|зрозуміла|"
+    r"(?:(?:а|та|ну)\s+)?(?:ага+|угу+|ок(?:ей)?|okay|ясно|понятно|норм(?:ально)?|все ок|все добре|добре|нормально|поняв|поняла|понял|зрозумів|зрозуміла|"
     r"ого+|йой|жесть|капець|піздець|пиздец|пхпх|хз|не знаю|ну і шо|ну и что|"
     r"так і є|це точно|база|жиза|факт|буває|бывает|та ну|серйозно|серьезно|"
     r"а ти|а ты|і шо|и что|сам такий|сам такой|"
@@ -51,7 +51,7 @@ def conversational_intent(question):
         return "banter"
     if _GREETING.fullmatch(text):
         return "greeting"
-    if _CHECKIN.fullmatch(text):
+    if _CHECKIN.fullmatch(text) or re.fullmatch(r"(?:та\s+)?(?:норм(?:ально)?|добре|хорошо|все ок)[,\s]+а\s+(?:ти|ты|твій|твоя|твой|твои|твої)(?: день| справи| дела)?"+_END,text):
         return "checkin"
     if _CLARIFICATION.fullmatch(text):
         return "clarification"
@@ -67,7 +67,7 @@ SOCIAL_STYLE = (
     "Можна розмовні «ну», «та», «шо», «ага», дужку або емодзі, але не в кожній репліці. "
     "Дружній підкол і самоіронія доречні; на реальну агресію реагуй спокійно, "
     "не принижуй людей, не погрожуй покаранням і не приписуй собі прав чи дій. "
-    "Не вигадуй подій, учасників, власний людський досвід. Серйозні питання не перетворюй на жарти. "
+    "Не вигадуй подій, учасників, власний людський досвід: ти не кодив, не працював над проєктом, не мав власного дня. Серйозні питання не перетворюй на жарти. Не веди інтерв’ю: зазвичай закінчуй твердженням, а не запитанням. Не повторюй запитання, на яке вже відповіли. "
     "Поточна репліка має пріоритет: вона може змінити тему або не бути відповіддю на попереднє питання. "
     "Не вигадуй конкретику з ширшої теми. Якщо ти неправильно зрозумів людину, визнай це й виправся."
 )
@@ -139,7 +139,7 @@ def clean_social_reply(answer, question, intent):
             tail = text[match.end():]
             text = tail.lstrip(" ,!.?…:;—–)👋😊🙂💜\n\t")
     text = _SUPPORT_TAIL.sub("",text).strip()
-    if intent == "checkin" and _CHECKIN_BOILERPLATE.fullmatch(text):
+    if intent == "checkin" and (_CHECKIN_BOILERPLATE.fullmatch(text) or _INVENTED_ACTIVITY.search(text)):
         return ""
     return text
 
@@ -155,9 +155,47 @@ def checkin_fallback(question, seed=0):
     elif re.search(r"де ти|где ты|ти тут|ты тут|зв[’']язку|связи",q):
         answers=("Тут я)","На связи.","Никуда не делся)") if ru else ("Тут я)","На зв’язку.","Нікуди не подівся)")
     else:
-        answers=("Всё нормально)","На связи, всё ок.","Нормально, а ты?") if ru else ("Все нормально)","На зв’язку, все ок.","Нормально, а ти?")
+        answers=("Всё нормально)","На связи, всё ок.","Да всё хорошо)") if ru else ("Все нормально)","На зв’язку, все ок.","Та все добре)")
     return answers[seed % len(answers)]
 
+
+
+# Only for short social turns; never remove a necessary clarification or
+# questions explicitly requested by the user.
+_INVENTED_ACTIVITY = re.compile(r"кодува|кодил|писа[вл]а? (?:код|програм)|працюва[вл]а? над|работа[л]а? над|працюю над|работаю над|нов(?:ий|ый|им|ому) про[єе]кт|пив каву|пила каву|пил кофе|гуля[вл]а?|спа[вл]а?|дивився фільм|смотрел фильм|день летить|день летит", re.I)
+_ACK = re.compile(r"(?:(?:а|та|ну)\s+)?(?:ясно|понятно|зрозумів|зрозуміла|понял|поняла|ага|угу|ок(?:ей)?|норм(?:ально)?|все ок|добре|все добре|так|дякую|спасибо|спс)"+_END,re.I)
+
+def acknowledgment_reply(question, seed=0):
+    if not _ACK.fullmatch(question.strip()):
+        return None
+    if re.search(r"дякую|спасибо|спс",question,re.I):
+        options=("Та нема за що)","Будь ласка)") if "дякую" in question.casefold() else ("Не за что)","Пожалуйста)")
+    elif re.search(r"норм|добре|все ок",question,re.I):
+        options=("От і добре)","Ну й чудово)","Головне, що все ок)")
+    else:
+        options=("Ага)","От і все)","Добре)")
+    return options[seed % len(options)]
+
+def optional_followup(question, intent, previous_answer, seed=0):
+    if intent in ("reaction","laughter","greeting","banter") or "?" in (previous_answer or ""):
+        return False
+    return intent == "checkin" and seed % 4 == 0
+
+def trim_social_question(answer, question, intent, previous_answer="", seed=0):
+    if not intent or intent == "clarification" or optional_followup(question,intent,previous_answer,seed):
+        return answer
+    # Strip a final independent question, leaving the actual answer intact.
+    text = re.sub(r"(?<=[.!…)]|,)(?:\s+|$)[^.!?…\n]+[?？][)🙂😊😅\s]*$", "", answer).strip(" ,")
+    if text == answer and intent in ("checkin","reaction","laughter","banter"):
+        text = re.sub(r"(?:\s+|^)(?:а (?:ти|ты|в тебе|у тебя)|як (?:твої справи|твій день(?: проходить)?)|чим зайнятий|чем занят)[?？][)🙂😊\s]*$", "", text, flags=re.I).strip(" ,")
+    return text if text else (checkin_fallback(question,seed) or acknowledgment_reply(question,seed) or answer)
+
+def correct_invented_activity(question, previous_answer):
+    if not _INVENTED_ACTIVITY.search(previous_answer or ""):
+        return None
+    if re.search(r"(?i)(?:що|шо|что|як|как|чому|почему).*(?:кодува|кодил|про[єе]кт|працюва|работа)|(?:що|шо|что) (?:це |это )?(?:значить|значит)|(?:що|шо|что) ти (?:робив|робила)", question):
+        return "Невдало висловилась. Насправді нічого не кодую й не працюю над проєктом — просто спілкуюся з тобою)"
+    return None
 
 # Prefer the reply chain over unrelated group history. Without a reply, only
 # explicitly referential private follow-ups use recent completed bot turns.
