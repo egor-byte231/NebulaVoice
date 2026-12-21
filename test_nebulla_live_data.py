@@ -1,12 +1,13 @@
 import ast
 import os
+import sqlite3
 import re
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
 from nebulla_live_data import (WeatherRequest, WEATHER_SOURCE, WEATHER_ASK_CITY, WEATHER_URL, SEARCH_URL, EXA_URL, SERPER_URL,
-    weather_request, should_search, LiveData, LiveUnavailable, format_weather, search_context, search_sources, search_fallback)
+    weather_request, should_search, LiveData, LiveUnavailable, format_weather, search_context, search_sources, search_fallback, clean_search_reply, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city)
 
 WEATHER = {
     'location': {'name':'Krakow','country':'Poland'},
@@ -24,6 +25,7 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(weather_request('Температура завтра?',previous),WeatherRequest('Warsaw, Poland','tomorrow'))
         self.assertEqual(weather_request('А в Кракові?', 'Погода залежить від міста.'),WeatherRequest('Krakow, Poland'))
         self.assertEqual(weather_request('Краків',WEATHER_ASK_CITY),WeatherRequest('Krakow, Poland'))
+        self.assertIsNone(weather_request('Привіт',WEATHER_ASK_CITY))
         self.assertEqual(weather_request('Погода на завтра'),WeatherRequest('','tomorrow'))
         self.assertEqual(weather_request('Погода у Києві на 5 днів'),WeatherRequest('Kyiv, Ukraine','unsupported'))
         self.assertEqual(weather_request('погода в мене'),WeatherRequest(''))
@@ -37,12 +39,14 @@ class IntentTests(unittest.TestCase):
             self.assertTrue(should_search(q),q)
     def test_format_uses_actual_data(self):
         today=format_weather(WEATHER,'today')
-        self.assertIn('-2.5 °C',today)
+        self.assertIn('-2,5 °C',today)
         self.assertIn('1019 гПа',today)
-        self.assertIn('2026-12-21 00:15',today)
-        self.assertIn(WEATHER_SOURCE,today)
+        self.assertNotIn('2026-12-21 00:15',today)
+        self.assertNotIn(WEATHER_SOURCE,today)
+        self.assertIn('У Кракові зараз',today)
+        self.assertNotIn('https://',today)
         tomorrow=format_weather(WEATHER,'tomorrow')
-        self.assertIn('2026-12-22',tomorrow)
+        self.assertIn('завтра буде',tomorrow)
         self.assertNotIn('Зараз:',tomorrow)
         self.assertNotIn('2026-12-23',tomorrow)
     def test_wiring(self):
@@ -52,17 +56,55 @@ class IntentTests(unittest.TestCase):
         self.assertLess(handler.index('weather_request(question'),handler.index('await classify_history'))
         self.assertLess(generate.index('await live_data.weather(weather)'),generate.index('for route in ordered'))
         self.assertLess(generate.index('await live_data.search(question)'),generate.index('for route in ordered'))
-        self.assertIn('search_sources(web_results)',generate)
-        self.assertIn('search_fallback(web_results)',generate)
+        self.assertIn('clean_search_reply(answer, web_results, question)',generate)
+        self.assertNotIn('search_sources(web_results)',generate)
+        self.assertIn('search_fallback(web_results, question)',generate)
         self.assertIn('Не буду видавати неперевірені дані за факти',generate)
 
+class NewBehaviorTests(unittest.TestCase):
+    def test_weather_metadata_and_followup(self):
+        db=sqlite3.connect(':memory:')
+        live_schema(db)
+        db.execute('CREATE TABLE text_dialogue_turns (chat INTEGER,message_id INTEGER,answer TEXT)')
+        db.execute("INSERT INTO text_dialogue_turns VALUES (1,5,'погода')")
+        db.execute("INSERT INTO weather_dialogue VALUES (1,5,'Krakow, Poland')")
+        self.assertEqual(weather_city(db,1,5),'Krakow, Poland')
+        self.assertEqual(weather_request('А завтра?','У Кракові зараз тепло.',recent_weather_city(db,1,6)),WeatherRequest('Krakow, Poland','tomorrow'))
+        db.execute("INSERT INTO text_dialogue_turns VALUES (1,6,'Привіт')")
+        self.assertEqual(recent_weather_city(db,1,7),'')
+    def test_owner_counter(self):
+        db=sqlite3.connect(':memory:')
+        live_schema(db)
+        record_live_attempt(db,'Exa','ok',120,'2026-12-21')
+        record_live_attempt(db,'Exa','http_429',800,'2026-12-21')
+        record_live_attempt(db,'Exa','ok',50,'2026-11-30')
+        rows={r['name']:r for r in live_api_rows(db,'2026-12-21',{'EXA_API_KEY':'secret'})}
+        self.assertEqual(len(rows),4)
+        self.assertEqual((rows['Exa']['attempts'],rows['Exa']['ok'],rows['Exa']['errors'],rows['Exa']['monthly_attempts'],rows['Exa']['total_attempts'],rows['Exa']['latency']),(2,1,1,2,3,120))
+        self.assertEqual(rows['Exa']['state'],'configured')
+        self.assertEqual(rows['Serper']['state'],'disabled')
+        self.assertNotIn('secret',str(rows))
+    def test_source_free_search(self):
+        results=[dict(title='Title',url='https://example.com',content='Fact')]
+        self.assertEqual(clean_search_reply('Факт [1].\nДжерела: https://example.com',results),'Факт.')
+        self.assertIn('https://example.com',clean_search_reply('Ось що знайшла.',results,'Дай посилання'))
+
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_calls_not_cache_hits_metered(self):
+        events=[]
+        live=LiveData(AsyncMock(return_value=WEATHER),on_event=lambda *event:events.append(event))
+        with patch.dict(os.environ,{'WEATHERAPI_KEY':'fake'},clear=True):
+            await live.weather(WeatherRequest('Krakow, Poland'))
+            await live.weather(WeatherRequest('Krakow, Poland','tomorrow'))
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0][:2],('WeatherAPI.com','ok'))
+
     async def test_generate_text_weather_skips_model_and_quota(self):
         # Execute the actual function's weather branch without importing the bot.
         tree=ast.parse(Path(__file__).with_name('main.py').read_text())
         generator=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='generate_text')
         deliver=AsyncMock()
-        weather=AsyncMock(return_value='Погода: Krakow, Poland\n'+WEATHER_SOURCE)
+        weather=AsyncMock(return_value='У Кракові зараз прохолодно.')
         scope={'re':re,'compact_dialogue':str,'bot':SimpleNamespace(id=1),
                'reply_media_type':lambda reply:None,'weather_request':weather_request,
                'live_data':SimpleNamespace(weather=weather),'LiveUnavailable':LiveUnavailable,
@@ -74,7 +116,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         weather.assert_awaited_once_with(WeatherRequest('Krakow, Poland'))
         self.assertEqual(diag['user_tokens'],0)
         deliver.assert_awaited_once()
-        self.assertIn(WEATHER_SOURCE,deliver.call_args.args[2])
+        self.assertNotIn(WEATHER_SOURCE,deliver.call_args.args[2])
+        self.assertEqual(diag['weather_city'],'Krakow, Poland')
 
     async def test_weather_direct_cached(self):
         request=AsyncMock(return_value=WEATHER)
@@ -82,7 +125,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{'WEATHERAPI_KEY':'fake'},clear=True):
             a=await live.weather(WeatherRequest('Krakow, Poland'))
             b=await live.weather(WeatherRequest('Krakow, Poland','tomorrow'))
-            self.assertIn('-2.5 °C',a);self.assertIn('2026-12-22',b)
+            self.assertIn('-2,5 °C',a);self.assertIn('завтра буде',b)
             self.assertEqual(request.await_count,1)
             self.assertEqual(request.call_args.args,('GET',WEATHER_URL))
             self.assertEqual(request.call_args.kwargs['params']['days'],3)
@@ -106,7 +149,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.call_args.kwargs['payload']['query'],'Пошукай новини')
         self.assertEqual(request.call_args.kwargs['payload']['search_depth'],'basic')
         self.assertFalse(request.call_args.kwargs['payload']['include_raw_content'])
-        self.assertIn('[1]',search_context(out));self.assertIn(out[-1]['url'],search_fallback(out))
+        self.assertIn('[1]',search_context(out));self.assertNotIn(out[-1]['url'],search_fallback(out))
+        self.assertIn(out[0]['url'],search_fallback(out,'дай посилання'))
     async def test_exa_recurring_free_route(self):
         response={'results':[{'title':'News','url':'https://example.com/news','highlights':['Current evidence','second excerpt']}]}
         request=AsyncMock(return_value=response)
