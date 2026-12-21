@@ -363,5 +363,103 @@ class GroupHistoryAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(123,old_members)
         self.assertIsNone(legacy_history_identity("Fake [ID:456]: X [ID:123]: hello"))
 
+class ReplyGreetingRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def test_existing_trigger_settings_migrate_and_explicit_disable_persists(self):
+        from nebulla_conversation import ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
+        with sqlite3.connect(':memory:') as db:
+            db.execute("CREATE TABLE text_trigger_settings (chat INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(chat,kind))")
+            db.executemany("INSERT INTO text_trigger_settings VALUES (?,?)", [(-1,'voice'),(-1,'reply')])
+            ensure_ai_trigger_schema(db)
+            self.assertTrue(dialogue_trigger_enabled(db,-1,'voice'))
+            self.assertTrue(dialogue_trigger_enabled(db,-1,'reply'))
+            self.assertTrue(dialogue_trigger_enabled(db,-2,'reply'))
+            self.assertFalse(dialogue_trigger_enabled(db,-2,'voice'))
+            set_dialogue_trigger(db,-2,'reply',False)
+            set_dialogue_trigger(db,-2,'voice',True)
+            set_dialogue_trigger(db,-1,'voice',False)
+            ensure_ai_trigger_schema(db)
+            self.assertFalse(dialogue_trigger_enabled(db,-2,'reply'))
+            self.assertTrue(dialogue_trigger_enabled(db,-2,'voice'))
+            self.assertFalse(dialogue_trigger_enabled(db,-1,'voice'))
+            set_dialogue_trigger(db,-2,'reply',True)
+            self.assertTrue(dialogue_trigger_enabled(db,-2,'reply'))
+
+    def test_actual_rp_filter_preserves_human_and_explicit_rp(self):
+        import re
+        from types import SimpleNamespace
+        from nebulla_conversation import rp_greeting_is_addressed_to_bot
+        tree=ast.parse(Path(__file__).with_name('nebulla_rp.py').read_text())
+        matches=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='matches')
+        scope=dict(PATTERN=re.compile(r'^(привіт|привет|добрий ранок|добраніч|обійняти)(?:\s+(@[A-Za-z0-9_]{5,32}))?$',re.I),
+                   CONTROL={'!рп'},rp_greeting_is_addressed_to_bot=rp_greeting_is_addressed_to_bot)
+        exec(compile(ast.Module(body=[matches],type_ignores=[]),'nebulla_rp.py','exec'),scope)
+        for text,reply_to,expected in [
+            ('Привіт',1,False),('Привет',1,False),('Добрий ранок',1,False),('Добраніч',1,False),
+            ('Привіт @Nebulavcbot',None,False),('Привіт @Nebulavcbot',2,False),
+            ('Привіт',2,True),('Привіт @Someone',1,True),('!привіт',1,True),
+            ('Обійняти',1,True),('Привіт',None,False),('Як справи?',1,False),
+        ]:
+            with self.subTest(text=text,reply_to=reply_to):
+                reply=SimpleNamespace(from_user=SimpleNamespace(id=reply_to)) if reply_to else None
+                msg=SimpleNamespace(text=text,from_user=SimpleNamespace(id=5,is_bot=False),sender_chat=None,
+                                    bot=SimpleNamespace(id=1),reply_to_message=reply)
+                self.assertEqual(scope['matches'](msg),expected)
+
+    async def test_real_handler_allows_text_replies_to_service_messages(self):
+        import re
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock, AsyncMock
+        from nebulla_conversation import (ensure_ai_trigger_schema, dialogue_trigger_enabled,
+            set_dialogue_trigger, should_end_dialogue, clarification_candidate)
+        class ReachedAI(Exception):
+            pass
+        tree=ast.parse(Path(__file__).with_name('main.py').read_text())
+        handler=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='handle_ai_text')
+        settings_db=sqlite3.connect(':memory:')
+        self.addCleanup(settings_db.close)
+        ensure_ai_trigger_schema(settings_db)
+        db=Mock()
+        db.execute.return_value.fetchone.side_effect=lambda *a: None
+        scope=dict(re=re,time=time,group_chat_sender=lambda m:False,bot=SimpleNamespace(id=1),
+                   ai_followup_get=lambda *a:None,is_mafia_message=lambda *a:False,
+                   icebreaker_schema=lambda:None,db=db,group_enabled=lambda *a:True,
+                   ai_personal_optout=AsyncMock(return_value=False),ai_settings_request=AsyncMock(return_value=False),
+                   ai_trigger_enabled=lambda *a:dialogue_trigger_enabled(settings_db,*a),
+                   reply_media_type=lambda r:None,should_end_dialogue=should_end_dialogue,
+                   conversational_intent=conversational_intent,clarification_candidate=clarification_candidate,
+                   dialogue_context_policy=dialogue_context_policy,explicit_group_history=lambda q:False,
+                   ukrainian_word_feedback=lambda q:False,overview_add=Mock(side_effect=ReachedAI))
+        scope['recent_private_last_answer']=lambda *a:''
+        exec(compile(ast.Module(body=[handler],type_ignores=[]),'main.py','exec'),scope)
+        for text,prior,reply_to,group,allowed in [
+            ('Як справи?','Учасник тепер у муті на 5 хвилин.',1,True,True),
+            ('Привіт','Учасник тепер у муті на 5 хвилин.',1,True,True),
+            ('Як справи?','🏆 Топ активних користувачів за сьогодні',1,True,True),
+            ('Як справи?','Привіт',2,True,False),
+            ('Привіт',None,None,True,False),
+            ('Ага','Учасник тепер у муті на 5 хвилин.',1,True,False),
+            ('Привіт',None,None,False,True),
+            ('Небулла, привіт',None,None,True,True),
+            ('Привіт @Nebulavcbot',None,None,True,True),
+        ]:
+            with self.subTest(text=text,reply_to=reply_to,group=group):
+                reply=SimpleNamespace(from_user=SimpleNamespace(id=reply_to),text=prior,caption=None,message_id=7,audio=None) if reply_to else None
+                msg=SimpleNamespace(from_user=SimpleNamespace(id=5,is_bot=False),sender_chat=None,
+                    chat=SimpleNamespace(id=-3 if group else 3,type='group' if group else 'private'),
+                    reply_to_message=reply,voice=None,video_note=None,audio=None,reply=AsyncMock(),message_id=9)
+                if allowed:
+                    with self.assertRaises(ReachedAI):
+                        await scope['handle_ai_text'](msg,text)
+                else:
+                    await scope['handle_ai_text'](msg,text)
+        set_dialogue_trigger(settings_db,-3,'reply',False)
+        msg=SimpleNamespace(from_user=SimpleNamespace(id=5,is_bot=False),sender_chat=None,
+            chat=SimpleNamespace(id=-3,type='group'),voice=None,video_note=None,audio=None,reply=AsyncMock(),
+            reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=1),text='Мут на 5 хвилин',caption=None,message_id=7,audio=None))
+        await scope['handle_ai_text'](msg,'Як справи?')
+        scope['group_enabled']=lambda *a:False
+        await scope['handle_ai_text'](msg,'Небулла привіт')
+
 if __name__=="__main__":
     unittest.main()
