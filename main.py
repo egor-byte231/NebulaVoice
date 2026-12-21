@@ -8,6 +8,7 @@ from nebulla_live_data import live_data, weather_request, should_search, LiveUna
 import nebulla_aether_quota as aether_quota
 import nebulla_munito_quota as munito_quota
 import nebulla_text_recovery as text_recovery
+import nebulla_testing_reminder as testing_reminder
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown, DiagnosticProgress, diagnostic_progress_updates
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
@@ -4589,6 +4590,81 @@ def testing_enabled():
     db.commit()
     return bool(db.execute('SELECT enabled FROM testing_mode WHERE id=1').fetchone()[0])
 
+def set_testing_mode(on):
+    global audio_load_wait, load_count_wait
+    audio_load_wait=None
+    load_count_wait=False
+    testing_reminder.set_enabled(db,on)
+
+
+def testing_reminder_keyboard(session):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='⏹ Вимкнути режим тестування',callback_data=f'testrem:{session}:off')],
+        [InlineKeyboardButton(text='⏰ Нагадати через…',callback_data=f'testrem:{session}:snooze')],
+        [InlineKeyboardButton(text='🔕 Не нагадувати',callback_data=f'testrem:{session}:mute')],
+    ])
+
+
+async def testing_reminder_monitor():
+    while True:
+        claim=None
+        try:
+            claim=testing_reminder.claim_due(db)
+            if claim:
+                await asyncio.wait_for(bot.send_message(OWNER,
+                    '🧪 Режим тестування досі увімкнено!\n\n'
+                    'Звичайні користувачі не мають доступу до більшості функцій бота. '
+                    'Вимкни режим, якщо тестування вже завершено.',
+                    reply_markup=testing_reminder_keyboard(claim.session)),timeout=30)
+        except Exception:
+            logging.exception('Testing mode reminder failed')
+            if claim:
+                testing_reminder.retry(db,claim)
+        await asyncio.sleep(5)
+
+
+async def testing_reminder_input(handler,event,data):
+    if (isinstance(event,Message) and event.chat.type=='private' and
+            event.from_user and event.from_user.id==OWNER and event.text):
+        state=testing_reminder.sync(db)
+        if state and state.awaiting:
+            if event.text.startswith(('/', '!')):
+                testing_reminder.action(db,state.session,'cancel')
+            else:
+                seconds=testing_reminder.parse_duration(event.text)
+                if seconds is None:
+                    return await event.answer('⏰ Напиши, через скільки нагадати, наприклад: 40 хв або 40 год. Максимум — 365 днів. /cancel — скасувати.')
+                if testing_reminder.action(db,state.session,'snooze',seconds=seconds):
+                    duration=f'{seconds//3600} год' if seconds%3600==0 else f'{seconds//60} хв'
+                    return await event.answer(f'✅ Нагадаю через {duration}, якщо режим тестування ще буде увімкнено. Потім — кожні 5 хв.')
+    return await handler(event,data)
+
+
+@dp.callback_query(F.data.startswith('testrem:'))
+async def testing_reminder_callback(c:CallbackQuery):
+    if c.from_user.id!=OWNER or not c.message or c.message.chat.type!='private':
+        return await c.answer('Тільки власник',show_alert=True)
+    _,session,action=c.data.split(':',2)
+    state=testing_reminder.sync(db)
+    if not state or state.session!=session:
+        return await c.answer('Це нагадування вже неактуальне.',show_alert=True)
+    if action=='off':
+        set_testing_mode(False)
+        await c.answer('Режим тестування вимкнено.')
+        await local_snapshot(history_session)
+        await c.message.edit_text('✅ Режим тестування вимкнено. Звичайний доступ до бота відновлено.')
+    elif action=='mute':
+        testing_reminder.action(db,session,'mute')
+        await c.answer('Нагадування вимкнено.')
+        await c.message.edit_text('🔕 Нагадування вимкнено до наступного ввімкнення режиму тестування. Сам режим залишається активним.')
+    elif action=='snooze':
+        testing_reminder.action(db,session,'ask')
+        await c.answer()
+        await c.message.answer('⏰ Через скільки нагадати? Напиши, наприклад, 40 хв або 40 год. /cancel — скасувати.')
+    else:
+        await c.answer()
+
+
 async def testing_gate(handler,event,data):
     if isinstance(event,ChatMemberUpdated) and event.chat.type in ('group','supergroup'):
         record_exact_join(event)
@@ -4894,6 +4970,7 @@ async def ignore_gate(handler,m,data):
 dp.message.outer_middleware(ignore_gate)
 
 dp.message.outer_middleware(testing_gate)
+dp.message.outer_middleware(testing_reminder_input)
 dp.callback_query.outer_middleware(testing_gate)
 dp.pre_checkout_query.outer_middleware(testing_gate)
 dp.my_chat_member.outer_middleware(testing_gate)
@@ -5687,12 +5764,7 @@ async def owner_action(c:CallbackQuery):
         await local_snapshot(history_session)
         return await c.message.edit_text('✅ Особистий добовий ліміт скинуто. Незавершені запити залишаються врахованими.',reply_markup=owner_menu())
     if c.data=='owner:testing':
-        global audio_load_wait,load_count_wait
-        audio_load_wait=None
-        load_count_wait=False
-        testing_enabled()
-        db.execute('UPDATE testing_mode SET enabled=1-enabled WHERE id=1')
-        db.commit()
+        set_testing_mode(not testing_enabled())
         await local_snapshot(history_session)
         return await c.message.edit_reply_markup(reply_markup=owner_menu())
     if c.data=='owner:development':
@@ -11561,6 +11633,8 @@ async def main():
         await local_initialize(session)
         cloud_ready=True
         history_session=session
+        testing_reminder.initialize(db)
+        testing_reminder.sync(db)
         global smart_moderation
         try:
             from smart_moderation import SmartModeration
@@ -11609,6 +11683,7 @@ async def main():
         tasks.append(asyncio.create_task(quota_reset_monitor()))
         tasks.append(asyncio.create_task(aether_claim_monitor()))
         tasks.append(asyncio.create_task(text_recovery_monitor()))
+        tasks.append(asyncio.create_task(testing_reminder_monitor()))
         from music_search import music_cache_alert_monitor
         tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
         tasks.append(asyncio.create_task(daily_report_monitor()))
