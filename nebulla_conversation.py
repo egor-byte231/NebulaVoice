@@ -299,6 +299,124 @@ def wants_recent_dialogue(question, intent=None):
     return intent in ("clarification","reaction","laughter") or bool(_FOLLOWUP.search(question.strip())) or bool(re.search(r"(?i)\b(?:що я (?:казав|казала|писав|писала)|що ми (?:обговорювали|говорили)|що ти (?:казав|казала|писав|писала)|як мене звати|скільки мені років|пам[’\']ятаєш|ти ж (?:казав|казала|писав|писала)|что я (?:говорил|писал)|как меня зовут|сколько мне лет|помнишь)\b",question))
 
 
+
+# Explicit requests to evaluate the CURRENT group must not depend on the
+# availability or semantic judgment of an external history classifier.
+def chat_behavior_request(question):
+    q=" ".join(question.casefold().split())
+    scope=bool(re.search(r"\b(?:тут|здесь|там|чат\w*|груп\w*|учасник\w*|участник\w*|співрозмовник\w*|наші|наших|наши)\b",q))
+    people=bool(re.search(r"\b(?:люд\w*|народ\w*|учасник\w*|участник\w*|користувач\w*|пользовател\w*|хто|кто|всі|все|юзер\w*)\b",q))
+    behavior=bool(re.search(r"\b(?:най)?(?:повод\w*|поведін\w*|поведени\w*|вед(?:е|уть|ет|ут|ёшь)\w*|спілку\w*|обща\w*|атмосфер\w*|токс\w*|агрес\w*|конфлікт\w*|конфликт\w*|хам\w*|груб\w*|ввічлив\w*|неввічлив\w*|нечемн\w*|чемн\w*|вежлив\w*|невежлив\w*|адекват\w*|образ\w*|оскорб\w*|активн\w*)\b",q))
+    if scope and behavior and (people or re.search(r"атмосфер|спілку|обща|поведін|поведени",q)):
+        return True
+    if re.search(r"\b(?:хто|кто)\b.{0,60}\b(?:чемн\w*|нечемн\w*|ввічлив\w*|неввічлив\w*|вежлив\w*|невежлив\w*|груб\w*|токсич\w*|токсік\w*|токсик\w*)\b",q):
+        return True
+    if people and behavior and re.search(r"\b(?:себе|себя)\b",q) and re.search(r"\b(?:хто|кто)\b",q):
+        return True
+    return bool(re.search(r"\b(?:як|как)\s+(?:тут|там|здесь)\s+(?:люди|народ)\b|\b(?:що|шо|что)\s+(?:тут\s+|здесь\s+)?(?:відбувається|происходит)\s+(?:в|у)\s+(?:цьому\s+|этом\s+)?(?:чаті|чате|групі|группе)\b",q))
+
+def migrate_history_author_columns(db):
+    """Add capture identities without rewriting or deleting old history."""
+    columns={row[1] for row in db.execute("PRAGMA table_info(chat_history)")}
+    with db:
+        for column,kind in (("author_id","INTEGER"),("author_name","TEXT"),("author_username","TEXT")):
+            if column not in columns:
+                db.execute(f"ALTER TABLE chat_history ADD COLUMN {column} {kind}")
+
+
+_LEGACY_AUTHOR=re.compile(r"^([^\r\n]{1,250}?)\s+\[ID:([1-9]\d{0,15})\]:\s")
+_LEGACY_USERNAME=re.compile(r"\s+\(@([A-Za-z0-9_]+)\)$")
+_PROFILE_MARKER=re.compile(r"\[\[user:([1-9]\d{0,15})\]\]",re.I)
+_RAW_ID=re.compile(r"\[ID:[1-9]\d{0,15}\]",re.I)
+_HANDLE=re.compile(r"(?<![\w@])@([A-Za-z0-9_]+)",re.I)
+
+def legacy_history_identity(line):
+    """Recover old capture headers, never search the message body for IDs."""
+    match=_LEGACY_AUTHOR.match(line or "")
+    if not match:
+        return None
+    # Reject ambiguous legacy headers, e.g. a name pretending to be an ID.
+    if len(re.findall(r"\[ID:[1-9]\d{0,15}\]:",line))!=1:
+        return None
+    name=match.group(1).strip()
+    username=_LEGACY_USERNAME.search(name)
+    if username:
+        name=name[:username.start()].strip()
+    if not name or "[ID:" in name:
+        return None
+    return int(match.group(2)),name,username.group(1) if username else ""
+
+def remember_analysis_member(members,uid,name,username):
+    if not uid or int(uid)<=0 or not name:
+        return
+    uid=int(uid)
+    prior=members.get(uid,{})
+    aliases=set(prior.get("aliases",[]))
+    aliases.add(name)
+    if prior.get("username"):
+        aliases.add("@"+prior["username"])
+    if username:
+        aliases.add("@"+username)
+    members[uid]={"name":name,"username":username or "", "aliases":sorted(aliases)}
+
+def _history_aliases(members):
+    matches={}
+    for uid,data in members.items():
+        values=set(data.get("aliases",[]))|{data["name"]}
+        if data.get("username"):
+            values.add("@"+data["username"])
+        for value in values:
+            if len(value.strip())>=2:
+                matches.setdefault(value.casefold(),set()).add(uid)
+    return {name:next(iter(ids)) for name,ids in matches.items() if len(ids)==1}
+
+def history_answer_mentions_member(answer,members):
+    if any(int(m.group(1)) in members for m in _PROFILE_MARKER.finditer(answer)):
+        return True
+    aliases=_history_aliases(members)
+    return any(re.search(r"(?<!\w)"+re.escape(alias)+r"(?!\w)",answer,re.I) for alias in aliases)
+
+def render_history_reply(answer,members,profile_link):
+    """Render only links to captured authors; never emit Telegram mentions."""
+    import html
+    aliases=_history_aliases(members)
+    patterns=[r"\[\[user:([1-9]\d{0,15})\]\]",r"\[ID:[1-9]\d{0,15}\]"]
+    patterns.extend(r"(?<!\w)"+re.escape(alias)+r"(?!\w)" for alias in sorted(aliases,key=len,reverse=True))
+    pattern=re.compile("|".join(patterns),re.I)
+    rendered=[]
+    plain=[]
+    cursor=0
+    remaining=3700
+    def add_text(value):
+        nonlocal remaining
+        # A model must not emit plain @handles even if it invents an author.
+        value=_HANDLE.sub(r"\1",value)[:remaining]
+        remaining-=len(value)
+        rendered.append(html.escape(value))
+        plain.append(value)
+    for match in pattern.finditer(answer):
+        add_text(answer[cursor:match.start()])
+        value=match.group(0)
+        if _RAW_ID.fullmatch(value):
+            cursor=match.end()
+            continue
+        uid=int(match.group(1)) if match.group(1) else aliases.get(value.casefold())
+        entry=members.get(uid)
+        if entry:
+            name=_HANDLE.sub(r"\1",entry["name"])[:remaining]
+            remaining-=len(name)
+            # Existing helper deliberately uses URL entities rather than
+            # tg://user?id (the notifying text-mention form).
+            if name: rendered.append(profile_link(uid,name,entry.get("username") or "",notify=False))
+            plain.append(name)
+        elif _PROFILE_MARKER.fullmatch(value):
+            add_text("учасник")
+        else:
+            add_text(value)
+        cursor=match.end()
+    add_text(answer[cursor:])
+    return "".join(rendered),"".join(plain)
+
 def requests_chat_history(question):
     """Explicit conversation-history request, not the history of a country or a story."""
     return bool(re.search(r"(?i)(?:історі\w*|истори\w*|перепис\w*|підсум\w*|аналіз\w*|проаналіз\w*|проанализ\w*).{0,55}(?:чат\w*|груп\w*|наш\w*\s+розмов\w*|нашу\s+переписк\w*)|(?:чат\w*|груп\w*|розмов\w*).{0,55}(?:історі\w*|истори\w*|перепис\w*|підсум\w*)|\b(?:що писали|что писали|хто з чату|кто из чата|що я писав|что я писал)\b",question))
