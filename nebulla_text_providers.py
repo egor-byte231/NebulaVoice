@@ -134,6 +134,10 @@ def new_text_config(route, env=None):
 
 def user_traffic_allowed(name, env=None):
     env = os.environ if env is None else env
+    if name == "SandBase GLM 5.3 Flash":
+        # Its exact free ID disappeared. Keep manual diagnostics available,
+        # but suspend user traffic and automatic recovery until owner opt-in.
+        return env.get("SANDBASE_GLM53_USER_TRAFFIC", "0") == "1"
     if name.startswith("ModelScope "):
         return env.get("MODELSCOPE_USER_TRAFFIC") == "1"
     if name.startswith("AetherComputee "):

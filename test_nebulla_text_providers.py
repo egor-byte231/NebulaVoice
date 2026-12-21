@@ -118,6 +118,20 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(quota_description(glm), quota_description(flash))
         self.assertIn(flash, LOW_REASONING_ROUTES)
 
+    def test_owner_route_rollout(self):
+        glm='SandBase GLM 5.3 Flash'
+        env={'SANDBASE_API_KEY':'key'}
+        self.assertFalse(user_traffic_allowed(glm,env))
+        self.assertTrue(new_text_config(self.routes[glm],env)[0])  # manual diagnostic
+        self.assertTrue(user_traffic_allowed(glm,dict(env,SANDBASE_GLM53_USER_TRAFFIC='1')))
+        self.assertTrue(user_traffic_allowed('SandBase DeepSeek V4.1 Flash',env))
+        self.assertTrue(user_traffic_allowed('SilvR DeepSeek V4 Pro',{}))  # verification-gated
+        self.assertTrue(user_traffic_allowed('AetherComputee GLM 5.4',{
+            'AETHERCOMPUTEE_FREE_PLAN_CONFIRMED':'1','AETHERCOMPUTEE_USER_TRAFFIC':'1'}))
+        munito='Munito DeepSeek V4.1 Flash 1214'
+        self.assertTrue(user_traffic_allowed(munito,{'MUNITO_FREE_PLAN_CONFIRMED':'1'}))
+        self.assertLess(route_priority(self.routes[munito]),route_priority(self.routes['AetherComputee GLM 5.4']))
+
     def test_shared_provider_pacing_and_cooldowns(self):
         vaaya = [name for name in NEW_ROUTE_NAMES if name.startswith('Vaaya ')]
         self.assertEqual(len(vaaya), 4)

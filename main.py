@@ -6235,6 +6235,11 @@ def ensure_text_verification():
         db.executemany('INSERT OR IGNORE INTO text_verified_routes VALUES (?,1)',[
             (n,) for n,status in db.execute('SELECT route,status FROM text_last_status')
             if n in NEW_ROUTE_NAMES and status=='HTTP 200 · OK'])
+        # Owner requested fresh verification of the currently unreliable SilvR
+        # route. Apply once, so a later successful probe survives restarts.
+        db.execute('CREATE TABLE IF NOT EXISTS text_verification_migrations (name TEXT PRIMARY KEY)')
+        if db.execute("INSERT OR IGNORE INTO text_verification_migrations VALUES ('silvr_recheck_2026_12_22')").rowcount:
+            db.execute("INSERT INTO text_verified_routes VALUES ('SilvR DeepSeek V4 Pro',0) ON CONFLICT(route) DO UPDATE SET verified=0")
 
 ensure_text_verification()
 text_recovery.init(db)

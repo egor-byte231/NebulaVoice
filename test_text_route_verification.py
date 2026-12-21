@@ -85,6 +85,24 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.scope['ensure_text_verification']()
         self.assertFalse(self.ready(self.name))
 
+    async def test_silvr_rollout_quarantine_runs_only_once(self):
+        self.name='SilvR DeepSeek V4 Pro'
+        success=Response(200,{'choices':[{'message':{'content':'OK'},'finish_reason':'stop'}]})
+        await self.call(success)
+        self.assertTrue(self.ready(self.name))
+        # Simulate the first startup of this release on an existing DB.
+        with self.db:
+            self.db.execute('DELETE FROM text_verification_migrations')
+        self.scope['ensure_text_verification']()
+        self.assertFalse(self.ready(self.name))
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.call(asyncio.TimeoutError())
+        self.assertFalse(self.ready(self.name))
+        await self.call(success)
+        self.assertTrue(self.ready(self.name))
+        self.scope['ensure_text_verification']()
+        self.assertTrue(self.ready(self.name))
+
     def test_panel_marks_unverified(self):
         rows=model_stats(NEW_TEXT_ROUTES,{}, {}, {}, lambda r:('key',r[2],r[3]),
                          lambda _:20,lambda _:True,0,verified=self.ready)

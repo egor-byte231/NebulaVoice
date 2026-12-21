@@ -97,6 +97,15 @@ SandBase's additional documented free candidate
 shared account quota, and only becomes eligible after successful verification.
 Diagnostics show up to 15 exact free IDs returned by SandBase and skip
 POST for a configured model absent from that provider's live catalog.
+SandBase GLM 5.3 Flash is suspended for ordinary user traffic and automatic
+recovery by default (`SANDBASE_GLM53_USER_TRAFFIC=0`). Manual
+`/ai_diagnose sandbase` remains available; once the exact free ID returns
+and a real call succeeds, the owner can explicitly enable this route via
+`SANDBASE_GLM53_USER_TRAFFIC=1`. The other SandBase routes are unchanged.
+SilvR DeepSeek V4 Pro is reset to unverified once on rollout; a successful
+manual or automatic probe restores eligibility and persists across restarts.
+The configured AetherComputee GLM 5.4 production permission and verification
+gate, and Munito's priority and public rollout, remain unchanged.
 
 ### AetherComputee (optional)
 
