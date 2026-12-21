@@ -5,10 +5,16 @@ from nebulla_text_providers import quota_description
 PAGE_SIZE = 8
 
 
+def provider_name(name):
+    if name == 'Local Qwen':
+        return 'Local Qwen'
+    return name.split(' ', 1)[0]
+
+
 def model_stats(routes, usage, performance, last, config, cooldown, allowed, now,
                 local_slots=None, verified=lambda name: True):
     rows = []
-    for route in [*routes, ('Local Qwen',)]:
+    for index, route in enumerate([*routes, ('Local Qwen',)]):
         name = route[0]
         local = name == 'Local Qwen'
         key, url, model = (True, 'local', 'qwen3.5:2b') if local else config(route)
@@ -31,7 +37,7 @@ def model_stats(routes, usage, performance, last, config, cooldown, allowed, now
             shared = f"Токенів усіх Vaaya за UTC: {sum(t for n, (t, _) in usage.items() if n.startswith('Vaaya '))}; квота скидається за IST"
         if name.startswith('SilvR '):
             shared = 'Точний залишок у доларах доступний у кабінеті провайдера'
-        rows.append(dict(name=name, model=model, state=state, cooldown=remaining,
+        rows.append(dict(name=name, provider=provider_name(name), priority=None if local else index+1, model=model, state=state, cooldown=remaining,
                          tokens=tokens, attempts=attempts, ok=ok if measured else None,
                          errors=errors if measured else None, rate=round(100*ok/measured, 1) if measured else None,
                          latency=round(ms/ok) if ok else None, quota=quota_note,

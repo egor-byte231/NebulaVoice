@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
-from nebulla_live_data import (WeatherRequest, WEATHER_SOURCE, WEATHER_ASK_CITY, WEATHER_URL, SEARCH_URL, EXA_URL, SERPER_URL,
+from nebulla_live_data import (WeatherRequest, WEATHER_SOURCE, WEATHER_ASK_CITY, WEATHER_URL, WEATHER_CURRENT_URL, weather_queries, SEARCH_URL, EXA_URL, SERPER_URL,
     weather_request, should_search, LiveData, LiveUnavailable, format_weather, search_context, search_sources, search_fallback, clean_search_reply, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city)
 
 WEATHER = {
@@ -29,6 +29,12 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(weather_request('Погода на завтра'),WeatherRequest('','tomorrow'))
         self.assertEqual(weather_request('Погода у Києві на 5 днів'),WeatherRequest('Kyiv, Ukraine','unsupported'))
         self.assertEqual(weather_request('погода в мене'),WeatherRequest(''))
+    def test_khmelnytskyi_and_unknown_inflected_city(self):
+        for question in ('Яка зрада погода в Хмельницькому','Погода в Хмельницькому','Погода в Хмельницком'):
+            request=weather_request(question)
+            self.assertEqual(request.city,'Khmelnytskyi, Ukraine')
+            self.assertEqual(weather_queries(request.city)[0],'49.4184,26.9794')
+        self.assertIn('чорноморський',weather_queries('Чорноморському'))
     def test_ordinary_talk_and_chat_history_not_searched(self):
         for q in ('Привіт','Гандон','що ти сьогодні робиш?', 'Яка погода тобі подобається?', 'знайди повідомлення в чаті','що таке погода'):
             with self.subTest(q=q):
@@ -90,6 +96,22 @@ class NewBehaviorTests(unittest.TestCase):
         self.assertIn('https://example.com',clean_search_reply('Ось що знайшла.',results,'Дай посилання'))
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_khmelnytskyi_geocoding_and_current_fallback(self):
+        request=AsyncMock(side_effect=[LiveUnavailable('http_403'),WEATHER])
+        events=[]
+        live=LiveData(request,on_event=lambda *event:events.append(event))
+        with patch.dict(os.environ,{'WEATHERAPI_KEY':'fake'},clear=True):
+            answer=await live.weather(weather_request('Яка зрада погода в Хмельницькому'))
+        self.assertIn('У Хмельницькому зараз',answer)
+        self.assertEqual([x.args[1] for x in request.await_args_list],[WEATHER_URL,WEATHER_CURRENT_URL])
+        self.assertEqual(request.await_args_list[0].kwargs['params']['q'],'49.4184,26.9794')
+        self.assertEqual([x[1] for x in events],['http_403','ok'])
+    async def test_retry_location_variants(self):
+        request=AsyncMock(side_effect=[LiveUnavailable('weather_location_not_found'),WEATHER])
+        live=LiveData(request)
+        with patch.dict(os.environ,{'WEATHERAPI_KEY':'fake'},clear=True):
+            await live.weather(WeatherRequest('Чорноморському'))
+        self.assertEqual([x.kwargs['params']['q'] for x in request.await_args_list],['Чорноморському','чорноморський'])
     async def test_real_calls_not_cache_hits_metered(self):
         events=[]
         live=LiveData(AsyncMock(return_value=WEATHER),on_event=lambda *event:events.append(event))

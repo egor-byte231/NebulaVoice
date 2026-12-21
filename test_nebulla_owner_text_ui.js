@@ -8,6 +8,8 @@ assert(start > 0 && end > start);
 class Element {
   constructor(tag, cls, text) { this.tag=tag; this.cls=cls; this.text=text; this.children=[]; this.dataset={}; this.open=false; }
   append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children=nodes; }
+  setAttribute(name,value) { this[name]=value; }
 }
 const el=(...args)=>new Element(...args);
 const add=(parent,...nodes)=>{parent.append(...nodes);return parent};
@@ -20,7 +22,9 @@ const names=['SandBase GLM 5.3 Flash','SilvR DeepSeek V4 Pro','SandBase DeepSeek
 const data={text_ai:{day:'2026-12-20',models:names.map(name=>({name,model:'test',state:'configured',attempts:2,tokens:100,ok:1,errors:1,rate:50,latency:200,last:'HTTP 404',quota:'free'}))}};
 data.text_ai.models.push({name:'Exa',model:'Вебпошук',kind:'external',state:'configured',attempts:3,tokens:0,ok:2,errors:1,rate:67,latency:125,monthly_attempts:15,total_attempts:27,quota:'Квота акаунта'});
 names.push('Exa');
-const render=()=>{const p=el('div');ctx.renderTextAI(p,data);return p.children.find(n=>n.cls==='text-ai-list').children};
+const renderPanel=()=>{const p=el('div');ctx.renderTextAI(p,data);return p};
+const content=p=>p.children.find(n=>n.cls==='text-ai-section');
+const render=()=>content(renderPanel()).children.find(n=>n.cls==='text-ai-list').children;
 let rows=render();
 assert.deepEqual(rows.map(r=>r.dataset.textModel),names);
 assert(rows.every(r=>r.tag==='details'&&!r.open&&r.children[0].tag==='summary'));
@@ -38,8 +42,22 @@ console.log('Text owner panel accordion render, ordered routes, stats and open-s
 
 data.text_ai.aether_quota={day:'2026-12-21',base:1500000,carry:500000,limit:2000000,remaining:1000000,provider_daily:5000000,used:1000000,bank_remaining:1000000,carry_next:1000000,expiring:0,requests:20,month_used:2000000,month_limit:46500000,month_remaining:44500000,month_requests:40,month_reset:'2027-01-01',history:[{day:'2026-12-21',carry:500000,limit:2000000,used:1000000,carry_next:1000000}]};
 const panel=el('div');ctx.renderTextAI(panel,data);
-const quota=panel.children.find(n=>n.children?.some(c=>c.text==='AetherComputee — спільна квота'));
+const quota=content(panel).children.find(n=>n.children?.some(c=>c.text==='AetherComputee — спільна квота'));
 assert(quota.pairs.some(([k,v])=>k==='База + перенос'&&v==='1500000 + 500000'));
 assert(quota.pairs.some(([k,v])=>k==='Перейде на наступний день'&&v==='1000000'));
 assert(quota.children.find(n=>n.tag==='details').rows[0][0]==='2026-12-21');
 console.log('AetherComputee shared quota table and carry history passed');
+
+const picker=panel.children[0].children.find(n=>n.tag==='select');
+assert.deepEqual(picker.children.map(o=>o.value),['__priority','SandBase','SilvR','Vaaya','Groq','Exa']);
+picker.value='SandBase';picker.onchange();
+let subset=content(panel).children.find(n=>n.cls==='text-ai-list').children;
+assert.deepEqual(subset.map(r=>r.dataset.textModel),[names[0],names[2]]);
+assert(!content(panel).children.some(n=>n.children?.some(c=>c.text==='AetherComputee — спільна квота')));
+assert.deepEqual(render().map(r=>r.dataset.textModel),[names[0],names[2]]);
+picker.value='Exa';picker.onchange();
+subset=content(panel).children.find(n=>n.cls==='text-ai-list').children;
+assert.deepEqual(subset.map(r=>r.dataset.textModel),['Exa']);
+picker.value='__priority';picker.onchange();
+assert.deepEqual(content(panel).children.find(n=>n.cls==='text-ai-list').children.map(r=>r.dataset.textModel),names);
+console.log('Provider subsections, filtering, refresh and return to priority order passed');

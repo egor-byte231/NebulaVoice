@@ -21,6 +21,7 @@ WEATHER_SOURCE = 'Джерело: WeatherAPI.com (https://www.weatherapi.com/)'
 WEATHER_ASK_CITY = 'А в якому місті?'
 _LEGACY_WEATHER_ASK = 'У якому місті перевірити погоду? Напиши назву міста.'
 WEATHER_URL = 'https://api.weatherapi.com/v1/forecast.json'
+WEATHER_CURRENT_URL = 'https://api.weatherapi.com/v1/current.json'
 SEARCH_URL = 'https://api.tavily.com/search'
 EXA_URL = 'https://api.exa.ai/search'
 SERPER_URL = 'https://google.serper.dev/search'
@@ -34,12 +35,51 @@ _CITY_NAMES = {
     'львів': 'Lviv, Ukraine', 'львові': 'Lviv, Ukraine', 'львове': 'Lviv, Ukraine', 'львов': 'Lviv, Ukraine',
     'одеса': 'Odesa, Ukraine', 'одесі': 'Odesa, Ukraine', 'одессе': 'Odesa, Ukraine', 'одесса': 'Odesa, Ukraine',
     'дніпро': 'Dnipro, Ukraine', 'дніпрі': 'Dnipro, Ukraine', 'днепр': 'Dnipro, Ukraine', 'днепре': 'Dnipro, Ukraine',
+    'хмельницький': 'Khmelnytskyi, Ukraine', 'хмельницькому': 'Khmelnytskyi, Ukraine', 'хмельницького': 'Khmelnytskyi, Ukraine',
+    'хмельницькім': 'Khmelnytskyi, Ukraine', 'хмельницкий': 'Khmelnytskyi, Ukraine', 'хмельницком': 'Khmelnytskyi, Ukraine',
+    'хмельницкого': 'Khmelnytskyi, Ukraine', 'khmelnytskyi': 'Khmelnytskyi, Ukraine', 'khmelnitsky': 'Khmelnytskyi, Ukraine',
     'харків': 'Kharkiv, Ukraine', 'харкові': 'Kharkiv, Ukraine', 'харькове': 'Kharkiv, Ukraine', 'харьков': 'Kharkiv, Ukraine',
     'париж': 'Paris, France', 'парижі': 'Paris, France', 'париже': 'Paris, France',
     'лондон': 'London, United Kingdom', 'лондоні': 'London, United Kingdom', 'лондоне': 'London, United Kingdom',
     'берлін': 'Berlin, Germany', 'берліні': 'Berlin, Germany', 'берлине': 'Berlin, Germany', 'берлин': 'Berlin, Germany',
     'вроцлав': 'Wroclaw, Poland', 'вроцлаві': 'Wroclaw, Poland', 'вроцлаве': 'Wroclaw, Poland',
 }
+# Use city-centre coordinates for this ambiguous/inflected name instead of
+# relying on the provider's spelling (GeoNames 706369, rounded to 4 decimals).
+_CITY_COORDS = {'khmelnytskyi, ukraine': '49.4184,26.9794'}
+_UK_LATIN = str.maketrans({'а':'a','б':'b','в':'v','г':'h','ґ':'g','д':'d','е':'e','є':'ie',
+    'ж':'zh','з':'z','и':'y','і':'i','ї':'i','й':'i','к':'k','л':'l','м':'m','н':'n','о':'o',
+    'п':'p','р':'r','с':'s','т':'t','у':'u','ф':'f','х':'kh','ц':'ts','ч':'ch','ш':'sh',
+    'щ':'shch','ь':'','ю':'iu','я':'ia','’':'',"'":''})
+
+
+def canonical_weather_city(city):
+    name = city.casefold()
+    if name in _CITY_NAMES:
+        return _CITY_NAMES[name]
+    # Preserve an explicitly different country, but normalize Ukrainian city
+    # forms followed by the country in either language.
+    short = re.sub(r'(?:,\s*|\s+)(?:україна|украина|ukraine)$', '', name).strip()
+    known = _CITY_NAMES.get(short)
+    return known if known and known.endswith(', Ukraine') else city
+
+
+def weather_queries(city):
+    canonical = canonical_weather_city(city)
+    coords = _CITY_COORDS.get(canonical.casefold())
+    if coords:
+        return [coords, canonical]
+    name = canonical.casefold()
+    # Ukrainian adjectival city names are often sent in the locative case.
+    nominal = re.sub(r'(ськ|цьк|зьк)(?:ому|ім|ого)(?=,|$)', r'\1ий', name)
+    candidates = [canonical]
+    if nominal != name:
+        candidates.append(nominal)
+    if re.search(r'[а-яіїєґ]', nominal):
+        candidates.append(nominal.translate(_UK_LATIN))
+    return list(dict.fromkeys(candidates))[:3]
+
+
 _SPACE = re.compile(r'\s+')
 _WEATHER = re.compile(r'\b(?:погод\w*|weather|pogod\w*|прогноз\s+погод\w*|чи\s+(?:буде|піде)\s+(?:дощ|сніг)|будет\s+ли\s+(?:дождь|снег)|яка\s+температура\s+(?:в|у)|какая\s+температура\s+в)\b', re.I)
 _NON_WEATHER = re.compile(r'\b(?:що таке|что такое|що означає|що значить|як працює|как работает|подобається|нравится|улюблен\w*|гіпотетично|если бы|якби|напиши (?:вірш|твір|код|програму)|поясни (?:поняття|слово))\b', re.I)
@@ -79,7 +119,7 @@ def weather_request(question, previous_answer='', previous_city=''):
         city = ''
     if city.startswith('@') or '://' in city or len(city)>100 or re.search(r'\d',city):
         city = ''
-    city = _CITY_NAMES.get(city.casefold(), city) if city else prior_city
+    city = canonical_weather_city(city) if city else prior_city
     # The free plan offers today + two further days. Report the limitation
     # instead of silently calling a paid plan or inventing a longer forecast.
     if re.search(r'\b(?:тиждень|недел\w*|місяць|месяц|week)\b', q, re.I) or any(int(n)>3 for n in re.findall(r'\b(\d+)\s+(?:дн\w*|days?)\b',q,re.I)):
@@ -128,6 +168,17 @@ class LiveData:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7,connect=3)) as session:
             async with session.request(method,url,params=params,headers=headers,json=payload,allow_redirects=False) as response:
                 if response.status != 200:
+                    if url in (WEATHER_URL,WEATHER_CURRENT_URL):
+                        try:
+                            code=(await response.json()).get('error',{}).get('code')
+                            if code==1006:
+                                raise LiveUnavailable('weather_location_not_found')
+                            if isinstance(code,int):
+                                raise LiveUnavailable('weather_api_'+str(code))
+                        except LiveUnavailable:
+                            raise
+                        except (ValueError,TypeError,AttributeError,aiohttp.ClientError):
+                            pass
                     raise LiveUnavailable('http_'+str(response.status))
                 return await response.json()
 
@@ -185,23 +236,53 @@ class LiveData:
         key=os.getenv('WEATHERAPI_KEY','').strip()
         if not key:
             raise LiveUnavailable('weather_not_configured')
-        async def fetch():
-            raw=await self._requester('GET',WEATHER_URL,params={'key':key,'q':request.city,'days':3,'lang':'uk','aqi':'no','alerts':'no'})
+
+        async def fetch(url, query):
+            params={'key':key,'q':query,'lang':'uk','aqi':'no'}
+            if url==WEATHER_URL:
+                params.update(days=3,alerts='no')
+            raw=await self._requester('GET',url,params=params)
             if not isinstance(raw,dict) or not isinstance(raw.get('location'),dict) or not isinstance(raw.get('current'),dict):
                 raise LiveUnavailable('weather_invalid_response')
-            # Keep only useful display fields, not the hourly/astronomy data.
             forecast=raw.get('forecast') or {}
             if not isinstance(forecast,dict):
                 raise LiveUnavailable('weather_invalid_response')
             day_items=forecast.get('forecastday') or []
             if not isinstance(day_items,list):
                 raise LiveUnavailable('weather_invalid_response')
-            return {'location':raw['location'],'current':raw['current'],'forecast':{'forecastday':[{'date':item.get('date'),'day':item.get('day')} for item in day_items[:3] if isinstance(item,dict)]}}
-        raw=await self._cached(('weather',request.city.casefold()),lambda:self._tracked('WeatherAPI.com',fetch))
+            result={'location':dict(raw['location']),'current':raw['current'],'forecast':{'forecastday':[{'date':item.get('date'),'day':item.get('day')} for item in day_items[:3] if isinstance(item,dict)]}}
+            if query==_CITY_COORDS.get(canonical_weather_city(request.city).casefold()):
+                # Coordinates resolve the city directly, even if the vendor uses
+                # a nearby district or a different romanization as its label.
+                result['location'].update(name='Khmelnytskyi',country='Ukraine')
+            return result
+
+        async def lookup(url):
+            queries=weather_queries(request.city)
+            for i,query in enumerate(queries):
+                try:
+                    return await self._tracked('WeatherAPI.com',lambda:fetch(url,query))
+                except LiveUnavailable as exc:
+                    # Only retry name variants when the server rejects the location.
+                    if str(exc) not in ('http_400','weather_location_not_found') or i+1==len(queries):
+                        raise
+
         try:
+            raw=await self._cached(('weather',request.city.casefold()),lambda:lookup(WEATHER_URL),timeout=14)
             return format_weather(raw,request.day)
         except (AttributeError, TypeError, ValueError, KeyError):
-            raise LiveUnavailable('weather_invalid_response') from None
+            failure=LiveUnavailable('weather_invalid_response')
+        except LiveUnavailable as exc:
+            failure=exc
+        # Current conditions are a separate endpoint. A forecast failure must
+        # not prevent a current weather answer if that endpoint still works.
+        if request.day=='today' and str(failure) not in ('http_401','http_429','http_400','weather_location_not_found','weather_api_1002','weather_api_2006','weather_api_2007','weather_api_2008'):
+            raw=await self._cached(('weather-current',request.city.casefold()),lambda:lookup(WEATHER_CURRENT_URL),timeout=9)
+            try:
+                return format_weather(raw,'today')
+            except (AttributeError, TypeError, ValueError, KeyError):
+                raise LiveUnavailable('weather_invalid_response') from None
+        raise failure
 
     async def search(self, question):
         # Prefer the recurring free Exa tier; Serper and Tavily are optional.
@@ -293,7 +374,7 @@ def format_weather(raw,day):
     if not name or not country:
         raise LiveUnavailable('weather_location_missing')
     names={'krakow':'Кракові','kraków':'Кракові','warsaw':'Варшаві','kyiv':'Києві','kiev':'Києві',
-           'lviv':'Львові','odesa':'Одесі','odessa':'Одесі','dnipro':'Дніпрі','kharkiv':'Харкові',
+           'khmelnytskyi':'Хмельницькому',"khmel'nyts'kyy":'Хмельницькому','khmelnitsky':'Хмельницькому','lviv':'Львові','odesa':'Одесі','odessa':'Одесі','dnipro':'Дніпрі','kharkiv':'Харкові',
            'paris':'Парижі','london':'Лондоні','berlin':'Берліні','wroclaw':'Вроцлаві','wrocław':'Вроцлаві'}
     where='У '+names.get(name.casefold(),'місті '+name+' ('+country+')')
     lines=[]
@@ -395,7 +476,7 @@ def live_api_rows(db,day,env=None):
     for provider,(key,kind) in LIVE_PROVIDERS.items():
         attempts,ok,errors,ms,last=db.execute("SELECT attempts,ok,errors,ms,last_status FROM live_api_daily WHERE day=? AND provider=?",(day,provider)).fetchone() or (0,0,0,0,None)
         month,total=db.execute("SELECT COALESCE(SUM(CASE WHEN substr(day,1,7)=? THEN attempts ELSE 0 END),0),COALESCE(SUM(attempts),0) FROM live_api_daily WHERE provider=?",(day[:7],provider)).fetchone()
-        rows.append(dict(name=provider,model=kind,kind="external",state="configured" if env.get(key,"").strip() else "disabled",cooldown=0,tokens=0,attempts=attempts,ok=ok,errors=errors,rate=round(100*ok/attempts,1) if attempts else None,latency=round(ms/ok) if ok else None,quota="Квота акаунта; облік лише запитів Nebulla",shared=None,slots=None,last=last,monthly_attempts=month,total_attempts=total))
+        rows.append(dict(name=provider,provider=provider,priority=None,model=kind,kind="external",state="configured" if env.get(key,"").strip() else "disabled",cooldown=0,tokens=0,attempts=attempts,ok=ok,errors=errors,rate=round(100*ok/attempts,1) if attempts else None,latency=round(ms/ok) if ok else None,quota="Квота акаунта; облік лише запитів Nebulla",shared=None,slots=None,last=last,monthly_attempts=month,total_attempts=total))
     return rows
 
 live_data=LiveData()

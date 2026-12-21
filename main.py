@@ -8978,7 +8978,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             if weather.city and weather.day!='unsupported': diagnostic['weather_city']=weather.city
         except LiveUnavailable as exc:
             diagnostic['weather_status']=str(exc)
-            answer='Зараз не виходить перевірити погоду. Спробуй трохи пізніше.'
+            logging.warning('WeatherAPI lookup failed: %s',str(exc))
+            answer=('Не вдалося знайти це місто. Напиши назву міста та країну.' if str(exc) in ('weather_location_not_found','http_400')
+                    else 'Зараз не виходить перевірити погоду. Спробуй трохи пізніше.')
         if group and not group_enabled(chat): return
         return await deliver_text_answer(m,question,answer,diagnostic,icebreaker)
     if group_used(chat,text_day())>=mini_daily_limit(chat) and not (miniapp.username and await miniapp.balance(chat)):
