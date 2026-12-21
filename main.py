@@ -9701,6 +9701,13 @@ async def text_message(m:Message):
             "На зв'язку! 🫡", 'Слухаю тебе!', 'Хто кликав? 👀',
             'Завжди онлайн! ⚡', 'Не сплю! 😎', 'Тут як тут! 🤖',
         )))
+    if group and group_enabled(chat):
+        from nebulla_engagement import repeat_group_word
+        try:
+            if await repeat_group_word(db,bot,m):
+                return
+        except Exception:
+            logging.exception('Group chorus failed chat=%s',chat)
     return await handle_ai_text(m,raw)
 
 

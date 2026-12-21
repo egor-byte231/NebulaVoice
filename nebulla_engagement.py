@@ -90,3 +90,94 @@ def casual_reply(question, previous='', roll=None):
 
 IDLE_LINES=('Скучно шось','Щось тихо тут 👀','Куди всі поділися?)','Тиша якась сьогодні','Нуднувато тут')
 CHECKIN_LINES=('Шо ти там? Як твої справи?','Як ти там?)','Давно не спілкувалися. Як справи?')
+
+# A chorus is an observed conversation, not an AI request or scheduled prompt.
+REPEAT_WINDOW = 90
+REPEAT_COOLDOWN = 300
+
+def repeated_word(text):
+    """Match one short word irrespective of case and surrounding punctuation."""
+    import unicodedata
+    from smartmod_dictionary import TRIGGER
+    word=unicodedata.normalize('NFC', (text or '').strip()).rstrip('.!,?…').strip()
+    if not 2<=len(word)<=24 or not all(c.isalpha() for c in word):
+        return None
+    if TRIGGER.search(word) or word.casefold() in {'fuck','shit','bitch','cunt','kys','spierdalaj','kurwa','debil','idiot'}:
+        return None
+    return word.casefold()
+
+def repeat_candidate(message, bot_id):
+    """Return a separate vote key for each chat, topic, original reply and word."""
+    chat=message.chat
+    user=getattr(message,'from_user',None)
+    if chat.type not in ('group','supergroup') or not user or user.is_bot or user.id==bot_id:
+        return None
+    if getattr(message,'sender_chat',None) or getattr(message,'via_bot',None):
+        return None
+    word=repeated_word(getattr(message,'text',None))
+    if not word:
+        return None
+    reply=getattr(message,'reply_to_message',None)
+    if not reply and getattr(message,'external_reply',None):
+        return None  # Cannot safely reply to an inaccessible original.
+    target=0
+    if reply:
+        author=getattr(reply,'from_user',None)
+        via=getattr(reply,'via_bot',None)
+        if (author and author.id==bot_id) or (via and via.id==bot_id):
+            return None  # Never send a reply to our own message.
+        target=reply.message_id
+        if not target or target==message.message_id:
+            return None
+    topic=(getattr(message,'message_thread_id',None) or 0) if getattr(message,'is_topic_message',False) else 0
+    return chat.id,topic,target,word,user.id
+
+def repeat_vote(db, key, sent_at, now=None):
+    """Atomically claim one chorus after three distinct humans in 90 seconds."""
+    now=time.time() if now is None else now
+    if now-sent_at>REPEAT_WINDOW or sent_at>now+5:
+        return False
+    chat,topic,target,word,uid=key
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS engagement_repeat_votes (
+            chat INTEGER, topic INTEGER, target INTEGER, word TEXT, user_id INTEGER,
+            seen REAL NOT NULL, PRIMARY KEY(chat,topic,target,word,user_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS engagement_repeat_sent (
+            chat INTEGER, topic INTEGER, target INTEGER, word TEXT, sent REAL NOT NULL,
+            PRIMARY KEY(chat,topic,target,word))""")
+        db.execute("CREATE INDEX IF NOT EXISTS engagement_repeat_votes_seen ON engagement_repeat_votes(seen)")
+        db.execute("CREATE INDEX IF NOT EXISTS engagement_repeat_sent_at ON engagement_repeat_sent(sent)")
+        db.execute("DELETE FROM engagement_repeat_votes WHERE seen<?",(now-REPEAT_WINDOW,))
+        db.execute("DELETE FROM engagement_repeat_sent WHERE sent<=?",(now-REPEAT_COOLDOWN,))
+        scope=(chat,topic,target,word)
+        if db.execute("SELECT 1 FROM engagement_repeat_sent WHERE chat=? AND topic=? AND target=? AND word=?",scope).fetchone():
+            return False
+        db.execute("""INSERT INTO engagement_repeat_votes VALUES (?,?,?,?,?,?)
+            ON CONFLICT(chat,topic,target,word,user_id) DO UPDATE SET seen=MAX(seen,excluded.seen)""",
+            (*scope,uid,sent_at))
+        count=db.execute("SELECT COUNT(*) FROM engagement_repeat_votes WHERE chat=? AND topic=? AND target=? AND word=?",scope).fetchone()[0]
+        if count<3:
+            return False
+        db.execute("INSERT INTO engagement_repeat_sent VALUES (?,?,?,?,?)",(*scope,now))
+        db.execute("DELETE FROM engagement_repeat_votes WHERE chat=? AND topic=? AND target=? AND word=?",scope)
+        return True
+
+async def repeat_group_word(db, bot, message, now=None):
+    """Send only to the actual original message; never fall back to another reply."""
+    import logging
+    key=repeat_candidate(message,bot.id)
+    if key is None:
+        return False
+    if not repeat_vote(db,key,message.date.timestamp(),now):
+        return False
+    chat,topic,target,word,_=key
+    options={'parse_mode':None}
+    if topic:
+        options['message_thread_id']=topic
+    if target:
+        options['reply_parameters']={'message_id':target,'allow_sending_without_reply':False}
+    try:
+        await bot.send_message(chat,word,**options)
+    except Exception:
+        logging.warning('Group chorus delivery failed chat=%s target=%s',chat,target,exc_info=True)
+    return True
