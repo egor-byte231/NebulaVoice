@@ -278,5 +278,90 @@ class WordClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diag["user_tokens"],0)
         self.assertFalse(diag["attempts"])
 
+class GroupHistoryAnalysisTests(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_chat_behavior(self):
+        from nebulla_conversation import chat_behavior_request
+        for question in ("як тут себе люди поводять?","хто як себе веде","яка атмосфера в чаті",
+                         "як поводяться учасники групи?","хто тут токсік","как здесь ведут себя люди?",
+                         "хто в чаті найгрубший","хто тут спілкується ввічливо?"):
+            self.assertTrue(chat_behavior_request(question),question)
+        for question in ("як тут себе вести?","як справи?","яка погода в Кракові?",
+                         "як люди поводяться в Польщі?","Розкажи історію Франції"):
+            self.assertFalse(chat_behavior_request(question),question)
+        tree=ast.parse(Path(__file__).with_name("main.py").read_text())
+        methods={n.name:n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+        scope={"re":__import__("re"),"chat_behavior_request":chat_behavior_request,"requests_chat_history":requests_chat_history}
+        exec(compile(ast.Module(body=[methods[n] for n in ("history_scope_question","chat_behavior_question","explicit_group_history")],type_ignores=[]),"main.py","exec"),scope)
+        self.assertTrue(scope["explicit_group_history"]("як тут себе люди поводять?"))
+        self.assertTrue(scope["explicit_group_history"]("Проаналізуй історію нашого чату"))
+        self.assertFalse(scope["explicit_group_history"]("Скільки повідомлень можна надіслати за секунду?"))
+        handler=ast.unparse(methods["handle_ai_text"])
+        self.assertIn("classification = {'historyDecision': True}",handler)
+        self.assertLess(handler.index("if forced_history:\n                classification"),handler.index("await classify_history"))
+        self.assertIn("history = await read_history(chat, m.message_id, diagnostic, members=history_members)",handler)
+        self.assertIn("size = 50 if decision is True else 0",handler)
+        self.assertIn("if forced_history and (not clean)",handler)
+        self.assertTrue(any(isinstance(n,ast.If) and "not forced_history" in ast.unparse(n.test) and "weather_request" in ast.unparse(n.test) for n in ast.walk(methods["handle_ai_text"])))
+
+    def test_safe_profile_links(self):
+        from nebulla_conversation import remember_analysis_member,render_history_reply,history_answer_mentions_member
+        from nebulla_profile_links import profile_link
+        members={}
+        remember_analysis_member(members,123,"Maks <3","maks_real")
+        remember_analysis_member(members,456,"Рейна","")
+        rendered,plain=render_history_reply("[[user:123]] жартував, Рейна відповіла. @maks_real підтримав. @unknown [[user:999]] <b>текст</b>",members,profile_link)
+        self.assertIn('<a href="https://t.me/maks_real">Maks &lt;3</a>',rendered)
+        self.assertIn('<a href="tg://openmessage?user_id=456">Рейна</a>',rendered)
+        self.assertNotIn("tg://user?id",rendered)
+        self.assertNotIn("@unknown",rendered)
+        self.assertNotIn("@maks_real",rendered)
+        self.assertNotIn("999",rendered)
+        self.assertIn("&lt;b&gt;текст&lt;/b&gt;",rendered)
+        self.assertIn("Maks <3",plain)
+        self.assertTrue(history_answer_mentions_member("[[user:123]] жартував",members))
+        self.assertFalse(history_answer_mentions_member("Тут різні люди. [[user:999]]",members))
+        # Two equal names must not link to the wrong user.
+        remember_analysis_member(members,789,"Рейна","reyna2")
+        rendered,_=render_history_reply("Рейна [[user:789]]",members,profile_link)
+        self.assertTrue(rendered.startswith("Рейна "))
+        self.assertIn("https://t.me/reyna2",rendered)
+
+    async def test_real_history_reads_fifty_previous_and_keeps_old_rows(self):
+        import time
+        import re
+        from nebulla_conversation import legacy_history_identity,remember_analysis_member,migrate_history_author_columns
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE chat_history(chat INTEGER,message_id INTEGER,sent_at REAL,line TEXT,PRIMARY KEY(chat,message_id))")
+        db.execute("INSERT INTO chat_history VALUES (-1,1,1,'Maks (@maks) [ID:123]: старий запис')")
+        migrate_history_author_columns(db)
+        migrate_history_author_columns(db)
+        self.assertEqual(db.execute("SELECT line FROM chat_history WHERE message_id=1").fetchone()[0],"Maks (@maks) [ID:123]: старий запис")
+        db.execute("CREATE TABLE group_roster(chat INTEGER,user_id INTEGER,name TEXT,username TEXT)")
+        db.execute("INSERT INTO group_roster VALUES (-1,123,'Maks','maks')")
+        for i in range(2,55):
+            db.execute("INSERT INTO chat_history VALUES (-1,?,?,?,123,'Maks','maks')",(i,i,f"Maks (@maks) [ID:123]: повідомлення {i}"))
+        db.execute("INSERT INTO chat_history VALUES (-2,99,99,'Інший чат',99,'Інший',NULL)")
+        async def local_query(session,sql,params):
+            c=db.execute(sql,params)
+            return [dict(zip([col[0] for col in c.description],row)) for row in c.fetchall()]
+        tree=ast.parse(Path(__file__).with_name("main.py").read_text())
+        func=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="read_history")
+        scope=dict(db=db,local_query=local_query,history_session=None,time=time,re=re,legacy_history_identity=legacy_history_identity,remember_analysis_member=remember_analysis_member)
+        exec(compile(ast.Module(body=[func],type_ignores=[]),"main.py","exec"),scope)
+        members={}
+        diagnostic={}
+        rows=await scope["read_history"](-1,54,diagnostic,members)
+        self.assertEqual(len(rows),50)
+        self.assertTrue(rows[0].startswith("[Повідомлення #4]"))
+        self.assertTrue(rows[-1].startswith("[Повідомлення #53]"))
+        self.assertEqual(diagnostic["history_stored_count"],50)
+        self.assertEqual(set(members),{123})
+        self.assertNotIn("Інший чат"," ".join(rows))
+        old_members={}
+        old=await scope["read_history"](-1,2,{},old_members)
+        self.assertEqual(len(old),1)
+        self.assertIn(123,old_members)
+        self.assertIsNone(legacy_history_identity("Fake [ID:456]: X [ID:123]: hello"))
+
 if __name__=="__main__":
     unittest.main()
