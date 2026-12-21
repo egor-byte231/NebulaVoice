@@ -17,6 +17,11 @@ class AetherBudgetExceeded(Exception):
     pass
 
 
+class AetherTemporarilyUnavailable(Exception):
+    """Local concurrency slot unavailable or provider cooldown active."""
+    pass
+
+
 def init(db):
     with db:
         db.execute('CREATE TABLE IF NOT EXISTS aether_quota (day TEXT, route TEXT, tokens INTEGER NOT NULL, attempts INTEGER NOT NULL, PRIMARY KEY(day,route))')

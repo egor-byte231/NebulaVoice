@@ -103,7 +103,7 @@ def route_priority(route):
 def provider_pace(name):
     """Share rate limits across model IDs on a single API key."""
     if name.startswith("AetherComputee "):
-        return "AetherComputee", 12.1
+        return "AetherComputee", 0.0  # no local fixed RPM; upstream 429 controls cooldown
     if name.startswith("Vaaya "):
         return "Vaaya", 2.1
     if name.startswith("SandBase "):
@@ -126,7 +126,7 @@ def rate_limit_routes(name):
 
 def quota_description(name):
     if name.startswith("AetherComputee "):
-        return "1.5M/добу + перенос; до 5M/добу (IST); 46.5M/міс.; 5 RPM"
+        return "1.5M/добу + перенос; до 5M/добу (IST); 46.5M/міс.; фактичний ліміт API"
     if name.startswith("Vaaya "):
         return "200k ток./добу спільно (IST)"
     if name.startswith("SandBase "):

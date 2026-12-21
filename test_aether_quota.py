@@ -1,4 +1,8 @@
 import sqlite3
+import ast
+import asyncio
+import time
+from pathlib import Path
 import unittest
 from datetime import datetime
 import nebulla_aether_quota as q
@@ -93,7 +97,28 @@ class AetherTests(unittest.TestCase):
             env={'AETHERCOMPUTEE_API_KEY':'test','AETHERCOMPUTEE_FREE_PLAN_CONFIRMED':'1'}
             self.assertEqual(new_text_config(route,env),('test',route[2],route[3]))
             self.assertFalse(user_traffic_allowed(name,env))
-            self.assertEqual(provider_pace(name),('AetherComputee',12.1))
+            self.assertEqual(provider_pace(name),('AetherComputee',0.0))
             self.assertEqual(set(rate_limit_routes(name)),set(self.names))
             env['AETHERCOMPUTEE_USER_TRAFFIC']='1'
             self.assertTrue(user_traffic_allowed(name,env))
+
+
+class AetherPacingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_fixed_rpm_and_shared_concurrency_gate(self):
+        mod=ast.parse(Path(__file__).with_name('main.py').read_text())
+        node=next(n for n in mod.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='text_api_pace')
+        slots=asyncio.Semaphore(5)
+        until=[0]
+        ns={'aether_slots':slots,'blocked':lambda n:until[0],'time':time}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'<pace>','exec'),ns)
+        pace=ns['text_api_pace']
+        names=[r[0] for r in AETHER_ROUTES]
+        # Thirty immediate admissions are not throttled by a minute counter.
+        for i in range(30):
+            self.assertTrue(await pace(names[i%5]))
+        for _ in range(5): await slots.acquire()
+        self.assertFalse(await pace(names[0]))
+        slots.release()
+        self.assertTrue(await pace(names[1]))
+        until[0]=time.time()+30
+        self.assertFalse(await pace(names[2]))

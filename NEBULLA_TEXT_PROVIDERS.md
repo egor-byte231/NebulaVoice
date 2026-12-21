@@ -104,7 +104,7 @@ POST for a configured model absent from that provider's live catalog.
   advertised for prototyping; enable `AETHERCOMPUTEE_USER_TRAFFIC=1` only
   after confirming permission for live bot traffic, and run
   `/ai_diagnose aethercomputee` to verify the configured routes.
-- Five pinned model IDs, shared pacing at 5 RPM, shared account cap of
+- Five pinned model IDs, no fixed local RPM, up to 5 concurrent in-flight requests, and a shared account cap of
   1.5M tokens/day base allocation with unused local budget carried forward
   within the same calendar month (India time). The daily spend ceiling is 5M
   including carry, monthly ceiling is 46.5M, leaving 3.5M provider headroom.
@@ -130,4 +130,9 @@ For normal prompts reserve HTTP timeouts are 15/18/20/20 seconds respectively,
 subject to the existing shared 20-second new-provider budget. Slow reserves
 are skipped for simple chat replies and if insufficient budget remains;
 DeepSeek keeps the existing 6/12 second caps. Other provider priorities,
-shared quota/pacing, and the verified-only and free-plan gates remain intact.
+shared quota and provider cooldown, and the verified-only and free-plan gates remain intact.
+
+AetherComputee no longer enforces a local 12.1-second interval between calls.
+All models share five in-flight slots, and HTTP 429 pauses the shared key
+according to Retry-After (or 60s when missing). This is not a guarantee of
+provider throughput; the upstream free-tier rate limit still applies.

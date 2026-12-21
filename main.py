@@ -4954,6 +4954,8 @@ def text_api_failure(name,status,headers=None,label=None):
         block('text:'+name,extra_cooldown(300,failures) if name in NEW_ROUTE_NAMES else 300)
 
 async def text_api_pace(name):
+    if name.startswith('AetherComputee '):
+        return not aether_slots.locked() and blocked('text:'+name)<=time.time()
     scope,interval=provider_pace(name)
     lock=text_api_locks.setdefault(scope,asyncio.Lock())
     async with lock:
@@ -5109,6 +5111,11 @@ async def run_load_test(message,config):
                             row['seconds']+=time.monotonic()-sent
                             attempts.append(name+': OK')
                             break
+                        except aether_quota.AetherTemporarilyUnavailable:
+                            attempts.append(name+': зайняті слоти або пауза API')
+                            text_charge(day,name,-reserve,-1,category='test')
+                            tokens-=reserve
+                            continue
                         except aether_quota.AetherBudgetExceeded:
                             attempts.append(name+': локальна квота вичерпана')
                             text_charge(day,name,-reserve,-1,category='test')
@@ -6110,6 +6117,7 @@ from contextlib import asynccontextmanager
 vireonix_slots=asyncio.Semaphore(6)
 sensenova_slots=asyncio.Semaphore(6)
 modelscope_slots=asyncio.Semaphore(1)
+aether_slots=asyncio.Semaphore(5)
 sensenova_rate_lock=asyncio.Lock()
 sensenova_starts=[]
 
@@ -6257,12 +6265,17 @@ async def text_post(session,name,url,**kwargs):
             except Exception:
                 logging.exception('Vireonix statistics write failed')
     elif name.startswith('AetherComputee '):
-        reservation=aether_quota.reserve(db,name,kwargs['json'])
-        async with measured_text_post(session,name,url,**kwargs) as response:
-            if response.status==200:
-                data=await response.json()
-                aether_quota.settle(db,name,reservation,data.get('usage'))
-            yield response
+        # Do not queue or impose a fixed RPM; still respect account-wide 429
+        # cooldown and at most five in-flight requests across model IDs.
+        if aether_slots.locked() or blocked('text:'+name)>time.time():
+            raise aether_quota.AetherTemporarilyUnavailable()
+        async with aether_slots:
+            reservation=aether_quota.reserve(db,name,kwargs['json'])
+            async with measured_text_post(session,name,url,**kwargs) as response:
+                if response.status==200:
+                    data=await response.json()
+                    aether_quota.settle(db,name,reservation,data.get('usage'))
+                yield response
     elif name.startswith('ModelScope '):
         async with modelscope_slots:
             async with measured_text_post(session,name,url,**kwargs) as response:
@@ -6394,6 +6407,11 @@ async def text_diagnose_provider(routes,progress=None):
                     else:
                         lines.append(f'POST: HTTP 200 · порожня або обрізана відповідь · {elapsed:.1f} с')
                         update(name,'error',f'порожня або обрізана · {elapsed:.1f} с')
+            except aether_quota.AetherTemporarilyUnavailable:
+                text_charge(day,name,0,-1)
+                lines.append('POST пропущено: зайняті слоти або пауза AetherComputee')
+                update(name,'skipped','зайняті слоти або пауза API')
+                continue
             except aether_quota.AetherBudgetExceeded:
                 text_charge(day,name,0,-1)
                 lines.append('POST пропущено: локальна квота AetherComputee вичерпана')
@@ -9067,6 +9085,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 block('text:'+name,60)
                 attempt['status']='rejected: provider message'
                 continue
+        except aether_quota.AetherTemporarilyUnavailable:
+            text_charge(day,name,0,-1)
+            attempt['status']='зайняті слоти або пауза AetherComputee'
+            continue
         except aether_quota.AetherBudgetExceeded:
             text_charge(day,name,0,-1)
             attempt['status']='локальна квота AetherComputee вичерпана'
