@@ -12,6 +12,18 @@ AETHER_ROUTES = [("AetherComputee " + label, "AETHERCOMPUTEE_API_KEY", AETHER_UR
                      ("GLM 5.4", "glm-5.4"), ("MiMo 2.6 Flash", "mimo-2.6-flash"),
                      ("GLM 5.3 Flash", "glm-5.3-flash"), ("Claude Fable 5.2", "claude-fable-5.2")]]
 
+# Per-organization, per-model free limits documented by Munito.
+MUNITO_URL = "https://api.eu.munito.ai/inference/v1/chat/completions"
+MUNITO_MODELS = {
+    # model ID, daily tokens, requests/minute
+    "Munito DeepSeek V4.1 Flash 1017": ("deepseek-ai/deepseek-v4.1-flash-1017", 2_000_000, 200),
+    "Munito Qwen4 35B-A3B": ("qwen/qwen4-35b-a3b", 4_000_000, 150),
+    "Munito Gemma 4 12B": ("google/gemma-4-12b", 4_000_000, 20),
+    "Munito Inkling 2 Mini": ("thinkingmachines/inkling-2-mini", 4_000_000, 15),
+    "Munito DeepSeek V4.1 Flash 1214": ("deepseek-ai/deepseek-v4.1-flash-1214", 4_000_000, 2.5),
+}
+MUNITO_ROUTES = [(name, "MUNITO_API_KEY", MUNITO_URL, spec[0]) for name, spec in MUNITO_MODELS.items()]
+
 NEW_TEXT_ROUTES = [
     ("SandBase GLM 5.3 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "z-ai/glm-5.3-flash:free"),
     ("SilvR DeepSeek V4 Pro", "SILVR_API_KEY", SILVR_URL, "deepseek-v4-pro"),
@@ -23,16 +35,56 @@ NEW_TEXT_ROUTES = [
     ("Vaaya GPT-OSS 20B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-20b:free"),
     ("SandBase DeepSeek V4.1 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "deepseek/deepseek-v4.1-flash:free"),
     *AETHER_ROUTES,
+    *MUNITO_ROUTES,
 ]
 NEW_ROUTE_NAMES = frozenset(route[0] for route in NEW_TEXT_ROUTES)
-PRIORITY = {route[0]: i for i, route in enumerate(NEW_TEXT_ROUTES[:4])}
-# Optional free ModelScope Pro remains a backup for SilvR Pro.
-PRIORITY["ModelScope DeepSeek V4 Pro"] = PRIORITY["SilvR DeepSeek V4 Pro"]
+# Capability-first priority (approximate, not measured provider speed). The final nine
+# external providers are deliberately kept behind every other configured API.
+TEXT_PRIORITY_ORDER = (
+    "AetherComputee Claude Fable 5.2",
+    "SilvR DeepSeek V4 Pro",
+    "ModelScope DeepSeek V4 Pro",
+    "Munito DeepSeek V4.1 Flash 1214",
+    "SandBase DeepSeek V4.1 Flash 1214",
+    "AetherComputee GLM 5.4",
+    "AetherComputee DeepSeek V4.1 Flash",
+    "SandBase DeepSeek V4.1 Flash",
+    "Munito DeepSeek V4.1 Flash 1017",
+    "Vaaya DeepSeek V4 Flash",
+    "AetherComputee MiMo 2.6 Flash",
+    "SandBase GLM 5.3 Flash",
+    "AetherComputee GLM 5.3 Flash",
+    "Munito Qwen4 35B-A3B",
+    "Munito Inkling 2 Mini",
+    "Groq 1 Qwen",
+    "Groq 2 Qwen",
+    "Groq 1",
+    "Groq 2",
+    "Vaaya GPT-OSS 120B",
+    "Vaaya Gemma 4 26B",
+    "Groq 1 20B",
+    "Groq 2 20B",
+    "Vaaya GPT-OSS 20B",
+    "Munito Gemma 4 12B",
+    "Groq 1 ALLAM",
+    "Groq 2 ALLAM",
+    "SenseNova",
+    "Requesty",
+    "Routeway",
+    "DreamPrompting",
+    "xKiro",
+    "OpenRouter",
+    "Vireonix",
+    "Vikasit",
+    "Airforce",
+)
+PRIORITY = {name: index for index, name in enumerate(TEXT_PRIORITY_ORDER)}
 LOW_REASONING_ROUTES = frozenset({
     "SandBase GLM 5.3 Flash", "SandBase DeepSeek V4.1 Flash 1214",
     "SilvR DeepSeek V4 Pro", "ModelScope DeepSeek V4 Pro", "Vaaya DeepSeek V4 Flash",
     "SandBase DeepSeek V4.1 Flash",
     *(route[0] for route in AETHER_ROUTES),
+    *(n for n in MUNITO_MODELS if "Gemma" not in n),
 })
 
 
@@ -75,6 +127,8 @@ def new_text_config(route, env=None):
     elif name.startswith("AetherComputee "):
         if env.get("AETHERCOMPUTEE_FREE_PLAN_CONFIRMED") != "1":
             key = ""
+    elif name in MUNITO_MODELS and env.get("MUNITO_FREE_PLAN_CONFIRMED") != "1":
+        key = ""
     return key or None, url, model
 
 
@@ -84,24 +138,21 @@ def user_traffic_allowed(name, env=None):
         return env.get("MODELSCOPE_USER_TRAFFIC") == "1"
     if name.startswith("AetherComputee "):
         return env.get("AETHERCOMPUTEE_USER_TRAFFIC") == "1"
+    if name in MUNITO_MODELS:
+        return env.get("MUNITO_USER_TRAFFIC") == "1"
     return True
 
 
 def route_priority(route):
-    name = route[0]
-    if name in PRIORITY:
-        return PRIORITY[name], 0
-    if name == "SandBase DeepSeek V4.1 Flash":
-        return 3, 1
-    if name in NEW_ROUTE_NAMES:
-        # All verified new free routes outrank legacy Groq.
-        return 3, 2 + [r[0] for r in NEW_TEXT_ROUTES].index(name)
-    return (4 if name.startswith("Groq ") else 5 if name == "SenseNova" else
-            6 if name == "Vireonix" else 7, int("ALLAM" in name.upper()))
+    # Unknown or synthetic test-only routes cannot outrank configured APIs.
+    # Local Qwen remains the separate final emergency fallback.
+    return PRIORITY.get(route[0], len(PRIORITY))
 
 
 def provider_pace(name):
     """Share rate limits across model IDs on a single API key."""
+    if name in MUNITO_MODELS:
+        return name, 60 / MUNITO_MODELS[name][2]
     if name.startswith("AetherComputee "):
         return "AetherComputee", 0.0  # no local fixed RPM; upstream 429 controls cooldown
     if name.startswith("Vaaya "):
@@ -125,6 +176,9 @@ def rate_limit_routes(name):
 
 
 def quota_description(name):
+    if name in MUNITO_MODELS:
+        _, daily, rpm = MUNITO_MODELS[name]
+        return f"{daily:,} ток./добу (UTC); {rpm:g} зап./хв".replace(",", " ")
     if name.startswith("AetherComputee "):
         return "1.5M/добу + перенос; до 5M/добу (IST); 46.5M/міс.; фактичний ліміт API"
     if name.startswith("Vaaya "):
@@ -156,9 +210,9 @@ AETHER_RESERVE_TIMEOUTS = {
 def route_wait_skip(name, simple, remaining):
     if name not in AETHER_RESERVE_TIMEOUTS:
         return None
-    if simple:
-        return 'повільний резерв: лише звичайні запити'
-    if remaining < AETHER_RESERVE_TIMEOUTS[name][0]:
+    # Do not exclude a higher-ranked model solely because the reply is short.
+    # Retain the shared latency budget and skip when too little time remains.
+    if remaining < (6 if simple else AETHER_RESERVE_TIMEOUTS[name][0]):
         return 'недостатньо часу для повільного резерву'
     return None
 
@@ -167,5 +221,5 @@ def live_text_timeout(name, simple, remaining):
     if name not in NEW_ROUTE_NAMES:
         return 20
     # Short chat answers should not wait 20 seconds for each unavailable route.
-    ceiling = 6 if simple else AETHER_RESERVE_TIMEOUTS.get(name, (0,12))[1]
+    ceiling = (12 if name in AETHER_RESERVE_TIMEOUTS else 6) if simple else AETHER_RESERVE_TIMEOUTS.get(name, (0,12))[1]
     return max(0.1, min(ceiling, remaining))

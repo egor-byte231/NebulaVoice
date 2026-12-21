@@ -8,6 +8,7 @@ def classify_error(status, body=''):
     """Only fixed labels can leave this function, even for hostile error bodies."""
     body = body.lower()[:8192]
     rules = [
+        (r"free_daily_limit_exceeded", "денна квота Munito вичерпана"),
         (r'(?:github).{0,80}(?:verif|connect|link|age|90\s*days)|(?:verif|connect|link).{0,80}github',
          'потрібна верифікація GitHub'),
         (r'free[_ -]?(?:llm|tier|plan|access).{0,100}(?:verif|activat|enable|eligible|required|not|denied)|not[_ -]?eligible',

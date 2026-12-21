@@ -109,7 +109,7 @@ class AetherPacingTests(unittest.IsolatedAsyncioTestCase):
         node=next(n for n in mod.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='text_api_pace')
         slots=asyncio.Semaphore(5)
         until=[0]
-        ns={'aether_slots':slots,'blocked':lambda n:until[0],'time':time}
+        ns={'aether_slots':slots,'blocked':lambda n:until[0],'time':time,'MUNITO_MODELS':{}}
         exec(compile(ast.Module(body=[node],type_ignores=[]),'<pace>','exec'),ns)
         pace=ns['text_api_pace']
         names=[r[0] for r in AETHER_ROUTES]

@@ -1,9 +1,13 @@
 # Free text AI routes (Azure VPS)
 
-Live priority: **GLM-5.3 Flash (SandBase) → DeepSeek V4 Pro (SilvR) →
-DeepSeek V4.1 Flash 1214 (SandBase) → DeepSeek V4 Flash (Vaaya)**,
-followed by existing providers and local Qwen. The optional ModelScope
-V4 Pro route remains a backup at the Pro priority, disabled by default.
+Live priority is defined once in `TEXT_PRIORITY_ORDER` in
+`nebulla_text_providers.py`, covering every configured external text route.
+The ranking emphasizes estimated model capability, not provider speed or quota.
+Claude Fable 5.2, DeepSeek V4 Pro and DeepSeek V4.1 Flash 1214 lead the
+queue when enabled and verified; the exact ordering is approximate. The last nine external reserves are
+SenseNova, Requesty, Routeway, DreamPrompting, xKiro, OpenRouter,
+Vireonix, Vikasit and Airforce in that order. Local Qwen is the separate
+final emergency fallback. SmartMod remains separate.
 All existing routes remain present. Unconfigured, rate-limited, or failed routes
 are skipped by the existing quality/failover loop. Vaaya also supplies Gemma 4
 26B and GPT-OSS 120B/20B as additional fallback routes.
@@ -49,8 +53,7 @@ be verified by offline tests.
 
 ## Owner statistics and fallback
 
-Owner Panel → Text AI lists every text route in configuration order, with
-the new providers first. All rows start collapsed; open individual models
+Owner Panel → Text AI lists every text route in the configured priority order. All rows start collapsed; open individual models
 to see UTC daily usage, measured API outcomes, latency, last result,
 cooldown and estimated or published quotas. Telegram /ai_status provides
 the same details per individual expandable button. A configured key is
@@ -123,13 +126,13 @@ POST for a configured model absent from that provider's live catalog.
 - Free request contents may be logged for 30 days by the provider: review
   privacy requirements before enabling live user traffic.
 
-AetherComputee model order (based on the owner's successful live probes):
-DeepSeek V4.1 Flash → GLM 5.4 → MiMo 2.6 Flash → GLM 5.3 Flash → Claude
-Fable 5.2. The last route still requires a successful probe after HTTP 429.
+AetherComputee capability-first model order: Claude Fable 5.2 → GLM 5.4 →
+DeepSeek V4.1 Flash → MiMo 2.6 Flash → GLM 5.3 Flash.
+Claude still requires a successful probe after HTTP 429.
 For normal prompts reserve HTTP timeouts are 15/18/20/20 seconds respectively,
-subject to the existing shared 20-second new-provider budget. Slow reserves
-are skipped for simple chat replies and if insufficient budget remains;
-DeepSeek keeps the existing 6/12 second caps. Other provider priorities,
+subject to the existing shared 20-second new-provider budget. Higher-ranked slow routes can also serve simple replies, with up to 12 seconds
+within the existing shared simple-request budget. Routes are skipped if too little
+time remains; DeepSeek keeps the existing 6/12 second caps. Other provider priorities,
 shared quota and provider cooldown, and the verified-only and free-plan gates remain intact.
 
 AetherComputee no longer enforces a local 12.1-second interval between calls.
@@ -143,3 +146,18 @@ configured free-plan and user-traffic permissions, and a persistent 5-minute
 per-provider gap (24 automatic checks per provider per UTC day). Failed
 checks back off 10/20/40/60 minutes; no automatic paid route or user content
 is sent. Successful measured probes restore verified status.
+
+### Munito AI (optional, EU)
+- https://docs.munito.ai/rate-limits — free per-model quota resets 00:00 UTC.
+- Use an unfunded Free organization, with verified phone. Do not add credits:
+  flex is a service tier, not a free-only billing switch.
+- Set `MUNITO_API_KEY` and `MUNITO_FREE_PLAN_CONFIRMED=1`; run
+  `/ai_diagnose munito` in the owner's private chat. Set
+  `MUNITO_USER_TRAFFIC=1` after confirming the plan and successful probes.
+- DeepSeek 1017: 2M/day, 200 RPM; Qwen4 35B-A3B: 4M/day, 150 RPM;
+  Gemma 4 12B: 4M/day, 20 RPM; Inkling 2 Mini: 4M/day, 15 RPM;
+  DeepSeek 1214: 4M/day, 2.5 RPM. Separate limits (18M theoretical total).
+- Per-model local conservative reservation and actual usage reconciliation.
+  Upstream quota/capacity always takes precedence; no rollover or paid fallback.
+- Preview models can change; free traffic has low priority (429/503 possible).
+- Existing provider routing remains as backup.

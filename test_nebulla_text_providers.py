@@ -7,7 +7,7 @@ from nebulla_text_providers import (
     NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config, user_traffic_allowed,
     route_priority, provider_pace, rate_limit_routes, quota_description, LOW_REASONING_ROUTES,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation,
-    AETHER_ROUTES, live_text_timeout, route_wait_skip,
+    AETHER_ROUTES, live_text_timeout, route_wait_skip, TEXT_PRIORITY_ORDER,
 )
 
 
@@ -15,31 +15,39 @@ class FreeTextProviderTests(unittest.TestCase):
     def setUp(self):
         self.routes = {route[0]: route for route in NEW_TEXT_ROUTES}
 
-    def test_priority_over_existing_providers(self):
-        existing = [('Groq 1',), ('SenseNova',), ('Vireonix',), ('OpenRouter',)]
-        active = [r for r in NEW_TEXT_ROUTES if user_traffic_allowed(r[0], {})]
-        result = sorted(existing + list(reversed(active)), key=route_priority)
-        self.assertEqual([r[0] for r in result[:4]], [
-            'SandBase GLM 5.3 Flash', 'SilvR DeepSeek V4 Pro',
-            'SandBase DeepSeek V4.1 Flash 1214', 'Vaaya DeepSeek V4 Flash',
+    def test_complete_priority_and_last_reserves(self):
+        main = ast.parse(Path(__file__).with_name('main.py').read_text())
+        definition = next(n.value for n in main.body if isinstance(n, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == "TEXT_ROUTES" for t in n.targets))
+        self.assertIsInstance(definition.elts[0], ast.Starred)
+        routes = list(NEW_TEXT_ROUTES) + [ast.literal_eval(n) for n in definition.elts[1:]]
+        ordered = [r[0] for r in sorted(reversed(routes), key=route_priority)]
+        self.assertEqual(len(routes), 36)
+        self.assertEqual(len(set(ordered)), 36)
+        self.assertEqual(tuple(ordered), TEXT_PRIORITY_ORDER)
+        self.assertEqual(ordered[:4], [
+            "AetherComputee Claude Fable 5.2", "SilvR DeepSeek V4 Pro",
+            "ModelScope DeepSeek V4 Pro", "Munito DeepSeek V4.1 Flash 1214",
         ])
-        self.assertEqual(set(r[0] for r in result[:len(active)]),set(r[0] for r in active))
-        self.assertEqual(result[len(active)][0], 'Groq 1')
-        self.assertEqual(len(result), len(active) + len(existing))
-        self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
-                         route_priority(('SilvR DeepSeek V4 Pro',)))
+        self.assertEqual(ordered[-9:], [
+            "SenseNova", "Requesty", "Routeway", "DreamPrompting", "xKiro",
+            "OpenRouter", "Vireonix", "Vikasit", "Airforce",
+        ])
+        self.assertEqual(len(set(route_priority(r) for r in routes)), 36)
+        self.assertGreater(route_priority(("Unknown",)), route_priority(("Airforce",)))
 
     def test_aether_owner_measured_priority_and_latency(self):
-        expected=['DeepSeek V4.1 Flash','GLM 5.4','MiMo 2.6 Flash','GLM 5.3 Flash','Claude Fable 5.2']
+        expected=['Claude Fable 5.2','GLM 5.4','DeepSeek V4.1 Flash','MiMo 2.6 Flash','GLM 5.3 Flash']
         names=['AetherComputee '+n for n in expected]
         self.assertEqual([r[0] for r in sorted(reversed(AETHER_ROUTES),key=route_priority)],names)
-        self.assertEqual([live_text_timeout(n,False,20) for n in names],[12,15,18,20,20])
-        self.assertIsNone(route_wait_skip(names[0],True,6))
-        for n in names[1:]:
-            self.assertIsNotNone(route_wait_skip(n,True,12))
-            self.assertIsNotNone(route_wait_skip(n,False,5))
+        self.assertEqual([live_text_timeout(n,False,20) for n in names],[20,15,12,18,20])
+        for n in names:
+            self.assertIsNone(route_wait_skip(n,True,12))
             self.assertIsNone(route_wait_skip(n,False,20))
-        self.assertEqual(live_text_timeout(names[3],False,19),19)
+        for n in (names[0],names[1],names[3],names[4]):
+            self.assertIsNotNone(route_wait_skip(n,True,5))
+            self.assertEqual(live_text_timeout(n,True,12),12)
+        self.assertEqual(live_text_timeout(names[0],False,19),19)
 
     def test_deepseek_gets_bounded_reasoning_headroom(self):
         for name in DEEPSEEK_ROUTES:
@@ -63,7 +71,7 @@ class FreeTextProviderTests(unittest.TestCase):
 
     def test_free_ids_and_hosts_cannot_be_overwritten(self):
         for route in NEW_TEXT_ROUTES:
-            if route[0].startswith(('ModelScope ', 'SilvR ', 'AetherComputee ')):
+            if route[0].startswith(('ModelScope ', 'SilvR ', 'AetherComputee ', 'Munito ')):
                 continue
             key, url, model = new_text_config(route, {
                 route[1]: 'test-key',

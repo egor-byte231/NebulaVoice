@@ -2,10 +2,11 @@ from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, route_wait_skip, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
-    DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
+    DEEPSEEK_ROUTES, generation_limits, generation_after_truncation, MUNITO_MODELS)
 from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 import nebulla_aether_quota as aether_quota
+import nebulla_munito_quota as munito_quota
 import nebulla_text_recovery as text_recovery
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown, DiagnosticProgress, diagnostic_progress_updates
@@ -4939,7 +4940,7 @@ def text_api_failure(name,status,headers=None,label=None):
     text_api_health[name]=failures
     if status==429:
         for affected in rate_limit_routes(name):
-            block('text:'+affected,text_retry_delay(headers or {}))
+            block('text:'+affected,max(text_retry_delay(headers or {}),munito_quota.reset_seconds() if name.startswith('Munito ') and label=='денна квота Munito вичерпана' else 0))
     elif name.startswith('AetherComputee ') and status in (401,402,403):
         for affected in rate_limit_routes(name):
             block('text:'+affected, 900 if status==402 else extra_cooldown(900,failures))
@@ -4955,6 +4956,7 @@ def text_api_failure(name,status,headers=None,label=None):
         block('text:'+name,extra_cooldown(300,failures) if name in NEW_ROUTE_NAMES else 300)
 
 async def text_api_pace(name):
+    if name in MUNITO_MODELS and munito_quota.remaining(db,name)<1: return False
     if name.startswith('AetherComputee '):
         return not aether_slots.locked() and blocked('text:'+name)<=time.time()
     scope,interval=provider_pace(name)
@@ -5117,7 +5119,7 @@ async def run_load_test(message,config):
                             text_charge(day,name,-reserve,-1,category='test')
                             tokens-=reserve
                             continue
-                        except aether_quota.AetherBudgetExceeded:
+                        except (aether_quota.AetherBudgetExceeded,munito_quota.MunitoBudgetExceeded):
                             attempts.append(name+': локальна квота вичерпана')
                             text_charge(day,name,-reserve,-1,category='test')
                             tokens-=reserve
@@ -6095,6 +6097,7 @@ TEXT_ROUTES=[
  ('SenseNova','SENSENOVA_API_KEY','https://token.sensenova.ai/v1/chat/completions','sensenova-6.8-flash'),
 ]
 aether_quota.init(db)
+munito_quota.init(db)
 if os.getenv('AETHERCOMPUTEE_API_KEY','').strip() and os.getenv('AETHERCOMPUTEE_FREE_PLAN_CONFIRMED')=='1':
     aether_quota.start_account(db)
 db.execute('CREATE TABLE IF NOT EXISTS text_usage (day TEXT, route TEXT, tokens INTEGER, attempts INTEGER, PRIMARY KEY(day,route))')
@@ -6112,6 +6115,7 @@ def text_config(route):
         return os.getenv(key),os.getenv(prefix+'_TEXT_URL',url),model
     return os.getenv(key),os.getenv(prefix+'_TEXT_URL',url),model if name.endswith((' Qwen',' ALLAM')) else os.getenv(prefix+'_TEXT_MODEL',model)
 def text_headers(name,key):
+    if name in MUNITO_MODELS: return {'Authorization':'Bearer '+key,'munito-service-tier':'flex'}
     return {} if name=='Vireonix' else {'Authorization':'Bearer '+key}
 
 from contextlib import asynccontextmanager
@@ -6278,6 +6282,20 @@ async def text_post(session,name,url,**kwargs):
                     data=await response.json()
                     aether_quota.settle(db,name,reservation,data.get('usage'))
                 yield response
+    elif name in MUNITO_MODELS:
+        payload=dict(kwargs['json'],store=False)
+        kwargs['json']=payload
+        reservation=munito_quota.reserve(db,name,payload)
+        async with measured_text_post(session,name,url,**kwargs) as response:
+            if response.status==200:
+                data=await response.json()
+                munito_quota.settle(db,name,reservation,data.get('usage'))
+            elif response.status==429:
+                munito_quota.settle(db,name,reservation,{'total_tokens':0})
+                if getattr(response,'_nebulla_error_summary',None)=='денна квота Munito вичерпана':
+                    munito_quota.mark_exhausted(db,name,reservation[0])
+                    block('text:'+name,munito_quota.reset_seconds())
+            yield response
     elif name.startswith('ModelScope '):
         async with modelscope_slots:
             async with measured_text_post(session,name,url,**kwargs) as response:
@@ -6395,7 +6413,7 @@ async def text_diagnose_provider(routes,progress=None,automatic=False):
                         lines.append(f'POST: HTTP {response.status} · {elapsed:.1f} с · {label}')
                         update(name,'error',f'HTTP {response.status} · {elapsed:.1f} с')
                         text_api_failure(name,response.status,response.headers,getattr(response,'_nebulla_error_summary',None))
-                        if response.status in (401,402,429) or (response.status==403 and name.startswith('Vaaya ') and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа')):
+                        if response.status in (401,402) or (response.status==429 and name not in MUNITO_MODELS) or (response.status==403 and name.startswith('Vaaya ') and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа')):
                             shared_block='спільний ключ/квота відхилили попередній запит'
                         continue
                     data=await response.json()
@@ -6420,9 +6438,9 @@ async def text_diagnose_provider(routes,progress=None,automatic=False):
                 lines.append('POST пропущено: зайняті слоти або пауза AetherComputee')
                 update(name,'skipped','зайняті слоти або пауза API')
                 continue
-            except aether_quota.AetherBudgetExceeded:
+            except (aether_quota.AetherBudgetExceeded,munito_quota.MunitoBudgetExceeded):
                 text_charge(day,name,0,-1)
-                lines.append('POST пропущено: локальна квота AetherComputee вичерпана')
+                lines.append('POST пропущено: локальна денна квота API вичерпана')
                 update(name,'skipped','локальна квота вичерпана')
                 continue
             except Exception as exc:
@@ -6452,6 +6470,7 @@ async def text_recovery_once():
         scope,_=provider_pace(name)
         if not text_recovery.scope_ready(db,scope,now,day) or not text_recovery.quota_room(db,scope,now):
             continue
+        if name.startswith('Munito ') and munito_quota.remaining(db,name)<2000: continue
         if scope=='AetherComputee':
             budget=aether_quota.snapshot(db)
             if min(budget['remaining'],budget['month_remaining'])<2000 or (name in aether_quota.FRONTIER and (budget['frontier']+2000>aether_quota.FRONTIER_LIMIT or budget['frontier_requests']>=aether_quota.FRONTIER_REQUESTS)):
@@ -6489,8 +6508,8 @@ async def text_recovery_monitor():
 async def text_diagnose(m:Message):
     parts=(m.text or '').split(maxsplit=1)
     scope_filter=parts[1].strip().casefold() if len(parts)>1 else ''
-    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce','aethercomputee'}:
-        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway, airforce або aethercomputee.')
+    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce','aethercomputee','munito'}:
+        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway, airforce, aethercomputee або munito.')
     if text_diagnose_lock.locked():
         return await m.answer('⏳ Діагностика вже триває.')
     async with text_diagnose_lock:
@@ -6501,14 +6520,14 @@ async def text_diagnose(m:Message):
         for route in TEXT_ROUTES:
             name=route[0]
             if name not in ('Routeway','Airforce') and name not in NEW_ROUTE_NAMES: continue
-            if scope_filter and provider_pace(name)[0].casefold()!=scope_filter: continue
+            if scope_filter and (('munito' if name in MUNITO_MODELS else provider_pace(name)[0].casefold())!=scope_filter): continue
             candidates.append(name)
             key,url,model=text_config(route)
             if not key or not url or not model or not url.startswith('https://'):
                 disabled.append(name+': вимкнено / ключ або підтвердження відсутні')
                 disabled_names.append(name)
                 continue
-            groups.setdefault((provider_pace(name)[0],url),[]).append((name,key,url,model))
+            groups.setdefault(('Munito' if name in MUNITO_MODELS else provider_pace(name)[0],url),[]).append((name,key,url,model))
         progress=DiagnosticProgress(candidates)
         for name in disabled_names:
             progress.set(name,'skipped','вимкнено / ключ відсутній')
@@ -6871,12 +6890,17 @@ def text_model_stats():
     usage={n:(t,a) for n,t,a in db.execute('SELECT route,tokens,attempts FROM text_usage WHERE day=?',(day,))}
     perf={n:(ok,errors,ms) for n,ok,errors,ms in db.execute('SELECT route,ok,errors,ms FROM text_performance WHERE day=?',(day,))}
     last=dict(db.execute('SELECT route,status FROM text_last_status'))
-    rows=model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
+    rows=model_stats(sorted(TEXT_ROUTES,key=route_priority),usage,perf,last,text_config,blocked,
         lambda n:user_traffic_allowed(n) and (n!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1'),
         time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}',text_route_verified)+live_api_rows(db,day)
     budget=aether_quota.snapshot(db)
     frontier, requests=budget['frontier'],budget['frontier_requests']
     for row in rows:
+        if row['name'] in MUNITO_MODELS:
+            name=row['name']
+            used=munito_quota.used(db,name)
+            limit=MUNITO_MODELS[name][1]
+            row['shared']=f'UTC: {used:,}/{limit:,}; залишок {max(0,limit-used):,} ток. (локальний облік з резервами)'.replace(',',' ')
         if row['name'].startswith('AetherComputee '):
             row['quota']=f'{budget["base"]:,} + {budget["carry"]:,} = {budget["base"]+budget["carry"]:,}; доступний ліміт доби {budget["limit"]:,} (IST)'.replace(',',' ')
             row['shared']=f'IST: {budget["used"]:,}/{budget["limit"]:,} за добу; {budget["month_used"]:,}/46 500 000 за місяць; перенос {budget["carry_next"]:,} (локально, включно з резервами)'.replace(',',' ')
@@ -9151,9 +9175,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             text_charge(day,name,0,-1)
             attempt['status']='зайняті слоти або пауза AetherComputee'
             continue
-        except aether_quota.AetherBudgetExceeded:
+        except (aether_quota.AetherBudgetExceeded,munito_quota.MunitoBudgetExceeded):
             text_charge(day,name,0,-1)
-            attempt['status']='локальна квота AetherComputee вичерпана'
+            attempt['status']='локальна денна квота API вичерпана'
             continue
         except Exception as e:
             text_api_failure(name,408 if isinstance(e,asyncio.TimeoutError) and name in NEW_ROUTE_NAMES else 503)
