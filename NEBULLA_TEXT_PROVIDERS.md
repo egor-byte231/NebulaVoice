@@ -122,3 +122,12 @@ POST for a configured model absent from that provider's live catalog.
   later that evening catches up once; no missed-day spam.
 - Free request contents may be logged for 30 days by the provider: review
   privacy requirements before enabling live user traffic.
+
+AetherComputee model order (based on the owner's successful live probes):
+DeepSeek V4.1 Flash → GLM 5.4 → MiMo 2.6 Flash → GLM 5.3 Flash → Claude
+Fable 5.2. The last route still requires a successful probe after HTTP 429.
+For normal prompts reserve HTTP timeouts are 15/18/20/20 seconds respectively,
+subject to the existing shared 20-second new-provider budget. Slow reserves
+are skipped for simple chat replies and if insufficient budget remains;
+DeepSeek keeps the existing 6/12 second caps. Other provider priorities,
+shared quota/pacing, and the verified-only and free-plan gates remain intact.

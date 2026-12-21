@@ -9,8 +9,8 @@ SILVR_URL = "https://api.silvrai.net/v1/chat/completions"
 AETHER_URL = "https://api.aethercomputee.com/v1/chat/completions"
 AETHER_ROUTES = [("AetherComputee " + label, "AETHERCOMPUTEE_API_KEY", AETHER_URL, model)
                  for label, model in [("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
-                     ("GLM 5.3 Flash", "glm-5.3-flash"), ("MiMo 2.6 Flash", "mimo-2.6-flash"),
-                     ("GLM 5.4", "glm-5.4"), ("Claude Fable 5.2", "claude-fable-5.2")]]
+                     ("GLM 5.4", "glm-5.4"), ("MiMo 2.6 Flash", "mimo-2.6-flash"),
+                     ("GLM 5.3 Flash", "glm-5.3-flash"), ("Claude Fable 5.2", "claude-fable-5.2")]]
 
 NEW_TEXT_ROUTES = [
     ("SandBase GLM 5.3 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "z-ai/glm-5.3-flash:free"),
@@ -143,8 +143,29 @@ NEW_TEXT_BUDGET_SIMPLE = 12.0
 NEW_TEXT_BUDGET_NORMAL = 20.0
 
 
+# One owner probe measured 9.7s / 12.9s / 17.3s respectively. Slow
+# reserves should not time out just because an earlier route used the budget.
+AETHER_RESERVE_TIMEOUTS = {
+    'AetherComputee GLM 5.4': (12, 15),
+    'AetherComputee MiMo 2.6 Flash': (15, 18),
+    'AetherComputee GLM 5.3 Flash': (18, 20),
+    'AetherComputee Claude Fable 5.2': (18, 20),
+}
+
+
+def route_wait_skip(name, simple, remaining):
+    if name not in AETHER_RESERVE_TIMEOUTS:
+        return None
+    if simple:
+        return 'повільний резерв: лише звичайні запити'
+    if remaining < AETHER_RESERVE_TIMEOUTS[name][0]:
+        return 'недостатньо часу для повільного резерву'
+    return None
+
+
 def live_text_timeout(name, simple, remaining):
     if name not in NEW_ROUTE_NAMES:
         return 20
     # Short chat answers should not wait 20 seconds for each unavailable route.
-    return max(0.1, min(6 if simple else 12, remaining))
+    ceiling = 6 if simple else AETHER_RESERVE_TIMEOUTS.get(name, (0,12))[1]
+    return max(0.1, min(ceiling, remaining))

@@ -1,7 +1,7 @@
 from nebulla_profile_links import profile_link, profile_url
 from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config,
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
-    LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
+    LOW_REASONING_ROUTES, live_text_timeout, route_wait_skip, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
 from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
@@ -8965,6 +8965,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         elif (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): skip='зайняті слоти'
         elif name in NEW_ROUTE_NAMES and not text_route_verified(name): skip='потрібен успішний /ai_diagnose'
         elif name in NEW_ROUTE_NAMES and new_api_budget-new_api_seconds<1: skip='вичерпано бюджет очікування'
+        elif (wait_skip:=route_wait_skip(name,simple,new_api_budget-new_api_seconds)): skip=wait_skip
         elif not local and not await text_api_pace(name): skip='тимчасове обмеження частоти'
         if skip:
             diagnostic['route_skips'].append({'model':name,'reason':skip})

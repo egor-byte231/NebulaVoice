@@ -7,6 +7,7 @@ from nebulla_text_providers import (
     NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_config, user_traffic_allowed,
     route_priority, provider_pace, rate_limit_routes, quota_description, LOW_REASONING_ROUTES,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation,
+    AETHER_ROUTES, live_text_timeout, route_wait_skip,
 )
 
 
@@ -27,6 +28,18 @@ class FreeTextProviderTests(unittest.TestCase):
         self.assertEqual(len(result), len(active) + len(existing))
         self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
                          route_priority(('SilvR DeepSeek V4 Pro',)))
+
+    def test_aether_owner_measured_priority_and_latency(self):
+        expected=['DeepSeek V4.1 Flash','GLM 5.4','MiMo 2.6 Flash','GLM 5.3 Flash','Claude Fable 5.2']
+        names=['AetherComputee '+n for n in expected]
+        self.assertEqual([r[0] for r in sorted(reversed(AETHER_ROUTES),key=route_priority)],names)
+        self.assertEqual([live_text_timeout(n,False,20) for n in names],[12,15,18,20,20])
+        self.assertIsNone(route_wait_skip(names[0],True,6))
+        for n in names[1:]:
+            self.assertIsNotNone(route_wait_skip(n,True,12))
+            self.assertIsNotNone(route_wait_skip(n,False,5))
+            self.assertIsNone(route_wait_skip(n,False,20))
+        self.assertEqual(live_text_timeout(names[3],False,19),19)
 
     def test_deepseek_gets_bounded_reasoning_headroom(self):
         for name in DEEPSEEK_ROUTES:
