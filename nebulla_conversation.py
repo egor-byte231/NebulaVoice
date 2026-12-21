@@ -79,6 +79,44 @@ def explain_malformed_word(question,previous_answer):
         return "Мала на увазі «потихеньку», тобто все нормально. Невдало скоротила слово)"
     return None
 
+# A direct reply to an everyday question from the bot is an answer, not
+# a new request to interview the user. Match the last question only.
+_SOCIAL_QUESTION = re.compile(
+    r"\b(?:(?:що|шо|што|что|чо|че|чё)\s+(?:(?:ти|ты|зараз|сейчас)\s+)*(?:робиш|ділаєш|делаешь|робив|робила|делал|делала)"
+    r"|(?:чим|чем)\s+(?:(?:ти|ты|зараз|сейчас)\s+)*(?:займаєшся|занимаешься|зайнявся|зайнялася|занялся|занялась|зайнятий|зайнята|занят|занята)"
+    r"|(?:як|как)\s+(?:(?:у|в)\s+(?:тебе|тебя)\s+)?(?:справи|дела|ти|ты|життя|жизнь|настрій|настроение|день)"
+    r"|(?:де|где)\s+(?:ти|ты)|(?:що|шо|что)\s+(?:(?:у|в)\s+(?:тебе|тебя)\s+)?нового)\b", re.I)
+_NEW_REQUEST = re.compile(r"\b(?:напиши|напишіть|напишите|поясни|объясни|розкажи|расскажи|переклади|переведи|"
+    r"знайди|найди|пошукай|поищи|покажи|допоможи|помоги|порахуй|посчитай|зроби|сделай|"
+    r"згенеруй|сгенерируй|склади|составь|повтори|скажи|дай|скинь|надішли|пришли|"
+    r"чому|почему|навіщо|зачем|скільки|сколько|якщо|если)\b", re.I)
+
+
+def answers_social_question(question, previous_answer):
+    q=question.strip()
+    if (not q or len(q)>160 or re.search(r"[?？]",q) or _NEW_REQUEST.search(q) or q.startswith(("/", "!"))
+            or re.match(r"^(?:(?:а|ну)\s+)?(?:що|шо|что|як|как|де|где|хто|кто|коли|когда|чи|можна|можно)\b",q,re.I)):
+        return False
+    # Strip harmless trailing emoji/punctuation. Never use other users' history.
+    prior=(previous_answer or "").strip()
+    match=re.search(r"([^.!?？…\n]+)[?？][^\w?？]*$",prior)
+    return bool(match and _SOCIAL_QUESTION.search(match.group(1)))
+
+
+def trim_answered_question(answer):
+    """Keep the reaction, remove a redundant interview tail; reject question-only drafts."""
+    if not re.search(r"[?？]",answer):
+        return answer
+    first=re.search(r"[?？]",answer)
+    prefix=answer[:first.start()]
+    # The question is normally an independent sentence, but may be joined
+    # after a comma, e.g. «Окей, розумію, чим зайнявся?».
+    boundaries=list(re.finditer(r"[.!…)]\s+|,\s+(?=(?:а\s+)?(?:що|шо|что|чим|чем|як|как|де|где|чому|почему|коли|когда|ти|ты)\b)",prefix,re.I))
+    if not boundaries:
+        return ""
+    return prefix[:boundaries[-1].end()].strip(" ,")
+
+
 def conversational_intent(question, previous_answer=""):
     """Known social acts only; never classify a full request just for a keyword."""
     text = " ".join(question.strip().split()).casefold()
@@ -92,6 +130,8 @@ def conversational_intent(question, previous_answer=""):
         return "greeting"
     if _CHECKIN.fullmatch(text) or re.fullmatch(r"(?:та\s+)?(?:норм(?:ально)?|добре|хорошо|все ок)[,\s]+а\s+(?:ти|ты|твій|твоя|твой|твои|твої)(?: день| справи| дела)?"+_END,text):
         return "checkin"
+    if answers_social_question(question,previous_answer):
+        return "social_answer"
     if _CLARIFICATION.fullmatch(text) or quoted_word_clarification(question,previous_answer):
         return "clarification"
     if _REACTION.fullmatch(text):
@@ -117,6 +157,7 @@ _INTENT_RULES = {
     "greeting": "Звичайне привітання. Вітайся у відповідь без представлення, випадкових нових тем, нав’язаних запитань чи переліку можливостей.",
     "checkin": "Користувач питає про твою поточну діяльність, стан або присутність. Відповідай саме на це, як учасник уже розпочатої розмови. Не починай з нового привітання чи представлення. Не пиши, що готовий допомогти. Не вигадуй фізичних занять або людських переживань. Можна коротко й живо згадати саму розмову.",
     "clarification": "Людина перепитує. Якщо наведено попередню відповідь, поясни, що саме мав на увазі, або визнай, що ти не так зрозумів попередню репліку. Якщо співрозмовник перепитує конкретне слово або фразу з твоєї відповіді, поясни саме це слово простими словами; визнай власну описку або невдале формулювання. Не вигадуй нового значення, фактів чи нового питання. Не повторюй заплутану відповідь іншими словами і не вигадуй нової теми. Якщо немає контексту, коротко уточни, про що йдеться.",
+    "social_answer": "Ти вже поставив побутове запитання, і співрозмовник відповів. Врахуй саме його відповідь, навіть якщо це сленг, одне слово або жарт. Реагуй природно й коротко, не повторюй питання іншими словами і не став нового. Не вигадуй подробиць і не імітуй захват.",
     "reaction": "Прийми коротку реакцію на найближчу репліку. Не повторюй стару тему, якщо діалог уже завершився; не допитуй співрозмовника.",
 }
 
@@ -303,6 +344,8 @@ def optional_followup(question, intent, previous_answer, seed=0):
 def trim_social_question(answer, question, intent, previous_answer="", seed=0):
     if not intent:
         return answer
+    if intent=="social_answer":
+        return trim_answered_question(answer)
     # Match the entire tail of independent questions after a statement.
     tail=re.search(r"(?<=[.!…)]|,)\s+(?:[^.!?…\n]+[?？][)🙂😊😅\s]*)+$",answer)
     if tail:

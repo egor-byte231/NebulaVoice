@@ -463,3 +463,27 @@ class ReplyGreetingRoutingTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class AnsweredSocialQuestionTests(unittest.TestCase):
+    def test_activity_reply_is_not_new_question(self):
+        from nebulla_conversation import trim_social_question, optional_followup
+        previous="😂 Є, шарю! Чим зараз займаєшся?"
+        for reply in ("дрочу же", "Граю в ігри", "Сплю", "Їм", "Зараз працюю", "Нічим"):
+            intent=conversational_intent(reply,previous)
+            self.assertEqual(intent,"social_answer",reply)
+            self.assertEqual(dialogue_context_policy(intent,replied=True),"dialogue")
+            self.assertFalse(optional_followup(reply,intent,previous,4))
+            self.assertEqual(trim_social_question("Окей, розумію, чим зайнявся?",reply,intent,previous,4),"Окей, розумію")
+            self.assertEqual(trim_social_question("А чим ти зараз займаєшся?",reply,intent,previous),"")
+            self.assertEqual(trim_social_question("Зрозуміло, не відволікаю)",reply,intent,previous),"Зрозуміло, не відволікаю)")
+        self.assertIn("не став нового",social_style("social_answer"))
+
+    def test_other_questions_and_actual_requests(self):
+        from nebulla_conversation import answers_social_question
+        for prior in ("Ну що ти робиш? 😂", "Чем сейчас занимаешься?", "Як справи?", "Де ти?"):
+            self.assertTrue(answers_social_question("Вдома",prior),prior)
+        for reply in ("А ти?", "Чому так", "Напиши вірш", "Поясни формулу", "!трек", "Що робиш?", "Що таке RAM", "Як встановити Python"):
+            self.assertFalse(answers_social_question(reply,"Чим займаєшся?"),reply)
+        self.assertFalse(answers_social_question("Працюю","Як справи? Це добре."))
+        self.assertIsNone(conversational_intent("Працюю",""))
+        self.assertIsNone(conversational_intent("Працюю","Чи можна показати налаштування?"))
