@@ -57,7 +57,7 @@ def model_pairs(row):
         pairs=[('Сервіс' if k=='ID моделі' else k,v) for k,v in pairs if k!='Токени']
         pairs.extend([('Запитів за місяць',str(row['monthly_attempts'])),('Усього після оновлення',str(row['total_attempts']))])
     if row['state']=='unverified':
-        pairs.append(('Активація','/ai_diagnose — після успішного тесту'))
+        pairs.append(('Активація','Автоперевірка або /ai_diagnose — після успішного тесту'))
     if row['cooldown']:
         pairs.append(('Пауза ще', fmt(row['cooldown'], ' с')))
     if row['shared']:

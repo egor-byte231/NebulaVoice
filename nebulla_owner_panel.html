@@ -141,7 +141,7 @@ function renderTextAI(parent,data){
   const d=el('details','text-ai-model');d.dataset.textModel=m.name;d.open=opened.has(m.name);
   const title=el('summary'),label=el('div');add(label,el('strong','',m.name),el('small','',states[m.state]||'—'));title.append(label);
   const body=el('div','text-ai-body');
-  if(m.state==='unverified')body.append(el('p','note','Після успішного тесту /ai_diagnose модель знову отримає пріоритет.'));
+  if(m.state==='unverified')body.append(el('p','note','Автоматична перевірка відновить модель після успіху. Можна також запустити /ai_diagnose.'));
   pairsTable(body,[[m.kind==='external'?'Сервіс':'ID моделі',m.model],['Спроби API',num(m.attempts)],...(m.kind==='external'?[['Запитів за місяць',num(m.monthly_attempts)],['Усього після оновлення',num(m.total_attempts)]]:[['Токени',num(m.tokens)]]),['Успішні API-відповіді',num(m.ok)],['Помилки API',num(m.errors)],['Успішність виміряних API',m.rate==null?'—':m.rate+'%'],['Середній час успішних API',m.latency==null?'—':num(m.latency)+' мс'],['Останній результат',m.last||'—'],...(m.cooldown?[['Пауза ще',num(m.cooldown)+' с']]:[]),['Ліміт',m.quota],...(m.shared?[['Спільна квота',m.shared]]:[]),...(m.slots?[['Слоти',m.slots]]:[])]);
   if(m.name==='Vireonix')body.append(button('Погодинна статистика Vireonix',()=>run('owner:vireonix')));
   if(m.name==='Local Qwen')body.append(button('Налаштування Qwen',()=>run('localqwen:show')));

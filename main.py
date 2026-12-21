@@ -6,6 +6,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
 from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 import nebulla_aether_quota as aether_quota
+import nebulla_text_recovery as text_recovery
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown, DiagnosticProgress, diagnostic_progress_updates
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
@@ -6160,6 +6161,7 @@ def ensure_text_verification():
             if n in NEW_ROUTE_NAMES and status=='HTTP 200 · OK'])
 
 ensure_text_verification()
+text_recovery.init(db)
 
 def text_route_verified(name):
     if name not in NEW_ROUTE_NAMES: return True
@@ -6320,7 +6322,7 @@ async def retired_text_model_callback(c:CallbackQuery):
 # Owner-only real test: a short synthetic prompt, not any user's messages.
 text_diagnose_lock=asyncio.Lock()
 
-async def text_diagnose_provider(routes,progress=None):
+async def text_diagnose_provider(routes,progress=None,automatic=False):
     name,key,url,model=routes[0]
     lines=[]
     catalog=None
@@ -6328,7 +6330,7 @@ async def text_diagnose_provider(routes,progress=None):
         if progress is not None: progress.set(name,state,detail)
     for route in routes:
         update(route[0],'active','перевірка каталогу')
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18,connect=5)) as session:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20 if automatic else 18,connect=5)) as session:
         try:
             async with session.get(url.rsplit('/chat/completions',1)[0]+'/models',
                                    headers=text_headers(name,key),allow_redirects=False) as response:
@@ -6368,9 +6370,15 @@ async def text_diagnose_provider(routes,progress=None):
             # rate pacing with production, and makes at most one call per model.
             update(name,'active','очікування ліміту частоти')
             scope,interval=provider_pace(name)
-            async with text_api_locks.setdefault(scope,asyncio.Lock()):
-                await asyncio.sleep(max(0,text_api_next.get(scope,0)-time.monotonic()))
-                text_api_next[scope]=time.monotonic()+interval
+            if automatic:
+                if azure_text_gate.waiting or azure_text_gate.active or blocked('text:'+name)>time.time() or not text_recovery.quota_room(db,scope,time.time()) or not await text_api_pace(name):
+                    lines.append('POST пропущено: активні запити, пауза або квота')
+                    update(name,'skipped','активні запити, пауза або квота')
+                    continue
+            else:
+                async with text_api_locks.setdefault(scope,asyncio.Lock()):
+                    await asyncio.sleep(max(0,text_api_next.get(scope,0)-time.monotonic()))
+                    text_api_next[scope]=time.monotonic()+interval
             day=text_day()
             previous_until=blocked('text:'+name)
             text_charge(day,name,0,1)
@@ -6422,6 +6430,60 @@ async def text_diagnose_provider(routes,progress=None):
                 update(name,'error',f'{type(exc).__name__} · {time.monotonic()-started:.1f} с')
                 text_api_failure(name,408 if isinstance(exc,asyncio.TimeoutError) else 503)
     return '\n'.join(lines)
+
+async def text_recovery_once():
+    # Background probes yield to user traffic and manual diagnostics. Only
+    # already-authorized free routes are eligible, never disabled/test-only keys.
+    if text_diagnose_lock.locked() or azure_text_gate.active or azure_text_gate.waiting:
+        return
+    now=time.time()
+    day=text_day()
+    candidates=[]
+    for route in TEXT_ROUTES:
+        name=route[0]
+        if name not in NEW_ROUTE_NAMES or not user_traffic_allowed(name):
+            continue
+        if text_route_verified(name):
+            text_recovery.reset_verified(db,name)
+            continue
+        key,url,model=text_config(route)
+        if not key or not url or not model or not url.startswith('https://') or blocked('text:'+name)>now:
+            continue
+        scope,_=provider_pace(name)
+        if not text_recovery.scope_ready(db,scope,now,day) or not text_recovery.quota_room(db,scope,now):
+            continue
+        if scope=='AetherComputee':
+            budget=aether_quota.snapshot(db)
+            if min(budget['remaining'],budget['month_remaining'])<2000 or (name in aether_quota.FRONTIER and (budget['frontier']+2000>aether_quota.FRONTIER_LIMIT or budget['frontier_requests']>=aether_quota.FRONTIER_REQUESTS)):
+                continue
+        ready,last=text_recovery.due(db,name,now)
+        if ready: candidates.append((last,name,scope,key,url,model))
+    if not candidates or text_diagnose_lock.locked() or azure_text_gate.active or azure_text_gate.waiting:
+        return
+    _,name,scope,key,url,model=min(candidates)
+    async with text_diagnose_lock:
+        if text_route_verified(name) or blocked('text:'+name)>time.time(): return
+        text_recovery.claim(db,name,scope,time.time(),day)
+        progress=DiagnosticProgress([name])
+        try:
+            await text_diagnose_provider([(name,key,url,model)],progress,automatic=True)
+        except Exception as exc:
+            logging.warning('Text auto recovery %s: %s',name,type(exc).__name__)
+            progress.fail_unfinished([name])
+        state=progress.rows[name][0]
+        result='ok' if state=='ok' and text_route_verified(name) else 'skipped' if state=='skipped' else 'error'
+        text_recovery.finish(db,name,time.time(),result)
+        if result=='ok': logging.info('Text API automatically recovered: %s',name)
+
+
+async def text_recovery_monitor():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await text_recovery_once()
+        except Exception as exc:
+            logging.warning('Text recovery monitor failed: %s',type(exc).__name__)
+
 
 @dp.message(Command('ai_diagnose'),F.chat.type=='private',F.from_user.id==OWNER)
 async def text_diagnose(m:Message):
@@ -8981,7 +9043,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         if not key or not url or not model or (not local and not url.startswith('https://')): skip='не налаштовано / free-план не підтверджено'
         elif blocked('text:'+name)>time.time(): skip='пауза після помилки або ліміту'
         elif (name=='Vireonix' and vireonix_slots.locked()) or (name=='SenseNova' and sensenova_slots.locked()): skip='зайняті слоти'
-        elif name in NEW_ROUTE_NAMES and not text_route_verified(name): skip='потрібен успішний /ai_diagnose'
+        elif name in NEW_ROUTE_NAMES and not text_route_verified(name): skip='очікує автоматичної перевірки або /ai_diagnose'
         elif name in NEW_ROUTE_NAMES and new_api_budget-new_api_seconds<1: skip='вичерпано бюджет очікування'
         elif (wait_skip:=route_wait_skip(name,simple,new_api_budget-new_api_seconds)): skip=wait_skip
         elif not local and not await text_api_pace(name): skip='тимчасове обмеження частоти'
@@ -11517,6 +11579,7 @@ async def main():
         tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
         tasks.append(asyncio.create_task(quota_reset_monitor()))
         tasks.append(asyncio.create_task(aether_claim_monitor()))
+        tasks.append(asyncio.create_task(text_recovery_monitor()))
         from music_search import music_cache_alert_monitor
         tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
         tasks.append(asyncio.create_task(daily_report_monitor()))

@@ -84,10 +84,10 @@ not receive user messages until a real measured API call returns usable
 text. A successful owner /ai_diagnose reactivates the route, while a
 subsequent timeout, HTTP error other than a quota/balance response, or
 empty/truncated output puts it back into the "requires verification"
-state. The owner must run /ai_diagnose again to confirm recovery.
+state. Automatic recovery checks unavailable authorized routes; the owner can also run /ai_diagnose.
 The established providers are not subject to this gate. Existing quota
 cooldowns are preserved. This avoids periodically making users wait on
-unverified upstreams and avoids automatic background probes consuming free quotas.
+unverified upstreams while bounded synthetic recovery probes are counted against free quotas.
 
 SandBase's additional documented free candidate
 `deepseek/deepseek-v4.1-flash:free` (non-1214) is tested using the same
@@ -136,3 +136,10 @@ AetherComputee no longer enforces a local 12.1-second interval between calls.
 All models share five in-flight slots, and HTTP 429 pauses the shared key
 according to Retry-After (or 60s when missing). This is not a guarantee of
 provider throughput; the upstream free-tier rate limit still applies.
+
+Automatic recovery uses one synthetic probe at a time, only while the user
+text gate is idle. It respects provider cooldowns, local quota estimates,
+configured free-plan and user-traffic permissions, and a persistent 5-minute
+per-provider gap (24 automatic checks per provider per UTC day). Failed
+checks back off 10/20/40/60 minutes; no automatic paid route or user content
+is sent. Successful measured probes restore verified status.
