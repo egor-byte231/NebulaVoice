@@ -127,6 +127,15 @@ function renderTextAI(parent,data){
  const states={configured:'🟢 Налаштовано',paused:'🟠 Пауза',disabled:'⚪ Вимкнено',test:'🧪 Лише тест',unverified:'🔴 Потрібна перевірка',local:'🖥 Локальний резерв'};
  const total=card(parent);total.append(el('small','',stats.day+' · UTC'));
  metricGrid(total,[['Спроби API',num(models.reduce((n,m)=>n+m.attempts,0))],['Токени',num(models.reduce((n,m)=>n+m.tokens,0))]]);
+ const q=stats.aether_quota;
+ if(q){
+  const a=card(parent);a.append(el('h2','','AetherComputee — спільна квота'),el('small','',q.day+' · IST'));
+  metricGrid(a,[['Ліміт сьогодні',num(q.limit)],['Залишилось сьогодні',num(q.remaining)]]);
+  pairsTable(a,[['Базова квота',num(q.base)],['Перенесено з попередніх днів',num(q.carry)],['База + перенос',num(q.base)+' + '+num(q.carry)],['Максимум API на добу',num(q.provider_daily)],['Використано / зарезервовано',num(q.used)],['Накопичений невикористаний баланс',num(q.bank_remaining)],['Перейде на наступний день',num(q.carry_next)],['Згорить сьогодні (кінець місяця)',num(q.expiring)],['Спроби API за добу',num(q.requests)],['Токени за місяць',num(q.month_used)+' / '+num(q.month_limit)],['Залишок за місяць',num(q.month_remaining)],['Спроби API за місяць',num(q.month_requests)],['Скидання накопичень',q.month_reset+' · 00:00 IST']]);
+  a.append(el('p','note','Перенос — внутрішній бюджет Nebulla, а не залишок у провайдера. Ліміт доби не перевищує 5 млн; надлишок зберігається до наступного дня в межах місяця. Прогноз переносу показано за умови відсутності нових витрат.'));
+  if(q.history&&q.history.length){const h=el('details');h.dataset.textModel='__aether_quota_history';h.open=opened.has(h.dataset.textModel);h.append(el('summary','','Історія квоти за днями'));statsTable(h,['Дата (IST)','Перенос','Ліміт','Використано','Перейде'],q.history.map(d=>[d.day,num(d.carry),num(d.limit),num(d.used),num(d.carry_next)]));a.append(h)}
+ }
+
  const list=el('div','text-ai-list');parent.append(list);
  for(const m of models){
   const d=el('details','text-ai-model');d.dataset.textModel=m.name;d.open=opened.has(m.name);

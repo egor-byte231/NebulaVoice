@@ -105,13 +105,17 @@ POST for a configured model absent from that provider's live catalog.
   after confirming permission for live bot traffic, and run
   `/ai_diagnose aethercomputee` to verify the configured routes.
 - Five pinned model IDs, shared pacing at 5 RPM, shared account cap of
-  1.5M tokens/day and 46.5M/month (India time), leaving 3.5M monthly headroom
-  even in a 31-day month. GLM 5.4 and Claude Fable 5.2 also share a local
+  1.5M tokens/day base allocation with unused local budget carried forward
+  within the same calendar month (India time). The daily spend ceiling is 5M
+  including carry, monthly ceiling is 46.5M, leaving 3.5M provider headroom.
+  Unused accrued balance above the 5M ceiling stays in the carry bank; all
+  carry expires at the monthly boundary. Accrual begins when the free account
+  is configured or first used, not retroactively before that date. GLM 5.4 and Claude Fable 5.2 also share a local
   900k tokens/day and 950 requests/day cap. No paid fallback or account rotation.
 - All completion attempts (including testing) reserve an estimated maximum
   before transmission in SQLite; valid reported usage settles the reservation.
   Unknown usage keeps the reservation. These are local safety budgets, not
-  authoritative provider billing numbers. Normal owner stats include usage.
+  authoritative provider billing numbers. The owner panel includes a shared quota table and per-day history, based on IST.
 - Once per Warsaw calendar day at 19:30, the bot DMs the owner a reminder
   and a console link. The actual provider reset is 19:30 winter / 20:30 summer
   and the summer reminder says to claim after the reset. A service restart

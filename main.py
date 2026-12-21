@@ -6009,9 +6009,9 @@ async def aether_claim_monitor():
                 day, reset, ready=notice
                 period='aether-claim:'+day
                 if not db.execute('SELECT 1 FROM quota_alerts WHERE period=? AND provider=? AND threshold=101',(period,'aethercomputee')).fetchone():
-                    daily, monthly, _, _=aether_quota.totals(db,aether_quota.provider_day())
+                    budget=aether_quota.snapshot(db)
                     action='Відкрий сайт і натисни Claim 5M Daily Tokens.' if ready else f'Квота поновиться о {reset} за польським часом. Після цього натисни Claim 5M Daily Tokens.'
-                    await bot.send_message(OWNER, f'🔔 AetherComputee — щоденна активація квоти\n\n{action}\nЛіміт Nebulla: 1 500 000 токенів/добу.\nЛокальний облік за місяць (IST): {monthly:,} / 46 500 000.\nКвота активується вручну; її фактичний стан перевіряй у кабінеті.', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌐 Відкрити AetherComputee',url=aether_quota.PORTAL)]]),parse_mode=None)
+                    await bot.send_message(OWNER, f'🔔 AetherComputee — щоденна активація квоти\n\n{action}\nЛіміт Nebulla (IST): {budget["limit"]:,} токенів.\nБаза 1 500 000 + перенесено {budget["carry"]:,}; залишок {budget["remaining"]:,}.\nЛокальний облік за місяць (IST): {budget["month_used"]:,} / 46 500 000.\nКвота активується вручну; її фактичний стан перевіряй у кабінеті.', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌐 Відкрити AetherComputee',url=aether_quota.PORTAL)]]),parse_mode=None)
                     db.execute('INSERT OR IGNORE INTO quota_alerts VALUES (?,?,101)',(period,'aethercomputee'))
                     db.commit()
         except Exception as e:
@@ -6087,6 +6087,8 @@ TEXT_ROUTES=[
  ('SenseNova','SENSENOVA_API_KEY','https://token.sensenova.ai/v1/chat/completions','sensenova-6.8-flash'),
 ]
 aether_quota.init(db)
+if os.getenv('AETHERCOMPUTEE_API_KEY','').strip() and os.getenv('AETHERCOMPUTEE_FREE_PLAN_CONFIRMED')=='1':
+    aether_quota.start_account(db)
 db.execute('CREATE TABLE IF NOT EXISTS text_usage (day TEXT, route TEXT, tokens INTEGER, attempts INTEGER, PRIMARY KEY(day,route))')
 db.commit()
 text_lock=asyncio.Lock()
@@ -6753,10 +6755,12 @@ def text_model_stats():
     rows=model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
         lambda n:user_traffic_allowed(n) and (n!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1'),
         time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}',text_route_verified)+live_api_rows(db,day)
-    daily, monthly, frontier, requests=aether_quota.totals(db,aether_quota.provider_day())
+    budget=aether_quota.snapshot(db)
+    frontier, requests=budget['frontier'],budget['frontier_requests']
     for row in rows:
         if row['name'].startswith('AetherComputee '):
-            row['shared']=f'IST: {daily:,}/1 500 000 за добу; {monthly:,}/46 500 000 за місяць (локально, включно з резервами)'.replace(',',' ')
+            row['quota']=f'{budget["base"]:,} + {budget["carry"]:,} = {budget["base"]+budget["carry"]:,}; доступний ліміт доби {budget["limit"]:,} (IST)'.replace(',',' ')
+            row['shared']=f'IST: {budget["used"]:,}/{budget["limit"]:,} за добу; {budget["month_used"]:,}/46 500 000 за місяць; перенос {budget["carry_next"]:,} (локально, включно з резервами)'.replace(',',' ')
             if row['name'] in aether_quota.FRONTIER:
                 row['shared']+=f'; Frontier: {frontier:,}/900 000 ток.; {requests}/950 зап.'.replace(',',' ')
     return rows
@@ -7122,7 +7126,7 @@ async def owner_panel_action(action, payload=None):
         return view(*music_stats_view(action.rsplit(':',1)[-1]))
     if action=='owner:ai' or re.fullmatch(r'owner:ai:[0-9]+',action):
         data=view(text_report())
-        data['text_ai']={'day':text_day(),'models':text_model_stats()}
+        data['text_ai']={'day':text_day(),'models':text_model_stats(),'aether_quota':aether_quota.panel_snapshot(db)}
         return data
     if action=='owner:vireonix': return view(await vireonix_report())
     if action=='owner:questions':

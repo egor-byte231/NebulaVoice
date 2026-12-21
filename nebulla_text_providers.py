@@ -126,7 +126,7 @@ def rate_limit_routes(name):
 
 def quota_description(name):
     if name.startswith("AetherComputee "):
-        return "1.5M ток./добу локально спільно (IST); 46.5M/міс. максимум; 5 RPM"
+        return "1.5M/добу + перенос; до 5M/добу (IST); 46.5M/міс.; 5 RPM"
     if name.startswith("Vaaya "):
         return "200k ток./добу спільно (IST)"
     if name.startswith("SandBase "):

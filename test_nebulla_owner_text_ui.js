@@ -12,7 +12,7 @@ class Element {
 const el=(...args)=>new Element(...args);
 const add=(parent,...nodes)=>{parent.append(...nodes);return parent};
 const ctx={el,add,root:{querySelectorAll:()=>[]},card:(p)=>{const x=el('section');p.append(x);return x},
-  metricGrid:(p,v)=>p.metrics=v,pairsTable:(p,v)=>p.pairs=v,num:v=>v==null?'—':String(v),
+  metricGrid:(p,v)=>p.metrics=v,pairsTable:(p,v)=>p.pairs=v,statsTable:(p,h,v)=>{p.headers=h;p.rows=v},num:v=>v==null?'—':String(v),
   renderStats:()=>{},button:(text,fn)=>({text,fn}),run:()=>{}};
 vm.createContext(ctx);
 vm.runInContext(source.slice(start,end),ctx);
@@ -35,3 +35,11 @@ assert.deepEqual(rows.map(r=>r.open),[true,false,true,false,false,false]);
 ctx.root.querySelectorAll=()=>[];
 assert(render().every(r=>!r.open));
 console.log('Text owner panel accordion render, ordered routes, stats and open-state restoration passed');
+
+data.text_ai.aether_quota={day:'2026-12-21',base:1500000,carry:500000,limit:2000000,remaining:1000000,provider_daily:5000000,used:1000000,bank_remaining:1000000,carry_next:1000000,expiring:0,requests:20,month_used:2000000,month_limit:46500000,month_remaining:44500000,month_requests:40,month_reset:'2027-01-01',history:[{day:'2026-12-21',carry:500000,limit:2000000,used:1000000,carry_next:1000000}]};
+const panel=el('div');ctx.renderTextAI(panel,data);
+const quota=panel.children.find(n=>n.children?.some(c=>c.text==='AetherComputee — спільна квота'));
+assert(quota.pairs.some(([k,v])=>k==='База + перенос'&&v==='1500000 + 500000'));
+assert(quota.pairs.some(([k,v])=>k==='Перейде на наступний день'&&v==='1000000'));
+assert(quota.children.find(n=>n.tag==='details').rows[0][0]==='2026-12-21');
+console.log('AetherComputee shared quota table and carry history passed');
