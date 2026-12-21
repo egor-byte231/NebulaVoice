@@ -170,5 +170,54 @@ class NaturalConversationTests(unittest.TestCase):
         self.assertEqual(trim_social_question("Що саме?","Що?","clarification"),"Що саме?")
         self.assertEqual(trim_social_question("Нормально. А ти?","Як справи?","checkin","Привіт)",4),"Нормально. А ти?")
         
+class ClosingDialogueTests(unittest.IsolatedAsyncioTestCase):
+    def test_terminal_acknowledgments(self):
+        from nebulla_conversation import should_end_dialogue, acknowledgment_answers_question
+        for question in ("Ага", "ага)", "угу", "Ясно", "А ясно", "Ок", "Та норм", "Добре", "👍", "понятно"):
+            with self.subTest(question=question):
+                self.assertTrue(should_end_dialogue(question,"У Кракові завтра +4 °C."))
+        for question in ("Ага?", "Ага, а завтра?", "Ок, поясни", "Добре, продовжуй", "Ясно, а чому?", "Привіт", "Що?", "Так, покажи"):
+            self.assertFalse(should_end_dialogue(question,"Ага)"),question)
+        # Positive confirmations can be essential to finishing a real request.
+        self.assertTrue(acknowledgment_answers_question("Ага","Хочеш, щоб я пояснила?"))
+        self.assertFalse(should_end_dialogue("Ага","Хочеш, щоб я пояснила?"))
+        self.assertFalse(should_end_dialogue("Ок","Можу знайти прогноз на завтра?"))
+        self.assertTrue(should_end_dialogue("Ага","Як справи?"))
+        self.assertTrue(should_end_dialogue("Ага","А ти?"))
+        self.assertTrue(should_end_dialogue("Ага","От і все)"))
+        self.assertTrue(should_end_dialogue("Ага","Ага)"))
+        self.assertTrue(should_end_dialogue("Ясно","Зрозумів?"))
+
+    async def test_real_handler_closes_without_usage_or_reply(self):
+        import re
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock
+        from nebulla_conversation import should_end_dialogue
+        tree=ast.parse(Path(__file__).with_name("main.py").read_text())
+        handler=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="handle_ai_text")
+        scope=dict(re=re,time=time,group_chat_sender=lambda m:False,bot=SimpleNamespace(id=1),
+                   ai_followup_get=lambda *a:None,is_mafia_message=lambda *a:False,
+                   icebreaker_schema=lambda:None,db=Mock(),group_enabled=lambda *a:True,
+                   ai_personal_optout=AsyncMock(return_value=False),ai_settings_request=AsyncMock(return_value=False),
+                   ai_trigger_enabled=lambda *a:True,reply_media_type=lambda reply:None,
+                   should_end_dialogue=should_end_dialogue,overview_add=Mock(side_effect=AssertionError("request must not be charged")))
+        scope["db"].execute.return_value.fetchone.return_value=None
+        exec(compile(ast.Module(body=[handler],type_ignores=[]),"main.py","exec"),scope)
+        for group in (False,True):
+            for question,prior in (("Ясно","У Кракові завтра +4 °C."),("Ага","От і все)"),("Ага","Ага)")):
+                msg=SimpleNamespace(from_user=SimpleNamespace(id=5,is_bot=False),sender_chat=None,
+                    chat=SimpleNamespace(id=-3 if group else 3,type="group" if group else "private"),
+                    reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=1),text=prior,caption=None,message_id=7),
+                    voice=None,video_note=None,audio=None,reply=AsyncMock())
+                await scope["handle_ai_text"](msg,question)
+                msg.reply.assert_not_awaited()
+        scope["overview_add"].assert_not_called()
+        # Even the group auto-enable write/notice is skipped.
+        self.assertFalse(any("INSERT" in call.args[0] for call in scope["db"].execute.call_args_list))
+        source=ast.unparse(handler)
+        self.assertLess(source.index("if should_end_dialogue(question, previous)"),source.index("overview_add(m, requests=1)"))
+        self.assertLess(source.index("if should_end_dialogue(question, previous)"),source.index("await bot.send_chat_action(chat, 'typing')"))
+
 if __name__=="__main__":
     unittest.main()
