@@ -165,8 +165,40 @@ def checkin_fallback(question, seed=0):
 _INVENTED_ACTIVITY = re.compile(r"кодува|кодил|писа[вл]а? (?:код|програм)|працюва[вл]а? над|работа[л]а? над|працюю над|работаю над|нов(?:ий|ый|им|ому) про[єе]кт|пив каву|пила каву|пил кофе|гуля[вл]а?|спа[вл]а?|дивився фільм|смотрел фильм|день летить|день летит", re.I)
 _ACK = re.compile(r"(?:(?:а|та|ну)\s+)?(?:ясно|понятно|зрозумів|зрозуміла|понял|поняла|ага|угу|ок(?:ей)?|норм(?:ально)?|все ок|добре|все добре|так|дякую|спасибо|спс)"+_END,re.I)
 
+# An acknowledgment is not automatically an invitation to keep talking.
+# Keep actual yes/no answers to a bot question, and requests/clarifications.
+_CLOSING_ACK = re.compile(
+    r"(?:(?:а|та|ну)\s+)?(?:ага+|угу+|ок(?:ей)?|okay|ясно|ясн|понятно|"
+    r"поняв|понял|поняла|зрозуміло|зрозумів|зрозуміла|добре|ладно|хорошо|"
+    r"все (?:ок|добре|ясно)|норм(?:ально)?|так|да|👍|👌)"
+    r"[\s.!…(),🙂😊👍👌]*", re.I)
+_AFFIRMATIVE_ACK = re.compile(
+    r"(?:(?:а|та|ну)\s+)?(?:ага+|угу+|ок(?:ей)?|okay|так|да|добре|ладно|хорошо|👍|👌)"
+    r"[\s.!…(),🙂😊👍👌]*", re.I)
+_OPEN_QUESTION = re.compile(
+    r"^(?:а\s+)?(?:як|как|шо|що|что|чо|де|где|коли|когда|хто|кто|скільки|сколько|"
+    r"чим|чем|чому|почему|навіщо|зачем|який|яка|яке|які|какой|какая|какие)(?:\s|$)", re.I)
+
+def acknowledgment_answers_question(question, previous_answer=""):
+    """An affirmative reply to an actual yes/no question carries meaning."""
+    if not _AFFIRMATIVE_ACK.fullmatch(question.strip()):
+        return False
+    # Look only at the final question, not at question marks in examples
+    # earlier in the message. Ignore trailing punctuation/emoji.
+    match = re.search(r"([^.!?？…\n]+)[?？][\s!)🙂😊😅👍👌]*$", previous_answer or "")
+    if not match:
+        return False
+    prompt = match.group(1).strip(" «»—,:")
+    if _OPEN_QUESTION.match(prompt) or re.fullmatch(r"(?:а\s+)?(?:ти|ты)",prompt,re.I):
+        return False
+    return True
+
+def should_end_dialogue(question, previous_answer=""):
+    """Only unambiguous stand-alone closers; never silence real requests."""
+    return bool(_CLOSING_ACK.fullmatch(question.strip())) and not acknowledgment_answers_question(question,previous_answer)
+
 def acknowledgment_reply(question, seed=0):
-    if not _ACK.fullmatch(question.strip()):
+    if "?" in question or "？" in question or not _ACK.fullmatch(question.strip()):
         return None
     if re.search(r"дякую|спасибо|спс",question,re.I):
         options=("Та нема за що)","Будь ласка)") if "дякую" in question.casefold() else ("Не за что)","Пожалуйста)")
