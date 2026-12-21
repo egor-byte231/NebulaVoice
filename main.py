@@ -3,7 +3,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
-from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns
+from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
@@ -1120,9 +1120,10 @@ async def help_access(chat,user,admin_chat=None):
 def help_allowed(page,admin):
     return page in HELP_PAGES and (not page.startswith('admin') or admin)
 
+ensure_ai_trigger_schema(db)
+
 def ai_trigger_enabled(chat,kind):
-    db.execute('CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(chat,kind))')
-    return bool(db.execute('SELECT 1 FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,kind)).fetchone())
+    return dialogue_trigger_enabled(db,chat,kind)
 
 def help_view(page,access,user_id,admin_chat=None,chat_id=None):
     title,body=HELP_PAGES[page]
@@ -1186,7 +1187,7 @@ def help_view(page,access,user_id,admin_chat=None,chat_id=None):
         if target is not None and target<0:
             if page=='admin_ai':
                 active=group_enabled(target)
-                body+='\n\nЗавжди доступні: звернення Небулла, @Nebulavcbot та відповіді у діалозі випадкового питання (коли ШІ увімкнено).'
+                body+='\n\nЗавжди доступні: звернення Небулла, @Nebulavcbot та відповіді у діалозі випадкового питання (коли ШІ увімкнено). Звичайні текстові Reply до бота за замовчуванням увімкнені; голосові — вимкнені.'
                 for kind,label in [('reply','Відповіді на інші повідомлення бота'),('voice','Голосові відповіді на інші повідомлення бота')]:
                     enabled=ai_trigger_enabled(target,kind)
                     rows.append([InlineKeyboardButton(text=('🟢 ' if enabled else '🔴 ')+label,callback_data='helpnav:cfg_trigger_'+kind+suffix)])
@@ -1249,8 +1250,7 @@ async def help_navigation(c:CallbackQuery):
         if kind=='trigger' and value in ('reply','voice'):
             enabled=ai_trigger_enabled(target,value)
             with db:
-                if enabled: db.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(target,value))
-                else: db.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(target,value))
+                set_dialogue_trigger(db,target,value,not enabled)
             page='admin_ai'
         elif kind=='ai' and value in ('on','off'):
             with db:
@@ -9870,9 +9870,7 @@ def ai_settings_write(chat,key,value):
         if value=='on': db.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
         else: db.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
     elif key in ('ai_reply','ai_voice'):
-        ai_trigger_enabled(chat,key[3:])
-        if value=='on': db.execute('INSERT OR IGNORE INTO text_trigger_settings VALUES (?,?)',(chat,key[3:]))
-        else: db.execute('DELETE FROM text_trigger_settings WHERE chat=? AND kind=?',(chat,key[3:]))
+        set_dialogue_trigger(db,chat,key[3:],value=='on')
     elif key=='words_seconds':
         db.execute('CREATE TABLE IF NOT EXISTS words_settings (chat_id INTEGER PRIMARY KEY,turn_seconds INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO words_settings VALUES (?,?)',(chat,value))
@@ -10660,7 +10658,7 @@ async def handle_ai_text(m,raw):
     ))
     mentioned=bool(re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I))
     named=bool(re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*',raw,re.I))
-    mentioned=named or mentioned
+    mentioned=named or mentioned or (not group and not replied and conversational_intent(raw)=='greeting')
     # Explicit settings requests addressed to the bot bypass only the ordinary reply trigger.
     if (group and (mentioned or replied)) or not group:
         settings_question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
@@ -10689,7 +10687,6 @@ async def handle_ai_text(m,raw):
             await m.reply('🤖 ШІ увімкнено автоматично. Після цього повідомлення бот зберігатиме до 50 повідомлень (текст, підписи та транскрипції) у Cloudflare D1 для контексту та може передавати їх зовнішнім AI API. /ai_off — вимкнути (адмін). /premium — тариф.')
             db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
             db.commit()
-    if group and reply and reply.from_user and reply.from_user.id==bot.id and (reply.text or '').startswith('🏆 Топ активних користувачів за сьогодні'): return
     intent_previous=(reply.text or reply.caption or '') if replied and reply and not reply_media_type(reply) else ''
     if not group and not reply and not icebreaker and clarification_candidate(question):
         intent_previous=recent_private_last_answer(db,chat,m.message_id)
