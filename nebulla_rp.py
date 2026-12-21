@@ -1,5 +1,6 @@
 import asyncio
 from nebulla_profile_links import profile_link
+from nebulla_conversation import rp_greeting_is_addressed_to_bot
 import html
 import json
 import random
@@ -453,6 +454,8 @@ def install(dp):
         if '!'+raw in CONTROL:
             return True
         match=PATTERN.fullmatch(raw)
+        if match and rp_greeting_is_addressed_to_bot(m,match.group(1),match.group(2),getattr(getattr(m,'bot',None),'id',None)):
+            return False  # let the later text/AI handler process the greeting
         return bool(match and (match.group(2) or m.reply_to_message))
     async def send(bot,chat_id,actor,target,i,history=()):
         row=ACTIONS[i]
