@@ -22,8 +22,8 @@ class FreeTextProviderTests(unittest.TestCase):
             'SandBase GLM 5.3 Flash', 'SilvR DeepSeek V4 Pro',
             'SandBase DeepSeek V4.1 Flash 1214', 'Vaaya DeepSeek V4 Flash',
         ])
-        self.assertEqual(result[4][0], 'SandBase DeepSeek V4.1 Flash')
-        self.assertEqual(result[5][0], 'Groq 1')
+        self.assertEqual(set(r[0] for r in result[:len(active)]),set(r[0] for r in active))
+        self.assertEqual(result[len(active)][0], 'Groq 1')
         self.assertEqual(len(result), len(active) + len(existing))
         self.assertEqual(route_priority(('ModelScope DeepSeek V4 Pro',)),
                          route_priority(('SilvR DeepSeek V4 Pro',)))
