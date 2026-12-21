@@ -3,7 +3,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
-from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity
+from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
@@ -8697,8 +8697,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             diagnostic['selected']='Вбудоване привітання'
             diagnostic['user_tokens']=0
             return await deliver_text_answer(m,question,greeting,diagnostic,icebreaker)
+    if not group and not reply and not getattr(m,'inline_message_id',None) and should_end_dialogue(question):
+        bot_reply=recent_private_last_answer(db,chat,m.message_id)
     if not icebreaker and not web_results and not reply_media_type(reply):
-        quick=correct_invented_activity(question,bot_reply) or acknowledgment_reply(question,m.message_id)
+        quick=correct_invented_activity(question,bot_reply) or (None if acknowledgment_answers_question(question,bot_reply) else acknowledgment_reply(question,m.message_id))
         if quick:
             if group and not group_enabled(chat): return
             diagnostic['selected']='Вбудована коротка реакція'
@@ -8762,6 +8764,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
     preference=await miniapp.preference(m.from_user.id) if m.from_user and not group_chat_sender(m) else ''
     if preference and not rejects_tech: base+=' Переваги користувача: '+preference
     base+=' Говори живою мовою без шаблонів служби підтримки. Не вигадуй, що ти кодив, працював над проєктом, десь ходив або мав власний день. Не повторюй запитання, на яке вже відповіли. Не завершуй кожну репліку запитанням: зазвичай достатньо відповіді; уточнюй, лише коли справді бракує даних або це природно. Не додавай службові блоки джерел чи назви API. Якщо користувач просить посилання, дай потрібне посилання, а не список джерел.'
+    if acknowledgment_answers_question(question,bot_reply):
+        base+=' Користувач дав ствердну відповідь на твоє попереднє запитання. Якщо підтвердив пропозицію виконати змістовний запит, виконай його замість ще одного «ага». Використовуй попередню репліку як контекст.'
     if social_intent and not optional_followup(question,social_intent,bot_reply,m.message_id) and social_intent!='clarification':
         base+=' У цій репліці не став зустрічне запитання, просто відреагуй на зміст.'
     if web_results:
@@ -10631,6 +10635,16 @@ async def handle_ai_text(m,raw):
         if not replied: return
         kind='voice' if (m.voice or m.video_note or m.audio) else 'reply'
         if not ai_trigger_enabled(chat,kind): return
+    if not (mentioned or replied or icebreaker): return
+    question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
+    if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
+    if not question: return
+    if not icebreaker and not reply_media_type(reply):
+        previous=(reply.text or reply.caption or '') if replied and reply else ''
+        if not previous and not group and not reply and should_end_dialogue(question):
+            previous=recent_private_last_answer(db,chat,m.message_id)
+        if should_end_dialogue(question,previous):
+            return
     if group:
         db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
         db.commit()
@@ -10639,10 +10653,6 @@ async def handle_ai_text(m,raw):
             db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
             db.commit()
     if group and reply and reply.from_user and reply.from_user.id==bot.id and (reply.text or '').startswith('🏆 Топ активних користувачів за сьогодні'): return
-    if not (mentioned or replied or icebreaker): return
-    question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
-    if named: question=re.sub(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*','',question,flags=re.I).strip()
-    if not question: return
     social_intent=conversational_intent(question) if not reply_media_type(reply) and not icebreaker else None
     policy=dialogue_context_policy(social_intent,replied=replied,quoted_other=bool(reply and not replied),media=bool(reply_media_type(reply)),icebreaker=bool(icebreaker))
     if ukrainian_word_feedback(question):
