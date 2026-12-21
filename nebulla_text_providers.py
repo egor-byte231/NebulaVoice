@@ -80,6 +80,9 @@ def route_priority(route):
         return PRIORITY[name], 0
     if name == "SandBase DeepSeek V4.1 Flash":
         return 3, 1
+    if name in NEW_ROUTE_NAMES:
+        # All verified new free routes outrank legacy Groq.
+        return 3, 2 + [r[0] for r in NEW_TEXT_ROUTES].index(name)
     return (4 if name.startswith("Groq ") else 5 if name == "SenseNova" else
             6 if name == "Vireonix" else 7, int("ALLAM" in name.upper()))
 
