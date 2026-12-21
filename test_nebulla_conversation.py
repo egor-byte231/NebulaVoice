@@ -219,5 +219,64 @@ class ClosingDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(source.index("if should_end_dialogue(question, previous)"),source.index("overview_add(m, requests=1)"))
         self.assertLess(source.index("if should_end_dialogue(question, previous)"),source.index("await bot.send_chat_action(chat, 'typing')"))
 
+class WordClarificationTests(unittest.IsolatedAsyncioTestCase):
+    def test_checkins_and_unrelated_questions(self):
+        for question in ("Розказуй як справи","Розкажи, як твої справи?","Ну як у тебе справи?",
+                         "Як твій день?","Расскажи как твои дела"):
+            self.assertEqual(conversational_intent(question),"checkin",question)
+            self.assertIsNotNone(checkin_fallback(question))
+        for question in ("Розкажи як справи в Україні","Розкажи як справи з ботом","Що означає інфляція?"):
+            self.assertIsNone(conversational_intent(question),question)
+        self.assertEqual(clean_social_reply("Та потих, потих) Все чітко. А в тебе як? Що нового?","Розказуй як справи","checkin"),"")
+        self.assertEqual(clean_social_reply("Та ну, шмид, шмид.","Розказуй як справи","checkin"),"")
+        self.assertEqual(clean_social_reply("Та нормально. День проходить — і то добре)","Як справи?","checkin"),"")
+        self.assertEqual(clean_social_reply("Та все добре)","Як справи?","checkin"),"Та все добре)")
+        self.assertLess(casual_temperature(True,intent="checkin"),casual_temperature(True))
+    def test_word_echo_bound_to_previous_reply(self):
+        from nebulla_conversation import quoted_word_clarification, explain_malformed_word
+        prior="Та потих, потих) Все чітко. А в тебе як? Що нового?"
+        for q in ("Шо потих?","Що означає потих?","потих?","В сенсі потих?","Шо за потих?"):
+            self.assertEqual(quoted_word_clarification(q,prior),"потих",q)
+            self.assertEqual(conversational_intent(q,prior),"clarification")
+            self.assertIn("потихеньку",explain_malformed_word(q,prior))
+        self.assertIsNone(quoted_word_clarification("Шо потих?","Привіт)"))
+        self.assertIsNone(explain_malformed_word("Шо потих?","Привіт)"))
+        self.assertEqual(quoted_word_clarification("Шо квота?","На сьогодні квота закінчилася."),"квота")
+        self.assertEqual(conversational_intent("Шо робиш?","Що робиш?"),"checkin")
+        self.assertEqual(dialogue_context_policy(conversational_intent("Шо потих?",prior),replied=True),"direct_reply_clarification")
+    def test_multiple_questions_and_clarification(self):
+        from nebulla_conversation import trim_social_question
+        answer="Все добре. А в тебе як? Що нового?"
+        self.assertEqual(trim_social_question(answer,"Розказуй як справи","checkin","",1),"Все добре.")
+        self.assertEqual(trim_social_question(answer,"Розказуй як справи","checkin","",4),"Все добре. А в тебе як?")
+        self.assertEqual(trim_social_question("Це означає «нормально». А в тебе як?","Шо потих?","clarification"),"Це означає «нормально».")
+        self.assertEqual(trim_social_question("Що саме?","Що?","clarification"),"Що саме?")
+    async def test_real_generator_explains_its_own_bad_word(self):
+        import re
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from nebulla_conversation import clarification_candidate, quoted_word_clarification, explain_malformed_word, should_end_dialogue
+        tree=ast.parse(Path(__file__).with_name("main.py").read_text())
+        generator=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="generate_text")
+        deliver=AsyncMock()
+        scope=dict(re=re,bot=SimpleNamespace(id=1),compact_dialogue=str,
+                   weather_request=lambda *a:None,weather_city=lambda *a:'',
+                   reply_media_type=lambda r:None,db=None,group_used=lambda *a:0,
+                   text_day=lambda:'2026-12-21',mini_daily_limit=lambda *a:100000,
+                   miniapp=SimpleNamespace(username=''),should_search=lambda q:False,
+                   TEXT_IDENTITY_QUESTION=re.compile('never matches'),conversational_intent=conversational_intent,
+                   clarification_candidate=clarification_candidate,quoted_word_clarification=quoted_word_clarification,
+                   explain_malformed_word=explain_malformed_word,should_end_dialogue=should_end_dialogue,
+                   deliver_text_answer=deliver)
+        exec(compile(ast.Module(body=[generator],type_ignores=[]),"main.py","exec"),scope)
+        msg=SimpleNamespace(chat=SimpleNamespace(id=3),message_id=9,
+            reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=1),text="Та потих, потих) Все чітко.",caption=None,message_id=8))
+        diag={"attempts":[]}
+        await scope["generate_text"](msg,"Шо потих?",diagnostic=diag)
+        self.assertIn("потихеньку",deliver.call_args.args[2])
+        self.assertNotIn("?",deliver.call_args.args[2])
+        self.assertEqual(diag["user_tokens"],0)
+        self.assertFalse(diag["attempts"])
+
 if __name__=="__main__":
     unittest.main()
