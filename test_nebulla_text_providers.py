@@ -50,7 +50,7 @@ class FreeTextProviderTests(unittest.TestCase):
 
     def test_free_ids_and_hosts_cannot_be_overwritten(self):
         for route in NEW_TEXT_ROUTES:
-            if route[0].startswith(('ModelScope ', 'SilvR ')):
+            if route[0].startswith(('ModelScope ', 'SilvR ', 'AetherComputee ')):
                 continue
             key, url, model = new_text_config(route, {
                 route[1]: 'test-key',

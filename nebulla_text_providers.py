@@ -6,6 +6,12 @@ SANDBASE_URL = "https://api.sandbase.ai/v1/chat/completions"
 MODELSCOPE_URL = "https://api-inference.modelscope.ai/v1/chat/completions"
 SILVR_URL = "https://api.silvrai.net/v1/chat/completions"
 
+AETHER_URL = "https://api.aethercomputee.com/v1/chat/completions"
+AETHER_ROUTES = [("AetherComputee " + label, "AETHERCOMPUTEE_API_KEY", AETHER_URL, model)
+                 for label, model in [("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
+                     ("GLM 5.3 Flash", "glm-5.3-flash"), ("MiMo 2.6 Flash", "mimo-2.6-flash"),
+                     ("GLM 5.4", "glm-5.4"), ("Claude Fable 5.2", "claude-fable-5.2")]]
+
 NEW_TEXT_ROUTES = [
     ("SandBase GLM 5.3 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "z-ai/glm-5.3-flash:free"),
     ("SilvR DeepSeek V4 Pro", "SILVR_API_KEY", SILVR_URL, "deepseek-v4-pro"),
@@ -16,6 +22,7 @@ NEW_TEXT_ROUTES = [
     ("Vaaya GPT-OSS 120B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-120b:free"),
     ("Vaaya GPT-OSS 20B", "VAAYA_API_KEY", VAAYA_URL, "openai/gpt-oss-20b:free"),
     ("SandBase DeepSeek V4.1 Flash", "SANDBASE_API_KEY", SANDBASE_URL, "deepseek/deepseek-v4.1-flash:free"),
+    *AETHER_ROUTES,
 ]
 NEW_ROUTE_NAMES = frozenset(route[0] for route in NEW_TEXT_ROUTES)
 PRIORITY = {route[0]: i for i, route in enumerate(NEW_TEXT_ROUTES[:4])}
@@ -25,6 +32,7 @@ LOW_REASONING_ROUTES = frozenset({
     "SandBase GLM 5.3 Flash", "SandBase DeepSeek V4.1 Flash 1214",
     "SilvR DeepSeek V4 Pro", "ModelScope DeepSeek V4 Pro", "Vaaya DeepSeek V4 Flash",
     "SandBase DeepSeek V4.1 Flash",
+    *(route[0] for route in AETHER_ROUTES),
 })
 
 
@@ -64,6 +72,9 @@ def new_text_config(route, env=None):
         # a claim that the gateway has a provider-side free-only switch.
         if env.get("SILVR_FREE_PLAN_CONFIRMED") != "1":
             key = ""
+    elif name.startswith("AetherComputee "):
+        if env.get("AETHERCOMPUTEE_FREE_PLAN_CONFIRMED") != "1":
+            key = ""
     return key or None, url, model
 
 
@@ -71,6 +82,8 @@ def user_traffic_allowed(name, env=None):
     env = os.environ if env is None else env
     if name.startswith("ModelScope "):
         return env.get("MODELSCOPE_USER_TRAFFIC") == "1"
+    if name.startswith("AetherComputee "):
+        return env.get("AETHERCOMPUTEE_USER_TRAFFIC") == "1"
     return True
 
 
@@ -89,6 +102,8 @@ def route_priority(route):
 
 def provider_pace(name):
     """Share rate limits across model IDs on a single API key."""
+    if name.startswith("AetherComputee "):
+        return "AetherComputee", 12.1
     if name.startswith("Vaaya "):
         return "Vaaya", 2.1
     if name.startswith("SandBase "):
@@ -103,13 +118,15 @@ def provider_pace(name):
 
 def rate_limit_routes(name):
     """429 from a shared quota should not trigger another call on that quota."""
-    if name.startswith(("Vaaya ", "SandBase ")):
+    if name.startswith(("Vaaya ", "SandBase ", "AetherComputee ")):
         provider, _ = provider_pace(name)
         return [r[0] for r in NEW_TEXT_ROUTES if provider_pace(r[0])[0] == provider]
     return [name]
 
 
 def quota_description(name):
+    if name.startswith("AetherComputee "):
+        return "1.5M ток./добу локально спільно (IST); 46.5M/міс. максимум; 5 RPM"
     if name.startswith("Vaaya "):
         return "200k ток./добу спільно (IST)"
     if name.startswith("SandBase "):

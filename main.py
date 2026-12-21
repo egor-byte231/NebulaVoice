@@ -5,6 +5,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
 from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word, chat_behavior_request, legacy_history_identity, remember_analysis_member, history_answer_mentions_member, render_history_reply, migrate_history_author_columns, ensure_ai_trigger_schema, dialogue_trigger_enabled, set_dialogue_trigger
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
+import nebulla_aether_quota as aether_quota
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
 import difflib, datetime, html, wave, re, os, asyncio, time, tempfile, logging, base64, json, sqlite3
@@ -4938,6 +4939,9 @@ def text_api_failure(name,status,headers=None,label=None):
     if status==429:
         for affected in rate_limit_routes(name):
             block('text:'+affected,text_retry_delay(headers or {}))
+    elif name.startswith('AetherComputee ') and status in (401,402,403):
+        for affected in rate_limit_routes(name):
+            block('text:'+affected, 900 if status==402 else extra_cooldown(900,failures))
     elif name.startswith('Vaaya ') and (status==401 or (status==403 and label in ('потрібна верифікація GitHub','безкоштовний доступ не активовано або недоступний','обмеження дозволів ключа або LLM router','помилка автентифікації ключа'))):
         for affected in rate_limit_routes(name):
             block('text:'+affected,extra_cooldown(900,failures))
@@ -5105,6 +5109,11 @@ async def run_load_test(message,config):
                             row['seconds']+=time.monotonic()-sent
                             attempts.append(name+': OK')
                             break
+                        except aether_quota.AetherBudgetExceeded:
+                            attempts.append(name+': локальна квота вичерпана')
+                            text_charge(day,name,-reserve,-1,category='test')
+                            tokens-=reserve
+                            continue
                         except Exception as e:
                             row['timeout' if isinstance(e,asyncio.TimeoutError) else 'errors']+=1
                             attempts.append(name+': '+type(e).__name__)
@@ -5992,6 +6001,23 @@ async def worker(index=0):
         finally:
             if not keep: await audio_queue_remove(m)
             waiting.task_done()
+async def aether_claim_monitor():
+    while True:
+        try:
+            notice=aether_quota.reminder()
+            if notice and os.getenv('AETHERCOMPUTEE_API_KEY','').strip():
+                day, reset, ready=notice
+                period='aether-claim:'+day
+                if not db.execute('SELECT 1 FROM quota_alerts WHERE period=? AND provider=? AND threshold=101',(period,'aethercomputee')).fetchone():
+                    daily, monthly, _, _=aether_quota.totals(db,aether_quota.provider_day())
+                    action='Відкрий сайт і натисни Claim 5M Daily Tokens.' if ready else f'Квота поновиться о {reset} за польським часом. Після цього натисни Claim 5M Daily Tokens.'
+                    await bot.send_message(OWNER, f'🔔 AetherComputee — щоденна активація квоти\n\n{action}\nЛіміт Nebulla: 1 500 000 токенів/добу.\nЛокальний облік за місяць (IST): {monthly:,} / 46 500 000.\nКвота активується вручну; її фактичний стан перевіряй у кабінеті.', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='🌐 Відкрити AetherComputee',url=aether_quota.PORTAL)]]),parse_mode=None)
+                    db.execute('INSERT OR IGNORE INTO quota_alerts VALUES (?,?,101)',(period,'aethercomputee'))
+                    db.commit()
+        except Exception as e:
+            logging.warning('Aether quota reminder failed: %s',type(e).__name__)
+        await asyncio.sleep(15)
+
 async def quota_reset_monitor():
     while True:
         try:
@@ -6060,6 +6086,7 @@ TEXT_ROUTES=[
  ('Vireonix','VIREONIX_ENABLED','https://vireonix.ai/v1/chat/completions','auto'),
  ('SenseNova','SENSENOVA_API_KEY','https://token.sensenova.ai/v1/chat/completions','sensenova-6.8-flash'),
 ]
+aether_quota.init(db)
 db.execute('CREATE TABLE IF NOT EXISTS text_usage (day TEXT, route TEXT, tokens INTEGER, attempts INTEGER, PRIMARY KEY(day,route))')
 db.commit()
 text_lock=asyncio.Lock()
@@ -6227,6 +6254,13 @@ async def text_post(session,name,url,**kwargs):
                 db.commit()
             except Exception:
                 logging.exception('Vireonix statistics write failed')
+    elif name.startswith('AetherComputee '):
+        reservation=aether_quota.reserve(db,name,kwargs['json'])
+        async with measured_text_post(session,name,url,**kwargs) as response:
+            if response.status==200:
+                data=await response.json()
+                aether_quota.settle(db,name,reservation,data.get('usage'))
+            yield response
     elif name.startswith('ModelScope '):
         async with modelscope_slots:
             async with measured_text_post(session,name,url,**kwargs) as response:
@@ -6344,6 +6378,10 @@ async def text_diagnose_provider(routes):
                         db.commit()
                     else:
                         lines.append(f'POST: HTTP 200 · порожня або обрізана відповідь · {elapsed:.1f} с')
+            except aether_quota.AetherBudgetExceeded:
+                text_charge(day,name,0,-1)
+                lines.append('POST пропущено: локальна квота AetherComputee вичерпана')
+                continue
             except Exception as exc:
                 lines.append(f'POST: {type(exc).__name__} · {time.monotonic()-started:.1f} с')
                 text_api_failure(name,408 if isinstance(exc,asyncio.TimeoutError) else 503)
@@ -6353,8 +6391,8 @@ async def text_diagnose_provider(routes):
 async def text_diagnose(m:Message):
     parts=(m.text or '').split(maxsplit=1)
     scope_filter=parts[1].strip().casefold() if len(parts)>1 else ''
-    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce'}:
-        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway або airforce.')
+    if scope_filter and scope_filter not in {'sandbase','silvr','vaaya','modelscope','routeway','airforce','aethercomputee'}:
+        return await m.answer('Вкажи провайдера: sandbase, silvr, vaaya, modelscope, routeway, airforce або aethercomputee.')
     if text_diagnose_lock.locked():
         return await m.answer('⏳ Діагностика вже триває.')
     async with text_diagnose_lock:
@@ -6712,9 +6750,16 @@ def text_model_stats():
     usage={n:(t,a) for n,t,a in db.execute('SELECT route,tokens,attempts FROM text_usage WHERE day=?',(day,))}
     perf={n:(ok,errors,ms) for n,ok,errors,ms in db.execute('SELECT route,ok,errors,ms FROM text_performance WHERE day=?',(day,))}
     last=dict(db.execute('SELECT route,status FROM text_last_status'))
-    return model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
+    rows=model_stats(TEXT_ROUTES,usage,perf,last,text_config,blocked,
         lambda n:user_traffic_allowed(n) and (n!='Vireonix' or os.getenv('VIREONIX_USER_TRAFFIC','0')=='1'),
         time.time(),f'{local_qwen_slots.active}/{local_qwen_settings.get("local")} | черга {local_qwen_slots.waiting}',text_route_verified)+live_api_rows(db,day)
+    daily, monthly, frontier, requests=aether_quota.totals(db,aether_quota.provider_day())
+    for row in rows:
+        if row['name'].startswith('AetherComputee '):
+            row['shared']=f'IST: {daily:,}/1 500 000 за добу; {monthly:,}/46 500 000 за місяць (локально, включно з резервами)'.replace(',',' ')
+            if row['name'] in aether_quota.FRONTIER:
+                row['shared']+=f'; Frontier: {frontier:,}/900 000 ток.; {requests}/950 зап.'.replace(',',' ')
+    return rows
 
 
 def text_stats_menu(page=0,total=None,selected=None,models=None):
@@ -8978,6 +9023,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 block('text:'+name,60)
                 attempt['status']='rejected: provider message'
                 continue
+        except aether_quota.AetherBudgetExceeded:
+            text_charge(day,name,0,-1)
+            attempt['status']='локальна квота AetherComputee вичерпана'
+            continue
         except Exception as e:
             text_api_failure(name,408 if isinstance(e,asyncio.TimeoutError) and name in NEW_ROUTE_NAMES else 503)
             attempt['status']='error: '+type(e).__name__
@@ -11401,6 +11450,7 @@ async def main():
         from scheduled_d1_backup import monitor as scheduled_backup_monitor
         tasks.append(asyncio.create_task(scheduled_backup_monitor(db,session,bot,OWNER)))
         tasks.append(asyncio.create_task(quota_reset_monitor()))
+        tasks.append(asyncio.create_task(aether_claim_monitor()))
         from music_search import music_cache_alert_monitor
         tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
         tasks.append(asyncio.create_task(daily_report_monitor()))

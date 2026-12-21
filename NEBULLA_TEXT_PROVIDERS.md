@@ -94,3 +94,27 @@ SandBase's additional documented free candidate
 shared account quota, and only becomes eligible after successful verification.
 Diagnostics show up to 15 exact free IDs returned by SandBase and skip
 POST for a configured model absent from that provider's live catalog.
+
+### AetherComputee (optional)
+
+- Sign up at https://aethercomputee.com/signup and claim the free daily pool
+  manually in the developer console. The provider advertises 5M/day and
+  **50M/month**, not 50M/day. Set `AETHERCOMPUTEE_API_KEY` and confirm the
+  unfunded free plan with `AETHERCOMPUTEE_FREE_PLAN_CONFIRMED=1`. Free is
+  advertised for prototyping; enable `AETHERCOMPUTEE_USER_TRAFFIC=1` only
+  after confirming permission for live bot traffic, and run
+  `/ai_diagnose aethercomputee` to verify the configured routes.
+- Five pinned model IDs, shared pacing at 5 RPM, shared account cap of
+  1.5M tokens/day and 46.5M/month (India time), leaving 3.5M monthly headroom
+  even in a 31-day month. GLM 5.4 and Claude Fable 5.2 also share a local
+  900k tokens/day and 950 requests/day cap. No paid fallback or account rotation.
+- All completion attempts (including testing) reserve an estimated maximum
+  before transmission in SQLite; valid reported usage settles the reservation.
+  Unknown usage keeps the reservation. These are local safety budgets, not
+  authoritative provider billing numbers. Normal owner stats include usage.
+- Once per Warsaw calendar day at 19:30, the bot DMs the owner a reminder
+  and a console link. The actual provider reset is 19:30 winter / 20:30 summer
+  and the summer reminder says to claim after the reset. A service restart
+  later that evening catches up once; no missed-day spam.
+- Free request contents may be logged for 30 days by the provider: review
+  privacy requirements before enabling live user traffic.
