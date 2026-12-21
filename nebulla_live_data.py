@@ -6,6 +6,8 @@ Weather is formatted directly from the provider's JSON, without an LLM.
 from collections import OrderedDict
 from dataclasses import dataclass
 import asyncio
+import datetime
+import logging
 import math
 import os
 import re
@@ -13,9 +15,11 @@ import time
 from urllib.parse import urlsplit
 
 import aiohttp
+from nebulla_conversation import conversational_intent
 
 WEATHER_SOURCE = 'Джерело: WeatherAPI.com (https://www.weatherapi.com/)'
-WEATHER_ASK_CITY = 'У якому місті перевірити погоду? Напиши назву міста.'
+WEATHER_ASK_CITY = 'А в якому місті?'
+_LEGACY_WEATHER_ASK = 'У якому місті перевірити погоду? Напиши назву міста.'
 WEATHER_URL = 'https://api.weatherapi.com/v1/forecast.json'
 SEARCH_URL = 'https://api.tavily.com/search'
 EXA_URL = 'https://api.exa.ai/search'
@@ -54,14 +58,14 @@ def clean_text(value, size=600):
     return _SPACE.sub(' ', str(value or '')).strip()[:size]
 
 
-def weather_request(question, previous_answer=''):
+def weather_request(question, previous_answer='', previous_city=''):
     q = clean_text(question, 500).strip(' ?!.,…')
     # Only use a previous *bot* reply provided by the caller. Never guess based
     # on the VPS IP or send the user's location implicitly.
     prior = re.search(r'^Погода: ([^\n]+)$', previous_answer or '', re.M)
-    prior_city = prior.group(1).strip() if prior and WEATHER_SOURCE in previous_answer else ''
+    prior_city = previous_city or (prior.group(1).strip() if prior and WEATHER_SOURCE in previous_answer else '')
     explicit = bool(_WEATHER.search(q)) and not _NON_WEATHER.search(q)
-    city_reply = previous_answer.strip()==WEATHER_ASK_CITY and bool(re.fullmatch(r"[\w’' .,-]{1,80}",q)) and not re.search(r'\d',q) and not _WEATHER.search(q)
+    city_reply = previous_answer.strip() in (WEATHER_ASK_CITY,_LEGACY_WEATHER_ASK) and bool(re.fullmatch(r"[\w’' .,-]{1,80}",q)) and not re.search(r'\d',q) and not _WEATHER.search(q) and conversational_intent(q) is None
     if not explicit and not city_reply and not ((prior_city or _WEATHER.search(previous_answer or '')) and _WEATHER_FOLLOW.fullmatch(q)):
         return None
     loc = _PREPOSITION.search(q)
@@ -111,12 +115,13 @@ class LiveUnavailable(Exception):
 
 class LiveData:
     """One small, bounded TTL cache and a concurrency limit for both providers."""
-    def __init__(self, requester=None, clock=time.monotonic):
+    def __init__(self, requester=None, clock=time.monotonic, on_event=None):
         self._requester = requester or self._http
         self._clock = clock
         self._cache = OrderedDict()
         self._slots = asyncio.Semaphore(3)
         self._search_cooldowns = {}
+        self.on_event = on_event
 
     async def _http(self, method, url, *, params=None, headers=None, payload=None):
         # Do not log request errors (weather key is in the query string).
@@ -125,6 +130,26 @@ class LiveData:
                 if response.status != 200:
                     raise LiveUnavailable('http_'+str(response.status))
                 return await response.json()
+
+    async def _tracked(self, provider, call):
+        start=self._clock()
+        status='cancelled'
+        try:
+            result=await call()
+            status='ok'
+            return result
+        except LiveUnavailable as exc:
+            status=str(exc)
+            raise
+        except Exception:
+            status='provider_unavailable'
+            raise
+        finally:
+            if self.on_event:
+                try:
+                    self.on_event(provider,status,max(0,int((self._clock()-start)*1000)))
+                except Exception:
+                    logging.exception("Live API metrics write failed")
 
     async def _cached(self,key,call,ttl=300,timeout=9):
         item=self._cache.get(key)
@@ -156,7 +181,7 @@ class LiveData:
         if not request.city:
             return WEATHER_ASK_CITY
         if request.day=='unsupported':
-            return 'Безкоштовний прогноз доступний на сьогодні та два наступні дні. На довший період не буду вигадувати дані.'
+            return 'Маю прогноз лише на три дні: сьогодні, завтра й післязавтра.'
         key=os.getenv('WEATHERAPI_KEY','').strip()
         if not key:
             raise LiveUnavailable('weather_not_configured')
@@ -172,7 +197,7 @@ class LiveData:
             if not isinstance(day_items,list):
                 raise LiveUnavailable('weather_invalid_response')
             return {'location':raw['location'],'current':raw['current'],'forecast':{'forecastday':[{'date':item.get('date'),'day':item.get('day')} for item in day_items[:3] if isinstance(item,dict)]}}
-        raw=await self._cached(('weather',request.city.casefold()),fetch)
+        raw=await self._cached(('weather',request.city.casefold()),lambda:self._tracked('WeatherAPI.com',fetch))
         try:
             return format_weather(raw,request.day)
         except (AttributeError, TypeError, ValueError, KeyError):
@@ -237,7 +262,7 @@ class LiveData:
                 if self._search_cooldowns.get(name,0)>self._clock():
                     continue
                 try:
-                    return await fetch_provider(name,key)
+                    return await self._tracked(name,lambda:fetch_provider(name,key))
                 except LiveUnavailable as exc:
                     # No more requests to an exhausted/unauthorized provider for five minutes.
                     last_error=str(exc)
@@ -257,6 +282,9 @@ def _number(value):
     return 'н/д'
 
 
+def _temp(value):
+    return ('+' if value>0 else '')+_number(value).replace('.',',')
+
 def format_weather(raw,day):
     loc=raw.get('location') or {}
     current=raw.get('current') or {}
@@ -264,33 +292,50 @@ def format_weather(raw,day):
     country=clean_text(loc.get('country'),90)
     if not name or not country:
         raise LiveUnavailable('weather_location_missing')
-    lines=['Погода: '+name+', '+country]
+    names={'krakow':'Кракові','kraków':'Кракові','warsaw':'Варшаві','kyiv':'Києві','kiev':'Києві',
+           'lviv':'Львові','odesa':'Одесі','odessa':'Одесі','dnipro':'Дніпрі','kharkiv':'Харкові',
+           'paris':'Парижі','london':'Лондоні','berlin':'Берліні','wroclaw':'Вроцлаві','wrocław':'Вроцлаві'}
+    where='У '+names.get(name.casefold(),'місті '+name+' ('+country+')')
+    lines=[]
     forecast=((raw.get('forecast') or {}).get('forecastday') or [])
     if day=='today':
         if _number(current.get('temp_c'))=='н/д' or not current.get('last_updated'):
             raise LiveUnavailable('weather_current_missing')
-        lines.extend([f"Зараз: {_number(current.get('temp_c'))} °C, {clean_text((current.get('condition') or {}).get('text'),100)}",
-                      f"Відчувається: {_number(current.get('feelslike_c'))} °C",
-                      f"Вітер: {_number(current.get('wind_kph'))} км/год · вологість: {_number(current.get('humidity'))}%",
-                      f"Тиск: {_number(current.get('pressure_mb'))} гПа",
-                      'Оновлено: '+clean_text(current.get('last_updated'),30)+' (місцевий час)'])
-        selected=forecast[:1]
+        condition=clean_text((current.get('condition') or {}).get('text'),100).lower()
+        msg=f"{where} зараз {_temp(current['temp_c'])} °C"+(" і "+condition if condition else "")+"."
+        details=[]
+        if _number(current.get('feelslike_c'))!='н/д':
+            details.append(f"відчувається як {_temp(current['feelslike_c'])} °C")
+        for field,label,unit in [('wind_kph','вітер',' км/год'),('humidity','вологість','%'),('pressure_mb','тиск',' гПа')]:
+            if _number(current.get(field))!='н/д':
+                details.append(label+' — '+_number(current[field]).replace('.',',')+unit)
+        if details:
+            msg+=' '+details[0].capitalize()+(', '+', '.join(details[1:]) if len(details)>1 else '')+'.'
+        lines.append(msg)
+        selected=list(enumerate(forecast[:1]))
     elif day=='tomorrow':
-        selected=forecast[1:2]
+        selected=list(enumerate(forecast[1:2],1))
     elif day=='next':
-        selected=forecast[2:3]
+        selected=list(enumerate(forecast[2:3],2))
     else:
-        selected=forecast[:3]
-    if not selected and day!='today':
-        raise LiveUnavailable('weather_forecast_missing')
-    for item in selected:
+        selected=list(enumerate(forecast[:3]))
+    for index,item in selected:
         data=item.get('day') or {}
-        if not item.get('date') or _number(data.get('mintemp_c'))=='н/д' or _number(data.get('maxtemp_c'))=='н/д':
+        if _number(data.get('mintemp_c'))=='н/д' or _number(data.get('maxtemp_c'))=='н/д':
             continue
-        lines.append(f"{clean_text(item['date'],20)}: від {_number(data.get('mintemp_c'))} до {_number(data.get('maxtemp_c'))} °C · {clean_text((data.get('condition') or {}).get('text'),100)} · дощ {_number(data.get('daily_chance_of_rain'))}%")
-    if len(lines)==1:
+        label=('Сьогодні','Завтра','Післязавтра')[index]
+        if not lines:
+            label=where+' '+label.lower()
+        msg=f"{label} буде від {_temp(data['mintemp_c'])} до {_temp(data['maxtemp_c'])} °C"
+        condition=clean_text((data.get('condition') or {}).get('text'),100).lower()
+        if condition and day!='today':
+            msg+=', '+condition
+        if _number(data.get('daily_chance_of_rain'))!='н/д':
+            msg+=', ймовірність дощу — '+_number(data['daily_chance_of_rain'])+'%'
+        lines.append(msg+'.')
+    if not lines:
         raise LiveUnavailable('weather_forecast_missing')
-    return '\n'.join(lines+['',WEATHER_SOURCE])
+    return ' '.join(lines)
 
 
 def search_context(results):
@@ -301,8 +346,56 @@ def search_sources(results):
     return 'Джерела:\n'+'\n'.join(f"[{i}] {r['url']}" for i,r in enumerate(results,1))
 
 
-def search_fallback(results):
-    return 'Ось результати пошуку (без узагальнення ШІ):\n'+search_context(results)+'\n\n'+search_sources(results)
+def wants_links(question):
+    return bool(re.search(r"(?i)\b(?:посилання|ссилк\w*|силк\w*|ссылк\w*|links?|url)\b",question))
 
+def clean_search_reply(answer, results, question=""):
+    # Sources remain available for internal diagnostics, not routine chat.
+    answer=re.split(r"(?im)^\s*(?:[#*]+\s*)?(?:джерел[оа]|джерела|источник[и]?|sources?|references)(?:\s*[*#]+)?\s*(?::|$)",answer,maxsplit=1)[0]
+    answer=re.sub(r"\[(?:\d+[,;–-]?\s*)+\]","",answer)
+    answer=re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)",r"\1",answer)
+    answer=re.sub(r"https?://[^\s]+","",answer).strip()
+    answer=re.sub(r"[ \t]+([.,!?;:])",r"\1",answer)
+    if wants_links(question):
+        return (answer+"\n\n" if answer else "")+"\n".join(r["title"]+" — "+r["url"] for r in results[:3])
+    return answer
+
+def search_fallback(results,question=""):
+    if wants_links(question):
+        return clean_search_reply("",results,question)
+    return "Інформацію знайшла, але зараз не виходить нормально її узагальнити."
+
+LIVE_PROVIDERS = {"WeatherAPI.com":("WEATHERAPI_KEY","Прогноз погоди"),"Exa":("EXA_API_KEY","Вебпошук"),"Serper":("SERPER_API_KEY","Вебпошук"),"Tavily":("TAVILY_API_KEY","Вебпошук")}
+
+def live_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS weather_dialogue (chat INTEGER, message_id INTEGER, city TEXT NOT NULL, PRIMARY KEY(chat,message_id))")
+    db.execute("CREATE TABLE IF NOT EXISTS live_api_daily (day TEXT, provider TEXT, attempts INTEGER, ok INTEGER, errors INTEGER, ms INTEGER, last_status TEXT, PRIMARY KEY(day,provider))")
+
+def weather_city(db,chat,message_id):
+    row=db.execute("SELECT city FROM weather_dialogue WHERE chat=? AND message_id=?",(chat,message_id)).fetchone()
+    return row[0] if row else ""
+
+def recent_weather_city(db,chat,message_id):
+    row=db.execute("SELECT w.city FROM text_dialogue_turns t LEFT JOIN weather_dialogue w ON w.chat=t.chat AND w.message_id=t.message_id WHERE t.chat=? AND t.message_id<? AND t.message_id>=? ORDER BY t.message_id DESC LIMIT 1",(chat,message_id,max(0,message_id-60))).fetchone()
+    return (row[0] or "") if row else ""
+
+def record_live_attempt(db,provider,status,ms,day=None):
+    if provider not in LIVE_PROVIDERS:
+        return
+    day=day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    ok=int(status=="ok")
+    # Never store URL, credentials, query, or provider response.
+    status=status if re.fullmatch(r"(?:ok|cancelled|http_\d{3}|(?:weather|search)_\w+|provider_unavailable)",status) else "provider_error"
+    with db:
+        db.execute("INSERT INTO live_api_daily VALUES (?,?,?,?,?,?,?) ON CONFLICT(day,provider) DO UPDATE SET attempts=attempts+1,ok=ok+excluded.ok,errors=errors+excluded.errors,ms=ms+excluded.ms,last_status=excluded.last_status",(day,provider,1,ok,1-ok,ms if ok else 0,status))
+
+def live_api_rows(db,day,env=None):
+    env=os.environ if env is None else env
+    rows=[]
+    for provider,(key,kind) in LIVE_PROVIDERS.items():
+        attempts,ok,errors,ms,last=db.execute("SELECT attempts,ok,errors,ms,last_status FROM live_api_daily WHERE day=? AND provider=?",(day,provider)).fetchone() or (0,0,0,0,None)
+        month,total=db.execute("SELECT COALESCE(SUM(CASE WHEN substr(day,1,7)=? THEN attempts ELSE 0 END),0),COALESCE(SUM(attempts),0) FROM live_api_daily WHERE provider=?",(day[:7],provider)).fetchone()
+        rows.append(dict(name=provider,model=kind,kind="external",state="configured" if env.get(key,"").strip() else "disabled",cooldown=0,tokens=0,attempts=attempts,ok=ok,errors=errors,rate=round(100*ok/attempts,1) if attempts else None,latency=round(ms/ok) if ok else None,quota="Квота акаунта; облік лише запитів Nebulla",shared=None,slots=None,last=last,monthly_attempts=month,total_attempts=total))
+    return rows
 
 live_data=LiveData()
