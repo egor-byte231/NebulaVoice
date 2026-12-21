@@ -10983,6 +10983,12 @@ async def handle_ai_text(m,raw):
     if not anonymous and (not m.from_user or m.from_user.is_bot or m.sender_chat): return
     group=m.chat.type!='private'
     chat=m.chat.id
+    # Explicit abuse is local and must not reach reply shortcuts or LLM APIs.
+    # Text updates are also intercepted by outer middleware; this covers voice
+    # transcripts and any other direct callers of the handler.
+    from nebulla_ai_boundaries import intercept_direct_abuse
+    if (not group or group_enabled(chat)) and await intercept_direct_abuse(db,m,raw,bot.id):
+        return
     reply=m.reply_to_message
     if reply and reply.from_user and reply.from_user.id==bot.id and is_mafia_message(chat,reply.message_id): return
     icebreaker=None
@@ -11511,6 +11517,17 @@ async def diag_reset_middleware(handler,event,data):
     if event.from_user and event.from_user.id==OWNER and event.chat.type=='private' and (event.text or '').startswith('/'):
         diag_mode=None
     return await handler(event,data)
+
+@dp.message.outer_middleware()
+async def ai_boundary_middleware(handler,event,data):
+    # Runs before competing command/RP/game/chorus handlers, but after the
+    # existing testing/ignore and activity/history middleware.
+    if event.chat.type in ('private','group','supergroup') and (event.chat.type=='private' or group_enabled(event.chat.id)):
+        from nebulla_ai_boundaries import intercept_direct_abuse
+        if await intercept_direct_abuse(db,event,event.text or '',bot.id):
+            return
+    return await handler(event,data)
+
 
 from aiogram.types import InlineQuery, ChosenInlineResult, InlineQueryResultArticle, InputTextMessageContent
 from types import SimpleNamespace
