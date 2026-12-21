@@ -3,7 +3,7 @@ from nebulla_text_providers import (NEW_TEXT_ROUTES, NEW_ROUTE_NAMES, new_text_c
     user_traffic_allowed, route_priority, provider_pace, rate_limit_routes, quota_description,
     LOW_REASONING_ROUTES, live_text_timeout, NEW_TEXT_BUDGET_SIMPLE, NEW_TEXT_BUDGET_NORMAL,
     DEEPSEEK_ROUTES, generation_limits, generation_after_truncation)
-from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question
+from nebulla_conversation import conversational_intent, social_style, casual_temperature, dialogue_context_policy, clarification_context, plain_greeting_response, clean_social_reply, checkin_fallback, wants_recent_dialogue, load_reply_dialogue, recent_private_dialogue, requests_chat_history, recent_private_last_answer, acknowledgment_reply, trim_social_question, optional_followup, correct_invented_activity, should_end_dialogue, acknowledgment_answers_question, clarification_candidate, quoted_word_clarification, explain_malformed_word
 from nebulla_live_data import live_data, weather_request, should_search, LiveUnavailable, search_context, clean_search_reply, search_fallback, live_schema, live_api_rows, record_live_attempt, weather_city, recent_weather_city
 from nebulla_text_stats import model_stats, model_pairs, page_selection, PAGE_SIZE, STATES
 from nebulla_text_diagnostics import response_error_label, catalog_match, probe_payload, extra_cooldown
@@ -8688,7 +8688,10 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             diagnostic['selected']='Вбудована реакція'
             diagnostic['user_tokens']=0
             return await deliver_text_answer(m,question,quick_answer,diagnostic,icebreaker)
-    social_intent=conversational_intent(question)
+    if not group and not reply and not getattr(m,'inline_message_id',None) and (should_end_dialogue(question) or clarification_candidate(question)):
+        bot_reply=recent_private_last_answer(db,chat,m.message_id)
+    social_intent=conversational_intent(question,bot_reply)
+    quoted_term=quoted_word_clarification(question,bot_reply) if social_intent=='clarification' else None
     if diagnostic.get('context_policy')=='fresh_social':
         context=''
         greeting=plain_greeting_response(question)
@@ -8697,10 +8700,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
             diagnostic['selected']='Вбудоване привітання'
             diagnostic['user_tokens']=0
             return await deliver_text_answer(m,question,greeting,diagnostic,icebreaker)
-    if not group and not reply and not getattr(m,'inline_message_id',None) and should_end_dialogue(question):
-        bot_reply=recent_private_last_answer(db,chat,m.message_id)
     if not icebreaker and not web_results and not reply_media_type(reply):
-        quick=correct_invented_activity(question,bot_reply) or (None if acknowledgment_answers_question(question,bot_reply) else acknowledgment_reply(question,m.message_id))
+        quick=explain_malformed_word(question,bot_reply) or correct_invented_activity(question,bot_reply) or (None if acknowledgment_answers_question(question,bot_reply) else acknowledgment_reply(question,m.message_id))
         if quick:
             if group and not group_enabled(chat): return
             diagnostic['selected']='Вбудована коротка реакція'
@@ -8757,13 +8758,16 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         context=''
         base='Ти Nebulla AI. Співрозмовник відкинув тему. Прийми це коротко й природно, за бажанням з легким гумором. Не пропонуй іншу версію відкинутої теми. Відповідай мовою користувача.'
         diagnostic['context_policy']='topic_rejection'
-    current_slang='' if social_intent=='checkin' else slang_hints(question[:2000],fuzzy=not bool(social_intent))
+    current_slang='' if social_intent in ('checkin','clarification') else slang_hints(question[:2000],fuzzy=not bool(social_intent))
     older_slang=slang_hints(context[-12000:],fuzzy=False) if not simple else ''
     older_slang='\n'.join(line for line in older_slang.splitlines() if line.split(' — ',1)[0] not in {x.split(' — ',1)[0] for x in current_slang.splitlines()})
     slang_note=('\nСленг (поточна репліка має пріоритет):\n'+current_slang+'\n'+older_slang) if current_slang or older_slang else ''
     preference=await miniapp.preference(m.from_user.id) if m.from_user and not group_chat_sender(m) else ''
     if preference and not rejects_tech: base+=' Переваги користувача: '+preference
     base+=' Говори живою мовою без шаблонів служби підтримки. Не вигадуй, що ти кодив, працював над проєктом, десь ходив або мав власний день. Не повторюй запитання, на яке вже відповіли. Не завершуй кожну репліку запитанням: зазвичай достатньо відповіді; уточнюй, лише коли справді бракує даних або це природно. Не додавай службові блоки джерел чи назви API. Якщо користувач просить посилання, дай потрібне посилання, а не список джерел.'
+    base+=' Використовуй звичайні зрозумілі слова, не вигадуй скорочень і не копіюй помилки заради стилю. Якщо перепитують твоє незрозуміле слово, поясни його або визнай невдале формулювання; не вигадуй нової теми.'
+    if quoted_term:
+        base+=' Користувач перепитує конкретне слово або фразу з безпосередньо попередньої відповіді Nebulla. Поясни її значення або виправ власну помилку; не відповідай на старе питання заново, не вигадуй власні пригоди і не став зустрічних питань.'
     if acknowledgment_answers_question(question,bot_reply):
         base+=' Користувач дав ствердну відповідь на твоє попереднє запитання. Якщо підтвердив пропозицію виконати змістовний запит, виконай його замість ще одного «ага». Використовуй попередню репліку як контекст.'
     if social_intent and not optional_followup(question,social_intent,bot_reply,m.message_id) and social_intent!='clarification':
@@ -8833,7 +8837,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 local_context=4096 if len(messages[-1]['content'])>1800 else 2048
                 async with local_qwen_slots.slot():
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as session:
-                        async with session.post(url,json={'model':model,'messages':local_messages,'stream':False,'think':False,'options':{'temperature':casual_temperature(simple,local=True),'top_p':0.9 if simple else 0.8,'top_k':30 if simple else 20,'repeat_penalty':1.12,'num_ctx':local_context,'num_thread':2,'num_predict':route_limit}},allow_redirects=False) as response:
+                        async with session.post(url,json={'model':model,'messages':local_messages,'stream':False,'think':False,'options':{'temperature':casual_temperature(simple,local=True,intent=social_intent),'top_p':0.9 if simple else 0.8,'top_k':30 if simple else 20,'repeat_penalty':1.12,'num_ctx':local_context,'num_thread':2,'num_predict':route_limit}},allow_redirects=False) as response:
                             response.raise_for_status()
                             raw=await response.json()
                     attempt['status']='HTTP 200'
@@ -8848,7 +8852,7 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                     if name=='SenseNova':
                         payload['reasoning_effort']='none' if 'flash-lite' in model else 'minimal'
                         attempt['reasoning_effort_requested']=payload['reasoning_effort']
-                    if name.startswith('Groq ') and not model.startswith('openai/gpt-oss-'): payload.update({'temperature':casual_temperature(simple),'top_p':0.92 if simple else 0.85})
+                    if name.startswith('Groq ') and not model.startswith('openai/gpt-oss-'): payload.update({'temperature':casual_temperature(simple,intent=social_intent),'top_p':0.92 if simple else 0.85})
                     if model.startswith('openai/gpt-oss-') and name.startswith('Groq '): payload['reasoning_effort']='low'
                     async with text_post(session,name,url,headers=text_headers(name,key),json=payload,allow_redirects=False) as response:
                         attempt['status']='HTTP '+str(response.status)
@@ -8948,6 +8952,9 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
                 if not answer:
                     attempt['status']='rejected: greeting or support boilerplate only'
                     continue
+        if quoted_term and not requested_text and not web_results and re.fullmatch(r'[^.!…]*[?？][)🙂😊\s]*',answer):
+            attempt['status']='rejected: answered a quoted-word clarification with another question'
+            continue
         normalized_answer=re.sub(r'\W+',' ',answer.casefold()).strip()
         answer_words=normalized_answer.split()
         repeated_span=any(len(answer_words)>=3*n and any(answer_words[i:i+n]==answer_words[i+n:i+2*n]==answer_words[i+2*n:i+3*n] for i in range(len(answer_words)-3*n+1)) for n in range(2,min(24,len(answer_words)//3)+1))
@@ -10653,7 +10660,10 @@ async def handle_ai_text(m,raw):
             db.execute('INSERT OR IGNORE INTO text_notices VALUES (?)',(chat,))
             db.commit()
     if group and reply and reply.from_user and reply.from_user.id==bot.id and (reply.text or '').startswith('🏆 Топ активних користувачів за сьогодні'): return
-    social_intent=conversational_intent(question) if not reply_media_type(reply) and not icebreaker else None
+    intent_previous=(reply.text or reply.caption or '') if replied and reply and not reply_media_type(reply) else ''
+    if not group and not reply and not icebreaker and clarification_candidate(question):
+        intent_previous=recent_private_last_answer(db,chat,m.message_id)
+    social_intent=conversational_intent(question,intent_previous) if not reply_media_type(reply) and not icebreaker else None
     policy=dialogue_context_policy(social_intent,replied=replied,quoted_other=bool(reply and not replied),media=bool(reply_media_type(reply)),icebreaker=bool(icebreaker))
     if ukrainian_word_feedback(question):
         return await m.reply('Можеш скинути приклад, де бот неправильно розпізнав українське слово?')
