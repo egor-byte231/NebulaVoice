@@ -20,6 +20,19 @@ MAX_BYTES = 20 * 1024 * 1024
 log = logging.getLogger(__name__)
 
 
+def recognition_input(explicit_query, reply):
+    """Explicit words win; otherwise prefer replied media, then message text."""
+    query=(explicit_query or '').strip()
+    if query or not reply:
+        return query, None
+    media=reply.audio or reply.voice or reply.video or reply.video_note
+    if not media and reply.document and (reply.document.mime_type or '').startswith(('audio/','video/')):
+        media=reply.document
+    if media:
+        return '', media
+    return (reply.text or reply.caption or '').strip(), None
+
+
 def normalized(text):
     return ' '.join(re.findall(r'\w+', str(text or '').casefold()))
 
@@ -208,18 +221,12 @@ def install_recognition(dp, db, owner, username):
         if not match:
             return
         uid=m.from_user.id
-        query=(match.group(1) or '').strip()
-        reply=m.reply_to_message
-        media=None
-        if reply:
-            media=reply.audio or reply.voice or reply.video or reply.video_note
-            if not media and reply.document and (reply.document.mime_type or '').startswith(('audio/','video/')):
-                media=reply.document
+        query,media=recognition_input(match.group(1),m.reply_to_message)
         if not query and not media:
-            await m.reply('🎵 !трек слова пісні\nАбо відповідай !трек на аудіо, голосове чи відео.')
+            await m.reply('🎵 !трек слова пісні\nАбо відповідай !трек на текстове повідомлення, аудіо, голосове чи відео.')
             return
         if query and not 3<=len(query)<=200:
-            await m.reply('Введи від 3 до 200 символів.')
+            await m.reply('Використай фрагмент від 3 до 200 символів: !трек слова пісні або відповідь на повідомлення з таким фрагментом.')
             return
         if uid in active or time.monotonic()-cooldown.get(uid,-100)<5 or slots.locked():
             await m.reply('Розпізнавання зайняте. Спробуй трохи пізніше.')
