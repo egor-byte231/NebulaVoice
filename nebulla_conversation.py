@@ -21,7 +21,7 @@ _CLARIFICATION = re.compile(
     + _END, re.I)
 _GREETING = re.compile(
     r"(?:привіт|привет|прив|ку|куку|хай|hello|hi|hej|cześć|здоров|здаров|здарова|"
-    r"добрий день|добрый день|добрий вечір|добрый вечер|добрий ранок|доброе утро)"
+    r"добрий день|добрый день|добрий вечір|добрый вечер|добрий ранок|доброе утро|добраніч|на добраніч|спокойной ночи)"
     + _END, re.I)
 # «Шо робиш?» is an activity question, not a greeting or a bare «що?».
 _CHECKIN = re.compile(
@@ -125,8 +125,8 @@ def social_style(intent):
 
 # These unambiguous salutations need no semantic inference or arbitrary new topic.
 _PLAIN_GREETINGS = {
-    "привіт": "Привіт)", "прив": "Привіт!", "здоров": "Здоров!", "добрий день": "Добрий день!", "добрий вечір": "Добрий вечір!", "добрий ранок": "Добрий ранок!",
-    "привет": "Привет)", "здаров": "Здаров!", "здарова": "Здарова)", "добрый день": "Добрый день!", "добрый вечер": "Добрый вечер!", "доброе утро": "Доброе утро!",
+    "привіт": "Привіт)", "прив": "Привіт!", "здоров": "Здоров!", "добрий день": "Добрий день!", "добрий вечір": "Добрий вечір!", "добрий ранок": "Добрий ранок!", "добраніч": "Добраніч)", "на добраніч": "Добраніч)",
+    "привет": "Привет)", "здаров": "Здаров!", "здарова": "Здарова)", "добрый день": "Добрый день!", "добрый вечер": "Добрый вечер!", "доброе утро": "Доброе утро!", "спокойной ночи": "Спокойной ночи)",
     "ку": "Ку)", "куку": "Куку)", "хай": "Хай!", "hello": "Hello!", "hi": "Hi!", "hej": "Hej!", "cześć": "Cześć!",
 }
 
@@ -135,6 +135,48 @@ def plain_greeting_response(question):
     """Only exact greetings; 'як справи?' and other real questions still go to AI."""
     normalized = re.sub(_END + r"\Z", "", " ".join(question.strip().casefold().split()))
     return _PLAIN_GREETINGS.get(normalized)
+
+
+def rp_greeting_is_addressed_to_bot(message, action, target, bot_id):
+    """Let conversational greetings reach Nebulla, not the earlier RP filter.
+
+    Explicit !RP and greetings to people are never rerouted. A specified
+    @username takes precedence over the replied-to user, as in RP itself.
+    """
+    if (getattr(message,"text","") or "").lstrip().startswith("!"):
+        return False
+    if conversational_intent(action)!="greeting":
+        return False
+    if target:
+        return target.lstrip("@").casefold()=="nebulavcbot"
+    reply=getattr(message,"reply_to_message",None)
+    sender=getattr(reply,"from_user",None)
+    return bool(bot_id and sender and sender.id==bot_id)
+
+
+def ensure_ai_trigger_schema(db):
+    """Old enabled rows remain enabled; explicit off now persists separately.
+
+    Missing textual-reply setting means on, while voice stays opt-in.
+    The old schema encoded both unset and off by deleting the row.
+    """
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS text_trigger_settings (chat INTEGER NOT NULL,kind TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(chat,kind))")
+        columns={row[1] for row in db.execute("PRAGMA table_info(text_trigger_settings)")}
+        if "enabled" not in columns:
+            db.execute("ALTER TABLE text_trigger_settings ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+
+
+def dialogue_trigger_enabled(db,chat,kind):
+    row=db.execute("SELECT enabled FROM text_trigger_settings WHERE chat=? AND kind=?",(chat,kind)).fetchone()
+    return bool(row[0]) if row is not None else kind=="reply"
+
+
+def set_dialogue_trigger(db,chat,kind,enabled):
+    if kind not in ("reply","voice"):
+        raise ValueError("unknown dialogue trigger")
+    with db:
+        db.execute("INSERT INTO text_trigger_settings(chat,kind,enabled) VALUES (?,?,?) ON CONFLICT(chat,kind) DO UPDATE SET enabled=excluded.enabled",(chat,kind,int(bool(enabled))))
 
 
 def dialogue_context_policy(intent, *, replied=False, quoted_other=False, media=False, icebreaker=False):
