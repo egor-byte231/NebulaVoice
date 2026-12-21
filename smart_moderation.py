@@ -380,6 +380,11 @@ class SmartModeration:
         if m.chat.type not in ("group","supergroup") or not m.from_user or m.from_user.is_bot or m.sender_chat:
             return False
         reported = not transcript and cmd in ("/report", "репорт", "!репорт")
+        # Pure conversational abuse toward this bot is handled by local AI boundaries.
+        # Reports and other member-directed moderation retain their existing policy.
+        from nebulla_ai_boundaries import addressed, direct_insult
+        if not reported and direct_insult(raw, direct=addressed(m,raw,self.bot.id)):
+            return False
         if reported and await smartmod_rights_error(self.bot,chat):
             return True  # A public report is silent without the bot's permissions.
         automatic = self.enabled(chat)

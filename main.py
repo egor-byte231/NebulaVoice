@@ -10618,12 +10618,6 @@ async def handle_ai_text(m,raw):
     group=m.chat.type!='private'
     chat=m.chat.id
     reply=m.reply_to_message
-    if group and reply and m.from_user and not m.sender_chat and reply.from_user and reply.from_user.id==bot.id:
-        entry=ai_followup_get(chat,reply.message_id)
-        if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
-            return await ai_settings_request(m,raw)
-        if (reply.text or '').endswith('Щоб змінити параметри, відповідай на це повідомлення.'):
-            return await m.reply('Цей сеанс налаштувань завершився. Попроси мене знову показати або змінити налаштування.')
     if reply and reply.from_user and reply.from_user.id==bot.id and is_mafia_message(chat,reply.message_id): return
     icebreaker=None
     if group and reply and reply.from_user and reply.from_user.id==bot.id:
@@ -10659,6 +10653,17 @@ async def handle_ai_text(m,raw):
     mentioned=bool(re.search(r'(?<!\w)@Nebulavcbot(?!\w)',raw,re.I))
     named=bool(re.match(r'^\s*(?:небулла|небула|nebulla|nebula)(?!\w)[\s,:!—-]*',raw,re.I))
     mentioned=named or mentioned or (not group and not replied and conversational_intent(raw)=='greeting')
+    # Boundaries run before settings classifiers, history, slots, or any text provider.
+    from nebulla_ai_boundaries import gate as ai_boundary_gate
+    if ((not group) or mentioned or replied or icebreaker):
+        if await ai_boundary_gate(db,m,raw,direct=bool(mentioned or replied or icebreaker or not group)):
+            return
+    if group and reply and m.from_user and not m.sender_chat and reply.from_user and reply.from_user.id==bot.id:
+        entry=ai_followup_get(chat,reply.message_id)
+        if entry and entry[0]>time.monotonic() and entry[1]==m.from_user.id:
+            return await ai_settings_request(m,raw)
+        if (reply.text or '').endswith('Щоб змінити параметри, відповідай на це повідомлення.'):
+            return await m.reply('Цей сеанс налаштувань завершився. Попроси мене знову показати або змінити налаштування.')
     # Explicit settings requests addressed to the bot bypass only the ordinary reply trigger.
     if (group and (mentioned or replied)) or not group:
         settings_question=re.sub(r'(?<!\w)@Nebulavcbot(?!\w)','',raw,flags=re.I).strip()
@@ -10722,6 +10727,9 @@ async def handle_ai_text(m,raw):
             logging.warning('Could not send text typing status',exc_info=True)
         await slot_context.__aenter__()
         slot_entered=True
+        from nebulla_ai_boundaries import remaining, notice
+        if m.from_user and not m.sender_chat and (left := remaining(db,m.from_user.id)):
+            return await m.reply(notice(left),parse_mode=None)
         diagnostic['wait_seconds']=round(time.monotonic()-diag_started,3)
         group_busy.add(job)
         if not forced_history and not icebreaker and not reply_media_type(reply) and (weather_request(question,(reply.text or reply.caption or '') if replied and reply else '',weather_city(db,chat,reply.message_id) if replied and reply else '') is not None or should_search(question)):
@@ -11204,6 +11212,8 @@ async def nebulla_inline_chosen(event:ChosenInlineResult):
                     return sent
             await search_music(MusicMessage(),query,db=db,owner_id=OWNER)
             return
+        from nebulla_ai_boundaries import gate as ai_boundary_gate
+        if await ai_boundary_gate(db,m,query): return
         overview_add(m,requests=1)
         async with text_slots.slot():
             await m.reply('Запит: '+html.escape(query)+'\n\n✍️ Друкую...',parse_mode='HTML')
