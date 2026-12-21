@@ -533,6 +533,7 @@ def install(dp,owner):
     async def invite_tick(bot):
         if not invites_enabled(): return
         from nebulla_chat_flags import allowed
+        from nebulla_engagement import may_invite
         now=datetime.now(ZoneInfo('Europe/Kyiv'))
         day=now.date().isoformat()
         minute=now.hour*60+now.minute
@@ -546,7 +547,7 @@ def install(dp,owner):
         for (group,) in chats:
             if invite_retry_remaining(0)>0: break
             if invite_retry_remaining(group)>0: continue
-            if not allowed(group,'game_invites') or game_active(group): continue
+            if not allowed(group,'game_invites') or game_active(group) or not may_invite(group): continue
             with invite_db() as db:
                 db.execute('INSERT OR IGNORE INTO mafia_invite_state(chat,day,minute) VALUES (?,?,?)',(group,day,random.randrange(900,1260)))
                 db.execute('UPDATE mafia_invite_state SET day=?,minute=?,sent=0 WHERE chat=? AND day<>?',(day,random.randrange(900,1260),group,day))
@@ -556,7 +557,7 @@ def install(dp,owner):
                 last=db.execute("SELECT last_sent FROM mafia_invite_daily_guard WHERE chat=?",(group,)).fetchone()
             if sent or (last and time.time()-last[0]<86400) or not due<=minute<1260 or group in rooms or game_active(group): continue
             selected=await select_invite_members(bot,group)
-            if not selected or group in rooms or game_active(group) or not invites_enabled() or not allowed(group,'game_invites'): continue
+            if not selected or group in rooms or game_active(group) or not invites_enabled() or not allowed(group,'game_invites') or not may_invite(group): continue
             used=json.loads(used)
             choices=[i for i in range(len(GAME_INVITE_PHRASES)) if i not in used]
             if not choices: used=[]; choices=list(range(len(GAME_INVITE_PHRASES)))

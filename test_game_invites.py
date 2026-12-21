@@ -129,6 +129,10 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await check(bot,-42,Obj(id=99,is_bot=True),'game_invites'))
 
     def scheduler(self, selector):
+        from nebulla_engagement import observe
+        for chat in (-42,-43):
+            for _ in range(3): observe(self.db,chat)
+        self.start_patch(patch('nebulla_engagement.night',return_value=False))
         fixed=datetime(2026,1,1,17,0,tzinfo=ZoneInfo('Europe/Kyiv'))
         scope=dict(sqlite3=sqlite3,db_path='mafia.db',datetime=Obj(now=lambda _:fixed),
                    ZoneInfo=ZoneInfo,time=time,random=random,json=json,logging=logging,
@@ -229,6 +233,7 @@ class GameInvites(unittest.IsolatedAsyncioTestCase):
         bot.send_message.assert_not_awaited()
 
     async def test_manual_broadcast_respects_disabled_chat(self):
+        self.start_patch(patch('nebulla_engagement.night',return_value=False))
         self.write(-42,'off')
         selector=AsyncMock(return_value=self.selected)
         mafia=ModuleType('nebulla_mafia')

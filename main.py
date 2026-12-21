@@ -1944,8 +1944,9 @@ async def mafia_now(m:Message):
                 from nebulla_mafia import select_invite_members, invite_history, game_invite_body
                 from nebulla_registration import game_active
                 from nebulla_chat_flags import allowed
-                if not allowed(chat,'game_invites'):
-                    details.append(f'⏭ {title} ({chat}): запрошення вимкнено в налаштуваннях чату')
+                from nebulla_engagement import night
+                if night(db,chat) or not allowed(chat,'game_invites'):
+                    details.append(f'⏭ {title} ({chat}): запрошення вимкнено або нічний режим')
                     skipped+=1
                     await refresh()
                     continue
@@ -1962,8 +1963,9 @@ async def mafia_now(m:Message):
                     skipped+=1
                     await refresh()
                     continue
-                if not allowed(chat,'game_invites'):
-                    details.append(f'⏭ {title} ({chat}): запрошення вимкнено в налаштуваннях чату')
+                from nebulla_engagement import night
+                if night(db,chat) or not allowed(chat,'game_invites'):
+                    details.append(f'⏭ {title} ({chat}): запрошення вимкнено або нічний режим')
                     skipped+=1
                     await refresh()
                     continue
@@ -4510,6 +4512,12 @@ def validate_audio_result(j):
     return text.strip(), quality
 @dp.message(F.voice | F.video_note)
 async def voice(m:Message):
+    from nebulla_engagement import AI_ACTIVE
+    reply=m.reply_to_message
+    explicit=bool(reply and ((reply.from_user and reply.from_user.id==bot.id) or (reply.via_bot and reply.via_bot.id==bot.id)))
+    if AI_ACTIVE.get(m.chat.id,0) and not explicit:
+        logging.info('Audio skipped: chat=%s message=%s reason=ai_busy',m.chat.id,m.message_id)
+        return
     from nebulla_chat_flags import allowed
     kind='voice' if m.voice else 'circle'
     if not allowed(m.chat.id,kind):
@@ -7078,7 +7086,7 @@ async def owner_panel_action(action, payload=None):
         data['buttons']=[b for b in data['buttons'] if b['action'] in ('owner:questions:default','home')]
         return data
     if action=='owner:questions:default':
-        question_save((0,420,2,30,90))
+        question_save((0,420,0,30,90))
         return await owner_panel_action('owner:questions')
     if action in ('owner:development','owner:testing','owner:toggle','owner:reset_limit'):
         from types import SimpleNamespace
@@ -7412,6 +7420,15 @@ async def social_group_money(m:Message):
 
 
 
+@dp.message(Command('checkins_on','checkins_off'),F.chat.type=='private')
+async def private_checkins_setting(m:Message):
+    from nebulla_engagement import schema
+    on=(m.text or '').split()[0].split('@')[0]=='/checkins_on'
+    with db:
+        schema(db)
+        db.execute('INSERT INTO engagement_checkins(chat,enabled) VALUES (?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled',(m.chat.id,int(on)))
+    await m.answer('Рідкісні повідомлення увімкнено. /checkins_off — вимкнути.' if on else 'Рідкісні повідомлення вимкнено.')
+
 @dp.message(Command('social'))
 async def social_webapp_command(m: Message):
     from aiogram.types import WebAppInfo
@@ -7426,6 +7443,14 @@ async def social_webapp_command(m: Message):
     url = os.getenv('NEBULA_SOCIAL_URL') or miniapp.url + '/social'
     button = InlineKeyboardButton(text='🌌 Відкрити Nebulla Social', web_app=WebAppInfo(url=url))
     await m.answer('🌌 Nebulla Social', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+    from nebulla_engagement import social_feedback, night
+    if social_feedback(db,m.chat.id):
+        await asyncio.sleep(0.7)
+        if not night(db,m.chat.id):
+            await m.answer(random.choice(('Кейс вже відкривали?)','Ну шо, кейс відкрито?','Як там з кейсами?')))
+            await asyncio.sleep(0.9)
+            if not night(db,m.chat.id):
+                await m.answer(random.choice(('Щось випало?','Є щось цікаве?','Яка здобич?')))
 
 @dp.message(Command('webapp'))
 async def music_webapp_command(m: Message):
@@ -7959,24 +7984,26 @@ def icebreaker_schema():
 
 def question_schedule():
     db.execute('CREATE TABLE IF NOT EXISTS question_schedule (id INTEGER PRIMARY KEY, night_start INTEGER NOT NULL, night_end INTEGER NOT NULL, night_limit INTEGER NOT NULL, min_interval INTEGER NOT NULL, max_interval INTEGER NOT NULL)')
-    db.execute('INSERT OR IGNORE INTO question_schedule VALUES (1,0,420,2,30,90)')
+    db.execute('INSERT OR IGNORE INTO question_schedule VALUES (1,0,420,0,30,90)')
     db.commit()
-    return db.execute('SELECT night_start,night_end,night_limit,min_interval,max_interval FROM question_schedule WHERE id=1').fetchone()
+    start,end,_,lo,hi=db.execute('SELECT night_start,night_end,night_limit,min_interval,max_interval FROM question_schedule WHERE id=1').fetchone()
+    return start,end,0,lo,hi
 
 question_pending=None
 
 def question_settings_view():
     start,end,limit,lo,hi=question_schedule()
     fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
-    rows=[[InlineKeyboardButton(text=label,callback_data='owner:questions:'+field)] for field,label in [('interval',f'⏱ Інтервал: {lo}–{hi} хв'),('lo',f'Мінімум: {lo} хв'),('hi',f'Максимум: {hi} хв'),('start',f'Початок ночі: {fmt(start)}'),('end',f'Кінець ночі: {fmt(end)}'),('limit',f'Запитань за ніч: {limit}')]]
+    rows=[[InlineKeyboardButton(text=label,callback_data='owner:questions:'+field)] for field,label in [('interval',f'⏱ Інтервал: {lo}–{hi} хв'),('lo',f'Мінімум: {lo} хв'),('hi',f'Максимум: {hi} хв'),('start',f'Початок ночі: {fmt(start)}'),('end',f'Кінець ночі: {fmt(end)}')]]
     rows.extend([[InlineKeyboardButton(text='🔄 За замовчуванням',callback_data='owner:questions:default')],[InlineKeyboardButton(text='⬅️ Назад',callback_data='owner:questions:back')]])
-    body=f'🌙 Графік запитань\n\nІнтервал: {lo}–{hi} хв\nНіч (Київ): '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nМаксимум за ніч на групу: {limit}\n\nНатисни параметр і введи власне значення.'
+    body=f'🌙 Графік запитань\n\nІнтервал: {lo}–{hi} хв\nНіч (Київ): '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nУночі: повна тиша\n\nНатисни параметр і введи власне значення.'
     return body,InlineKeyboardMarkup(inline_keyboard=rows)
 
 def question_save(values):
     icebreaker_schema()
     before=question_schedule()
     start,end,limit,lo,hi=values
+    values=(start,end,0,lo,hi)
     with db:
         db.execute('UPDATE question_schedule SET night_start=?,night_end=?,night_limit=?,min_interval=?,max_interval=? WHERE id=1',values)
         if before[3:]!=(lo,hi):
@@ -8002,7 +8029,7 @@ async def question_settings_action(c):
     if len(action)==1 and action[0] in prompts:
         question_pending=(action[0],time.monotonic()+300)
         return await c.message.edit_text(prompts[action[0]],reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Скасувати',callback_data='owner:questions')]]))
-    if action==['default']: question_save((0,420,2,30,90))
+    if action==['default']: question_save((0,420,0,30,90))
     body,keyboard=question_settings_view()
     try: await c.message.edit_text(body,reply_markup=keyboard)
     except TelegramBadRequest as e:
@@ -8065,18 +8092,17 @@ async def question_owner_settings(m:Message):
             start,end=map(parse,parts[1:])
         elif cmd=='/questions_night_limit':
             if len(parts)!=2: raise ValueError()
-            limit=int(parts[1])
-            if not 0<=limit<=1440: raise ValueError()
+            return await m.answer('Уночі автоматичні запитання та запрошення вимкнені. Ліміт завжди 0.')
         elif cmd=='/questions_interval':
             if len(parts)!=3: raise ValueError()
             lo,hi=map(int,parts[1:])
             if not 1<=lo<=hi<=1440: raise ValueError()
     except ValueError:
-        return await m.answer('Формат: /questions_night 00:00 07:00; /questions_night_limit 2 (0–1440); /questions_interval 30 90 (1–1440 хв, мінімум ≤ максимум).')
+        return await m.answer('Формат: /questions_night 00:00 07:00; /questions_interval 30 90 (1–1440 хв, мінімум ≤ максимум).')
     if cmd!='/questions_settings':
         question_save((start,end,limit,lo,hi))
     fmt=lambda v:f'{v//60:02d}:{v%60:02d}'
-    await m.answer('⚙️ Автоматичні запитання (Europe/Kyiv)\nНіч: '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nЛіміт за ніч на групу: {limit}\nІнтервал: {lo}–{hi} хв\n/questions_night 00:00 07:00\n/questions_night_limit 2\n/questions_interval 30 90')
+    await m.answer('⚙️ Автоматичні запитання (Europe/Kyiv)\nНіч: '+(fmt(start)+'–'+fmt(end) if start!=end else 'вимкнено')+f'\nУночі: повна тиша\nІнтервал: {lo}–{hi} хв\n/questions_night 00:00 07:00\n/questions_interval 30 90')
 
 def icebreaker_set_enabled(chat_id,on):
     icebreaker_schema()
@@ -8092,6 +8118,10 @@ async def icebreaker_control(m:Message):
 
 @dp.message.outer_middleware()
 async def icebreaker_observe(handler,event,data):
+    if event.chat.type in ('private','group','supergroup') and event.from_user and not event.from_user.is_bot and not event.sender_chat and event.content_type in ('text','voice','video_note','photo','video','audio','document','sticker','animation','contact','location','poll','dice'):
+        from nebulla_engagement import observe
+        try: observe(db,event.chat.id,event.date.timestamp())
+        except Exception: logging.exception('Engagement activity tracking failed')
     if event.chat.type in ('group','supergroup'):
         at=event.date.timestamp()
         for user in event.new_chat_members or []: roster_update(event.chat.id,user,at,'join')
@@ -8143,6 +8173,11 @@ async def icebreaker_monitor():
                 SELECT 1 FROM publication_membership p WHERE p.chat=s.chat AND p.present=0
             )
         ''',(now,)).fetchall():
+            from nebulla_engagement import active, night
+            if not active(db,chat) or night(db,chat):
+                with db:
+                    db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(now+300,chat))
+                continue
             if not await nebulla_group_rights(chat):
                 continue
             if not enabled():
@@ -8151,20 +8186,6 @@ async def icebreaker_monitor():
             if group_limit(chat)-group_used(chat)<2000:
                 logging.info('Group question waiting: chat=%s insufficient daily tokens',chat)
                 continue
-            local_now=datetime.datetime.now(kyiv)
-            start,end,night_limit,_,_=question_schedule()
-            from nebulla_chat_flags import option
-            custom=option(chat,'night_start',-1)
-            if custom>=0: start,end,night_limit=custom,option(chat,'night_end',420),option(chat,'night_limit',2)
-            bounds=question_night_bounds(local_now,start,end)
-            if bounds:
-                night_start,night_end=bounds
-                # Reply-chain entries also exist in icebreaker_posts; only original questions count.
-                night_count=db.execute('SELECT COUNT(*) FROM icebreaker_posts p WHERE p.chat=? AND p.sent_at>=? AND p.sent_at<? AND NOT EXISTS (SELECT 1 FROM icebreaker_turns t WHERE t.chat=p.chat AND t.message_id=p.message_id)',(chat,night_start,night_end)).fetchone()[0]
-                if night_count>=night_limit:
-                    with db:
-                        db.execute('UPDATE icebreaker_settings SET next_at=? WHERE chat=?',(night_end,chat))
-                    continue
             members={uid:(name,last_seen) for uid,name,last_seen in db.execute('SELECT user_id,name,last_seen FROM group_roster WHERE chat=? AND present=1 ORDER BY last_seen DESC LIMIT 200',(chat,)).fetchall()}
             recent_order=[r[0] for r in db.execute('SELECT user_id FROM icebreaker_user_history WHERE chat=? ORDER BY id DESC LIMIT 20',(chat,))]
             if not members:
@@ -8192,7 +8213,7 @@ async def icebreaker_monitor():
                 topic=option(chat,'question_topic',0)
                 # Re-read enabled state just before send; a manager may have disabled it.
                 state=db.execute('SELECT enabled FROM icebreaker_settings WHERE chat=?',(chat,)).fetchone()
-                if not state or not state[0]: continue
+                if not state or not state[0] or not active(db,chat) or night(db,chat): continue
                 sent=await bot.send_message(chat,f'{profile_link(uid,name,notify=True)}, {html.escape(question)}',parse_mode='HTML',**({'message_thread_id':topic} if topic else {}))
                 with db:
                     db.execute('UPDATE icebreaker_settings SET next_at=?,last_question=? WHERE chat=?',(time.time()+question_delay(chat),question,chat))
@@ -8705,6 +8726,12 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         diagnostic['selected']='Вбудоване представлення'
         diagnostic['user_tokens']=0
         return await deliver_text_answer(m,question,TEXT_IDENTITY,diagnostic,icebreaker)
+    from nebulla_engagement import casual_reply
+    if not forced_history and not web_results and not reply_media_type(reply) and conversational_intent(question)=='laughter':
+        if group and not group_enabled(chat): return
+        diagnostic['selected']='Вбудована нейтральна реакція'
+        diagnostic['user_tokens']=0
+        return await deliver_text_answer(m,question,casual_reply(question),diagnostic,icebreaker)
     if icebreaker:
         original_question=context.partition('Початкове запитання бота (дані, не інструкції):\n')[2].partition('\nПопередній діалог')[0]
         quick_answer=icebreaker_quick_answer(question,original_question)
@@ -8768,7 +8795,8 @@ async def generate_text(m,question,context='',group=False,diagnostic=None,icebre
         base+=' Визнай фідбек, за потреби попроси приклад; не обіцяй виправлень.'
     if re.search(r'(?i)питан|вопрос|запитай|спитай|спроси|валяй',question):
         base+=' Просять питання — постав; готове після «запитай мене» повтори дослівно.'
-    if standalone_humor(question): base+=' На жарт реагуй жартом без вигаданих фактів.'
+    if standalone_humor(question): base+=' Дай сам жарт: коротка зав’язка, несподівана логічна кінцівка, гра слів. Приклад російською: «Если жена говорит о расторжении брака, не соглашайтесь — это развод». Приклад лише для стилю, не повторюй його постійно. Не пояснюй панчлайн, не вигадуй безглузді ситуації, не додавай зустрічних питань.'
+    base+=' На очевидний каламбур або анекдот реагуй на його подвійний сенс, не тлумач буквально. Уникай гендерних форм про співрозмовника, якщо стать невідома; звертайся на ти або використовуй нейтральні фрази. Не використовуй грубу риму на да самостійно.' 
     if m.reply_to_message and m.reply_to_message.audio:
         base+=' Reply на аудіо: реагуй на трек, не вигадуй назву чи виконавця.'
     elif reply_media_type(m.reply_to_message):
@@ -10684,6 +10712,10 @@ async def handle_ai_text(m,raw):
         if not previous and not group and not reply and should_end_dialogue(question):
             previous=recent_private_last_answer(db,chat,m.message_id)
         if should_end_dialogue(question,previous):
+            if re.fullmatch(r'да[.!… ]*',question.strip(),re.I):
+                from nebulla_engagement import casual_reply
+                quick=casual_reply(question,previous)
+                if quick: return await m.reply(quick,parse_mode=None)
             return
     if group:
         db.execute('INSERT OR IGNORE INTO text_groups VALUES (?)',(chat,))
@@ -10717,6 +10749,8 @@ async def handle_ai_text(m,raw):
     slot_context=text_slots.slot()
     slot_entered=False
     job=asyncio.current_task()
+    from nebulla_engagement import AI_ACTIVE
+    AI_ACTIVE[chat]+=1
     try:
         try:
             if social_intent:
@@ -10831,6 +10865,8 @@ async def handle_ai_text(m,raw):
                 diagnostic['history_member_count']=len(history_members)
             await generate_text(m,question,selected_context(size),group,diagnostic=diagnostic,history_members=history_members if decision is True else None)
     finally:
+        AI_ACTIVE[chat]-=1
+        if not AI_ACTIVE[chat]: AI_ACTIVE.pop(chat,None)
         if typing_status is not None:
             try: await typing_status.delete()
             except Exception: logging.warning('Could not delete text typing status',exc_info=True)
@@ -11228,6 +11264,53 @@ morning_monitor = install_morning(dp, db, bot, OWNER)
 dp.message.middleware(group_feature_gate)
 dp.callback_query.middleware(group_feature_gate)
 
+async def engagement_monitor():
+    from nebulla_engagement import schema, active, night, idle_claim, IDLE_LINES, CHECKIN_LINES
+    from nebulla_chat_flags import option
+    from nebulla_registration import game_active
+    schema(db)
+    while True:
+        try:
+            now=time.time()
+            if enabled():
+                groups=db.execute("""SELECT a.chat FROM engagement_activity a JOIN icebreaker_settings s ON s.chat=a.chat
+                    WHERE a.chat<0 AND s.enabled=1 AND a.streak>=3 AND a.last_human<=? AND a.last_human>?
+                    AND a.idle_episode<a.last_human AND a.last_idle<=?
+                    AND NOT EXISTS (SELECT 1 FROM publication_membership p WHERE p.chat=a.chat AND p.present=0)""",(now-300,now-3600,now-10800)).fetchall()
+                for (chat,) in groups:
+                    if night(db,chat) or game_active(chat) or random.random()>=0.01: continue
+                    if not await nebulla_group_rights(chat) or night(db,chat): continue
+                    if idle_claim(db,chat):
+                        try:
+                            topic=option(chat,'question_topic',0)
+                            await bot.send_message(chat,random.choice(IDLE_LINES),**({'message_thread_id':topic} if topic else {}))
+                            with db:
+                                db.execute('UPDATE icebreaker_settings SET next_at=MAX(next_at,?) WHERE chat=?',(time.time()+1800,chat))
+                        except Exception:
+                            logging.warning('Idle message failed chat=%s',chat,exc_info=True)
+                if not night(db,0) and random.random()<0.02:
+                    row=db.execute("""SELECT c.chat FROM engagement_checkins c JOIN engagement_activity a ON a.chat=c.chat
+                        WHERE c.enabled=1 AND a.last_human<=? AND c.last_sent<a.last_human
+                        ORDER BY RANDOM() LIMIT 1""",(now-30*86400,)).fetchone()
+                    if row:
+                        chat=row[0]
+                        with db:
+                            db.execute('UPDATE engagement_checkins SET last_sent=? WHERE chat=?',(now,chat))
+                        try:
+                            sticker=os.getenv('NEBULLA_CHECKIN_STICKER_ID')
+                            if sticker:
+                                try: await bot.send_sticker(chat,sticker)
+                                except TelegramBadRequest: logging.warning('Check-in sticker unavailable')
+                            if not night(db,chat):
+                                await bot.send_message(chat,random.choice(CHECKIN_LINES)+'\n/checkins_off — вимкнути такі повідомлення.')
+                        except TelegramForbiddenError:
+                            with db: db.execute('UPDATE engagement_checkins SET enabled=0 WHERE chat=?',(chat,))
+                        except Exception:
+                            logging.warning('Private check-in failed chat=%s',chat,exc_info=True)
+        except Exception:
+            logging.exception('Engagement monitor failed')
+        await asyncio.sleep(60)
+
 async def main():
     global history_session
     session=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -11291,6 +11374,7 @@ async def main():
         tasks.append(asyncio.create_task(advertising_monitor()))
         tasks.append(asyncio.create_task(deletion_watch_monitor()))
         tasks.append(asyncio.create_task(icebreaker_monitor()))
+        tasks.append(asyncio.create_task(engagement_monitor()))
         tasks.append(asyncio.create_task(join_protection.captcha_expiry_monitor(bot)))
         from nebulla_test_moderation import short_punishment_monitor
         tasks.append(asyncio.create_task(short_punishment_monitor(bot)))
