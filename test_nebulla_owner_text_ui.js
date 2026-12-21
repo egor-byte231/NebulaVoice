@@ -6,16 +6,20 @@ const start = source.indexOf('function renderTextAI(');
 const end = source.indexOf('function renderPage(', start);
 assert(start > 0 && end > start);
 class Element {
-  constructor(tag, cls, text) { this.tag=tag; this.cls=cls; this.text=text; this.children=[]; this.dataset={}; this.open=false; }
+  constructor(tag, cls, text) { this.tag=tag; this.cls=cls; this.text=text; this.children=[]; this.dataset={}; this.open=false; this.value=''; this.classList={add:()=>{},remove:()=>{}}; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children=nodes; }
   setAttribute(name,value) { this[name]=value; }
+  showModal() { this.open=true; }
+  close() { this.open=false; }
+  focus() {}
 }
 const el=(...args)=>new Element(...args);
 const add=(parent,...nodes)=>{parent.append(...nodes);return parent};
 const ctx={el,add,root:{querySelectorAll:()=>[]},card:(p)=>{const x=el('section');p.append(x);return x},
   metricGrid:(p,v)=>p.metrics=v,pairsTable:(p,v)=>p.pairs=v,statsTable:(p,h,v)=>{p.headers=h;p.rows=v},num:v=>v==null?'—':String(v),
-  renderStats:()=>{},button:(text,fn)=>({text,fn}),run:()=>{}};
+  renderStats:()=>{},button:(text,fn,cls)=>Object.assign(el('button',cls,text),{onclick:fn}),run:()=>{},
+  window:{scrollTo:()=>{},matchMedia:()=>({matches:true})},document:{body:el('body')},clearTimeout:()=>{},setTimeout:()=>{}};
 vm.createContext(ctx);
 vm.runInContext(source.slice(start,end),ctx);
 const names=['SandBase GLM 5.3 Flash','SilvR DeepSeek V4 Pro','SandBase DeepSeek V4.1 Flash 1214','Vaaya DeepSeek V4 Flash','Groq 1'];
@@ -48,16 +52,39 @@ assert(quota.pairs.some(([k,v])=>k==='Перейде на наступний д�
 assert(quota.children.find(n=>n.tag==='details').rows[0][0]==='2026-12-21');
 console.log('AetherComputee shared quota table and carry history passed');
 
-const picker=panel.children[0].children.find(n=>n.tag==='select');
-assert.deepEqual(picker.children.map(o=>o.value),['__priority','SandBase','SilvR','Vaaya','Groq','Exa']);
-picker.value='SandBase';picker.onchange();
+const trigger=panel.children.find(n=>n.cls==='provider-nav').children[0];
+const dialog=panel.children.find(n=>n.tag==='dialog');
+const sheet=dialog.children[0];
+const options=sheet.children.find(n=>n.cls==='provider-options');
+const search=sheet.children.find(n=>n.cls==='provider-search-wrap').children[1];
+const select=value=>{trigger.onclick();options.children.find(n=>n.dataset.provider===value).onclick()};
+assert.equal(dialog.open,false);
+trigger.onclick();
+assert.equal(dialog.open,true);
+assert.equal(trigger['aria-expanded'],'true');
+assert.deepEqual(options.children.map(o=>o.dataset.provider),['__priority','SandBase','SilvR','Vaaya','Groq','Exa']);
+search.value='sil';search.oninput();
+assert.deepEqual(options.children.map(o=>o.dataset.provider),['SilvR']);
+search.value='missing';search.oninput();
+assert.equal(options.children[0].text,'Нічого не знайдено');
+search.value='';search.oninput();
+options.children.find(n=>n.dataset.provider==='SandBase').onclick();
+assert.equal(dialog.open,false);
+assert.equal(trigger['aria-expanded'],'false');
 let subset=content(panel).children.find(n=>n.cls==='text-ai-list').children;
 assert.deepEqual(subset.map(r=>r.dataset.textModel),[names[0],names[2]]);
 assert(!content(panel).children.some(n=>n.children?.some(c=>c.text==='AetherComputee — спільна квота')));
 assert.deepEqual(render().map(r=>r.dataset.textModel),[names[0],names[2]]);
-picker.value='Exa';picker.onchange();
+select('Exa');
 subset=content(panel).children.find(n=>n.cls==='text-ai-list').children;
 assert.deepEqual(subset.map(r=>r.dataset.textModel),['Exa']);
-picker.value='__priority';picker.onchange();
+select('__priority');
 assert.deepEqual(content(panel).children.find(n=>n.cls==='text-ai-list').children.map(r=>r.dataset.textModel),names);
-console.log('Provider subsections, filtering, refresh and return to priority order passed');
+trigger.onclick();
+assert(ctx.renderTextAI.closeMenu());
+assert.equal(dialog.open,false);
+trigger.onclick();
+dialog.onclick({target:dialog});
+assert.equal(dialog.open,false);
+assert(!ctx.renderTextAI.closeMenu);
+console.log('Floating provider menu, search, filtering, refresh, dismissal and priority order passed');
