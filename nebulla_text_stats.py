@@ -53,6 +53,9 @@ def model_pairs(row):
              ('Успішність виміряних API', fmt(row['rate'], '%')),
              ('Середній час успішних API', fmt(row['latency'], ' мс')),
              ('Останній результат', row['last'] or '—'), ('Ліміт', row['quota'])]
+    if row.get('kind')=='external':
+        pairs=[('Сервіс' if k=='ID моделі' else k,v) for k,v in pairs if k!='Токени']
+        pairs.extend([('Запитів за місяць',str(row['monthly_attempts'])),('Усього після оновлення',str(row['total_attempts']))])
     if row['state']=='unverified':
         pairs.append(('Активація','/ai_diagnose — після успішного тесту'))
     if row['cooldown']:
