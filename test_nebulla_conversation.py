@@ -155,5 +155,20 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("not wants_recent_dialogue(question, social_intent)",generated)
         self.assertIn("recent_private_last_answer(db, chat, m.message_id)",generated)
 
+class NaturalConversationTests(unittest.TestCase):
+    def test_reported_chat(self):
+        from nebulla_conversation import acknowledgment_reply, trim_social_question, correct_invented_activity
+        self.assertEqual(conversational_intent('А ясно'),'reaction')
+        self.assertEqual(conversational_intent('Та норм'),'reaction')
+        self.assertEqual(conversational_intent('Нормально а твій?'),'checkin')
+        self.assertNotIn('?',acknowledgment_reply('А ясно'))
+        self.assertNotIn('?',acknowledgment_reply('Та норм'))
+        self.assertEqual(clean_social_reply("Норм, щось кодувало. А ти?","Як справи?","checkin"),"")
+        self.assertEqual(trim_social_question("Все добре. А ти?","Як справи?","checkin","Як твій день?",4),"Все добре.")
+        self.assertIn("Невдало",correct_invented_activity("Що значить кодувало?","Норм, щось кодувало. А ти?"))
+        self.assertIsNone(correct_invented_activity("Що значить кодувало?","Привіт)"))
+        self.assertEqual(trim_social_question("Що саме?","Що?","clarification"),"Що саме?")
+        self.assertEqual(trim_social_question("Нормально. А ти?","Як справи?","checkin","Привіт)",4),"Нормально. А ти?")
+        
 if __name__=="__main__":
     unittest.main()
