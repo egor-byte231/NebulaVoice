@@ -49,6 +49,16 @@ from nebulla_admin_levels import register as register_admin_levels, enabled as a
 from nebulla_monitor_events import command_middleware, monitor_send
 from nebulla_admin_levels import command_key
 dp.message.outer_middleware(command_middleware(command_key))
+
+@dp.message.outer_middleware()
+async def support_report_middleware(handler,event,data):
+    if (isinstance(event,Message) and event.chat.type=='private' and event.from_user
+            and not event.from_user.is_bot and not (event.text or '').startswith('/')):
+        from nebulla_support import pending, capture
+        if pending(db,event.from_user.id):
+            return await capture(event.bot,db,OWNER,event)
+    return await handler(event,data)
+
 register_admin_levels(dp)
 from nebulla_hf import register as register_hf
 register_hf(dp, OWNER)
@@ -1335,6 +1345,9 @@ async def start(m:Message):
         return
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and m.from_user and len(parts)==1:
+        from nebulla_support import clear
+        clear(db,m.from_user.id)
     if m.chat.type=='private' and len(parts)==2 and parts[1]=='error':
         from nebulla_support import ask
         return await ask(db,m)
@@ -1376,19 +1389,6 @@ async def start(m:Message):
     else:
         await m.answer(WELCOME,parse_mode='HTML')
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: await m.answer('Панель власника',reply_markup=owner_launch_menu())
-
-def support_pending(m):
-    if not m.from_user or m.from_user.is_bot or m.chat.type!='private':
-        return False
-    if (m.text or '').startswith('/'):
-        return False
-    from nebulla_support import pending
-    return pending(db,m.from_user.id)
-
-@dp.message(F.chat.type=='private',support_pending)
-async def support_capture(m:Message):
-    from nebulla_support import capture
-    await capture(bot,db,OWNER,m)
 
 db.execute('CREATE TABLE IF NOT EXISTS publication_membership (chat INTEGER PRIMARY KEY, present INTEGER NOT NULL)')
 db.commit()
@@ -4740,6 +4740,8 @@ async def testing_gate(handler,event,data):
     if isinstance(event,CallbackQuery) and (event.data or '').startswith(('joininfo:','jstats:','joincheck:')):
         return await handler(event,data)
     if isinstance(event,Message) and event.text and re.match(r'^/info(?:@[A-Za-z0-9_]+)?(?:\s|$)',event.text):
+        return await handler(event,data)
+    if isinstance(event,Message) and event.text and re.match(r'^/start(?:@[A-Za-z0-9_]+)?\s+error\s*$',event.text):
         return await handler(event,data)
     if testing_enabled():
         user=data.get('event_from_user')

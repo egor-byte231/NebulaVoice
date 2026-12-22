@@ -140,6 +140,13 @@ class SupportFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Скріншот помилки', self.bot.send_message.await_args.args[1])
         self.bot.forward_message.assert_awaited_once_with(OWNER, USER, 5)
 
+    async def test_clear_removes_pending(self):
+        m=self.message()
+        await support.ask(self.db,m)
+        self.assertTrue(support.pending(self.db,USER))
+        support.clear(self.db,USER)
+        self.assertFalse(support.pending(self.db,USER))
+
     async def test_pending_expires(self):
         self.db.execute('INSERT INTO support_pending VALUES (?,?)', (USER, int(time.time()) - support.PENDING_TTL - 5))
         self.db.commit()

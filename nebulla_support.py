@@ -35,9 +35,10 @@ ASK_TEXT = """🛠 <b>Виникла помилка?</b>
 Опиши її одним повідомленням: що ти робив(-ла), що сталося і в якому чаті.
 Можна додати скріншот або фото.
 
-Повідомлення отримає власник Nebulla."""
+Повідомлення отримає власник Nebulla.
+Щоб скасувати — надішли /start."""
 
-PENDING_TTL = 30 * 60
+PENDING_TTL = 6 * 60 * 60
 CAMPAIGN = 'join-promo-2026-newyear'
 
 
@@ -139,6 +140,14 @@ async def auto_promo(bot, db, username, delay=8):
         return None
 
 
+def clear(db, uid):
+    try:
+        with db:
+            db.execute('DELETE FROM support_pending WHERE uid=?',(uid,))
+    except sqlite3.Error:
+        pass
+
+
 def pending(db, uid):
     try:
         row=db.execute('SELECT since FROM support_pending WHERE uid=?',(uid,)).fetchone()
@@ -147,8 +156,8 @@ def pending(db, uid):
     if not row:
         return False
     if time.time()-row[0]>PENDING_TTL:
-        with db:
-            db.execute('DELETE FROM support_pending WHERE uid=?',(uid,))
+        logging.info('Support pending expired uid=%s',uid)
+        clear(db,uid)
         return False
     return True
 
@@ -158,6 +167,7 @@ async def ask(db, m):
     with db:
         db.execute('INSERT INTO support_pending(uid,since) VALUES (?,?) '
                    'ON CONFLICT(uid) DO UPDATE SET since=excluded.since',(m.from_user.id,int(time.time())))
+    logging.info('Support prompt sent uid=%s',m.from_user.id)
     await m.answer(ASK_TEXT,parse_mode='HTML')
 
 
@@ -172,8 +182,8 @@ async def capture(bot, db, owner, m):
     text=m.text or m.caption
     if text:
         body+=f'\n\n<blockquote>{html.escape(text[:3000])}</blockquote>'
-    with db:
-        db.execute('DELETE FROM support_pending WHERE uid=?',(uid,))
+    clear(db,uid)
+    logging.info('Support report captured uid=%s',uid)
     try:
         await bot.send_message(owner,body,parse_mode='HTML')
         if m.text is None:
@@ -183,4 +193,5 @@ async def capture(bot, db, owner, m):
         with db:
             db.execute('INSERT OR REPLACE INTO support_pending VALUES (?,?)',(uid,int(time.time())))
         return await m.answer('⚠️ Не вдалося передати повідомлення. Спробуй ще раз трохи пізніше.')
+    logging.info('Support report delivered uid=%s owner=%s',uid,owner)
     await m.answer('✅ Дякую! Повідомлення про помилку передано власнику Nebulla.')
