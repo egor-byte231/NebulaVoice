@@ -1423,9 +1423,21 @@ async def joined(event:ChatMemberUpdated):
                 db.execute('CREATE TABLE IF NOT EXISTS morning_disabled (chat INTEGER PRIMARY KEY)')
                 db.execute('INSERT OR IGNORE INTO morning_disabled VALUES (?)',(event.chat.id,))
         roster_update(event.chat.id,event.from_user,event.date.timestamp(),'join')
+        try:
+            # Handlers also run in isolated test scopes, so resolve module globals defensively.
+            from nebulla_join_bounty import bot_joined
+            await bot_joined(bot,globals().get('db'),event,globals().get('OWNER',0))
+        except Exception:
+            logging.exception('Join bounty failed chat=%s',event.chat.id)
         if quiet:
             return
         await bot.send_message(event.chat.id,WELCOME,parse_mode='HTML')
+    elif publication_present(old) and not publication_present(new):
+        try:
+            from nebulla_join_bounty import bot_left
+            await bot_left(bot,globals().get('db'),event,globals().get('OWNER',0))
+        except Exception:
+            logging.exception('Join bounty fine failed chat=%s',event.chat.id)
 def need(k):
     v=os.getenv(k)
     if not v: raise ValueError('Не налаштовано '+k)
