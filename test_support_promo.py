@@ -1,9 +1,8 @@
 """Offline checks for the public join promo, its buttons and the error report flow."""
+import os
 import sqlite3
-import tempfile
 import time
 import unittest
-from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
 
@@ -73,30 +72,39 @@ class PromoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(sent), [-100, 777, 888])
         self.assertEqual(self.bot.send_message.await_args_list[0].kwargs['parse_mode'], 'HTML')
 
-    async def test_broadcast_and_one_shot_skip_after_deadline(self):
+    async def test_broadcast_skips_after_deadline(self):
         self.db.execute('INSERT INTO broadcast_chats VALUES (777)')
         self.db.commit()
         bounty.DEADLINE_TS=int(time.time())-1
         self.assertIsNone(await support.broadcast_promo(self.bot, self.db, 'Nebulavcbot'))
         self.bot.send_message.assert_not_awaited()
-        with tempfile.TemporaryDirectory() as folder:
-            marker = Path(folder) / '.joinpromo_once'
-            marker.write_text('go')
-            self.assertIsNone(await support.promo_once(self.bot, self.db, 'Nebulavcbot', marker=str(marker), delay=0))
-            self.assertFalse(marker.exists())
-            self.assertFalse((Path(folder) / '.joinpromo_once.running').exists())
 
-    async def test_promo_once_requires_marker_and_cleans_up(self):
-        with tempfile.TemporaryDirectory() as folder:
-            marker = Path(folder) / '.joinpromo_once'
-            self.assertIsNone(await support.promo_once(self.bot, self.db, 'Nebulavcbot', marker=str(marker), delay=0))
-            self.db.execute('INSERT INTO broadcast_chats VALUES (777)')
-            self.db.commit()
-            marker.write_text('go')
-            counts = await support.promo_once(self.bot, self.db, 'Nebulavcbot', marker=str(marker), delay=0)
-            self.assertEqual(counts, {'groups': [0, 0], 'private': [1, 0]})
-            self.assertFalse(marker.exists())
-            self.assertFalse((Path(folder) / '.joinpromo_once.running').exists())
+    async def test_auto_promo_sends_exactly_once(self):
+        self.db.execute('INSERT INTO broadcast_chats VALUES (777)')
+        self.db.commit()
+        counts=await support.auto_promo(self.bot,self.db,'Nebulavcbot',delay=0)
+        self.assertEqual(counts, {'groups': [0, 0], 'private': [1, 0]})
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertIsNone(await support.auto_promo(self.bot,self.db,'Nebulavcbot',delay=0))
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertEqual(self.db.execute('SELECT status FROM promo_campaigns WHERE campaign=?',
+                                         (support.CAMPAIGN,)).fetchone(), ('done',))
+
+    async def test_auto_promo_skips_after_deadline(self):
+        bounty.DEADLINE_TS=int(time.time())-1
+        self.assertIsNone(await support.auto_promo(self.bot,self.db,'Nebulavcbot',delay=0))
+        self.bot.send_message.assert_not_awaited()
+        self.assertEqual(self.db.execute('SELECT status FROM promo_campaigns WHERE campaign=?',
+                                         (support.CAMPAIGN,)).fetchone(), ('skipped',))
+
+    async def test_auto_promo_respects_kill_switch(self):
+        os.environ['NEBULA_JOIN_PROMO_AUTO']='0'
+        try:
+            self.assertIsNone(await support.auto_promo(self.bot,self.db,'Nebulavcbot',delay=0))
+        finally:
+            os.environ.pop('NEBULA_JOIN_PROMO_AUTO',None)
+        self.assertIsNone(self.db.execute('SELECT 1 FROM promo_campaigns').fetchone())
+        self.bot.send_message.assert_not_awaited()
 
 
 class SupportFlowTests(unittest.IsolatedAsyncioTestCase):

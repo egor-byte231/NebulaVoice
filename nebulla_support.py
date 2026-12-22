@@ -2,10 +2,11 @@
 import asyncio
 import datetime
 import html
+import json
 import logging
+import os
 import sqlite3
 import time
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -37,10 +38,13 @@ ASK_TEXT = """🛠 <b>Виникла помилка?</b>
 Повідомлення отримає власник Nebulla."""
 
 PENDING_TTL = 30 * 60
+CAMPAIGN = 'join-promo-2026-newyear'
 
 
 def schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS support_pending (uid INTEGER PRIMARY KEY, since INTEGER NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS promo_campaigns (campaign TEXT PRIMARY KEY, status TEXT NOT NULL, '
+               'started_at INTEGER, finished_at INTEGER, result TEXT)')
     db.commit()
 
 
@@ -100,32 +104,39 @@ def counts_text(counts):
             f"👤 ЛС: ✅ {counts['private'][0]} · ❌ {counts['private'][1]}")
 
 
-async def promo_once(bot, db, username, marker='.joinpromo_once', delay=8):
-    path=Path(marker)
-    if not path.exists():
+async def auto_promo(bot, db, username, delay=8):
+    """Send the campaign once per deployment database, then never again."""
+    if os.getenv('NEBULA_JOIN_PROMO_AUTO','1')=='0':
+        logging.info('Auto join promo disabled by NEBULA_JOIN_PROMO_AUTO=0')
         return None
-    running=path.with_name(path.name+'.running')
-    try:
-        path.rename(running)
-    except OSError:
-        logging.exception('Join promo marker is not available')
+    schema(db)
+    with db:
+        claimed=db.execute("INSERT OR IGNORE INTO promo_campaigns(campaign,status,started_at) VALUES (?,'running',?)",
+                           (CAMPAIGN,int(time.time()))).rowcount
+    if not claimed:
+        logging.info('Join promo campaign %s already handled',CAMPAIGN)
         return None
     try:
         if not active():
-            logging.info('Join promo is over; one-shot marker removed')
+            with db:
+                db.execute("UPDATE promo_campaigns SET status='skipped',finished_at=? WHERE campaign=?",
+                           (int(time.time()),CAMPAIGN))
+            logging.info('Join promo campaign %s skipped: deadline passed',CAMPAIGN)
             return None
         await asyncio.sleep(delay)
         counts=await broadcast_promo(bot,db,username)
-        logging.info('One-shot join promo sent: %s',counts)
+        with db:
+            db.execute("UPDATE promo_campaigns SET status=?,finished_at=?,result=? WHERE campaign=?",
+                       ('done' if counts else 'skipped',int(time.time()),
+                        json.dumps(counts,ensure_ascii=False) if counts else None,CAMPAIGN))
+        logging.info('Auto join promo finished: %s',counts)
         return counts
     except Exception:
-        logging.exception('One-shot join promo failed')
+        with db:
+            db.execute("UPDATE promo_campaigns SET status='failed',finished_at=? WHERE campaign=?",
+                       (int(time.time()),CAMPAIGN))
+        logging.exception('Auto join promo failed')
         return None
-    finally:
-        try:
-            running.unlink()
-        except OSError:
-            pass
 
 
 def pending(db, uid):

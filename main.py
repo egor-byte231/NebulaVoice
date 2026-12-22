@@ -11802,8 +11802,8 @@ async def main():
         tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
         tasks.append(asyncio.create_task(daily_report_monitor()))
         tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
-        from nebulla_support import promo_once
-        tasks.append(asyncio.create_task(promo_once(bot,db,miniapp.username or 'Nebulavcbot')))
+        from nebulla_support import auto_promo
+        tasks.append(asyncio.create_task(auto_promo(bot,db,miniapp.username or 'Nebulavcbot')))
         tasks.append(asyncio.create_task(advertising_monitor()))
         tasks.append(asyncio.create_task(deletion_watch_monitor()))
         tasks.append(asyncio.create_task(icebreaker_monitor()))
