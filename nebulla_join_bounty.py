@@ -8,6 +8,7 @@ REWARD = 500
 FINE = 500
 WINDOW = 6 * 60 * 60
 MIN_MEMBERS = 10
+OPEN_TO_EVERYONE = True
 
 
 def schema(db):
@@ -64,10 +65,12 @@ def _elapsed(seconds):
     return f'{seconds // 3600} год {seconds % 3600 // 60} хв'
 
 
-async def bot_joined(bot, db, event, owner):
-    """Pay the owner once per group when they add the bot to a chat with MIN_MEMBERS+ members."""
+async def bot_joined(bot, db, event, owner=None):
+    """Pay the inviter once per group when they add the bot to a chat with MIN_MEMBERS+ members."""
     inviter = getattr(getattr(event, 'from_user', None), 'id', None)
-    if not owner or db is None or inviter != owner:
+    if not inviter or getattr(event.from_user, 'is_bot', False) or db is None:
+        return None
+    if not OPEN_TO_EVERYONE and inviter != owner:
         return None
     schema(db)
     chat = event.chat.id
@@ -80,35 +83,35 @@ async def bot_joined(bot, db, event, owner):
         return None
     with db:
         if row:
-            db.execute('UPDATE join_bounty SET members=?,joined_at=?,rewarded=?,left_at=NULL,fined=0 WHERE chat=?',
-                       (members, joined_at, int(members >= MIN_MEMBERS), chat))
+            db.execute('UPDATE join_bounty SET inviter=?,members=?,joined_at=?,rewarded=?,left_at=NULL,fined=0 WHERE chat=?',
+                       (inviter, members, joined_at, int(members >= MIN_MEMBERS), chat))
         else:
             db.execute('INSERT INTO join_bounty(chat,inviter,joined_at,members,rewarded) VALUES (?,?,?,?,?)',
-                       (chat, owner, joined_at, members, int(members >= MIN_MEMBERS)))
+                       (chat, inviter, joined_at, members, int(members >= MIN_MEMBERS)))
     if members < MIN_MEMBERS:
-        await _notify(bot, owner,
+        await _notify(bot, inviter,
                       f'🎁 <b>Бонус за групу</b>\n\nNebulla додано до «{_title(event)}», але там лише '
                       f'{members} учасників. Для бонусу +{REWARD} N-Coins потрібно щонайменше {MIN_MEMBERS}.\n'
                       f'Додай бота повторно, коли група досягне порогу.')
         return None
-    if not _credit(db, owner, f'join-bounty:{chat}:{joined_at}', 'join-bounty', REWARD):
+    if not _credit(db, inviter, f'join-bounty:{chat}:{joined_at}', 'join-bounty', REWARD):
         return None
-    await _notify(bot, owner,
+    await _notify(bot, inviter,
                   f'🎁 <b>Бонус за групу</b>\n\nNebulla додано до «{_title(event)}» — {members} учасників.\n'
-                  f'Нараховано <b>+{REWARD} N-Coins</b>.\nБаланс: <b>{balance(db, owner)} N-Coins</b>.\n\n'
+                  f'Нараховано <b>+{REWARD} N-Coins</b>.\nБаланс: <b>{balance(db, inviter)} N-Coins</b>.\n\n'
                   f'Якщо бота приберуть із групи протягом 6 годин, спишеться {FINE} N-Coins. '
                   f'Баланс може піти в мінус.')
     return REWARD
 
 
-async def bot_left(bot, db, event, owner):
-    """Charge the owner when the bot is removed from a rewarded group inside the 6-hour window."""
-    if not owner or db is None:
+async def bot_left(bot, db, event, owner=None):
+    """Charge the inviter when the bot is removed from a rewarded group inside the 6-hour window."""
+    if db is None:
         return None
     schema(db)
     chat = event.chat.id
     row = db.execute('SELECT inviter,joined_at,rewarded,fined FROM join_bounty WHERE chat=?', (chat,)).fetchone()
-    if not row or row[0] != owner:
+    if not row:
         return None
     inviter, joined_at, rewarded, fined = row
     now = int(event.date.timestamp()) if getattr(event, 'date', None) else int(time.time())
@@ -121,10 +124,10 @@ async def bot_left(bot, db, event, owner):
         db.execute('UPDATE join_bounty SET left_at=?,fined=1 WHERE chat=?', (now, chat))
     if elapsed >= WINDOW:
         return None
-    if not _credit(db, owner, f'join-bounty-fine:{chat}:{joined_at}', 'join-bounty-fine', -FINE):
+    if not _credit(db, inviter, f'join-bounty-fine:{chat}:{joined_at}', 'join-bounty-fine', -FINE):
         return None
-    await _notify(bot, owner,
+    await _notify(bot, inviter,
                   f'⚠️ <b>Штраф за видалення</b>\n\nNebulla прибрали з «{_title(event)}» через '
                   f'{_elapsed(elapsed)} після додавання (ліміт 6 годин).\n'
-                  f'Списано <b>−{FINE} N-Coins</b>.\nБаланс: <b>{balance(db, owner)} N-Coins</b>.')
+                  f'Списано <b>−{FINE} N-Coins</b>.\nБаланс: <b>{balance(db, inviter)} N-Coins</b>.')
     return -FINE

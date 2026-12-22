@@ -45,13 +45,16 @@ class JoinBountyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('+500 N-Coins', self.bot.send_message.await_args.args[1])
         self.assertEqual(self.db.execute('SELECT rewarded,members FROM join_bounty WHERE chat=-100').fetchone(), (1, 12))
 
-    async def test_non_owner_and_unknown_member_count_pay_nothing(self):
-        self.assertEqual(await bounty.bot_joined(self.bot, self.db, self.event(uid=OTHER), OWNER), None)
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM join_bounty').fetchone()[0], 0)
+    async def test_any_human_inviter_is_paid_and_unknown_count_is_not(self):
+        self.assertEqual(await bounty.bot_joined(self.bot, self.db, self.event(uid=OTHER), OWNER), 500)
+        self.assertEqual(self.balance(OTHER), 500)
+        self.assertEqual(self.db.execute('SELECT inviter FROM join_bounty WHERE chat=-100').fetchone(), (OTHER,))
         self.bot.get_chat_member_count = None
         self.assertEqual(await bounty.bot_joined(self.bot, self.db, self.event(chat=-101), OWNER), None)
         self.assertEqual(self.balance(), 0)
-        self.bot.send_message.assert_not_awaited()
+        bot_event = self.event(chat=-102)
+        bot_event.from_user.is_bot = True
+        self.assertEqual(await bounty.bot_joined(self.bot, self.db, bot_event, OWNER), None)
 
     async def test_small_group_is_reported_but_not_paid(self):
         self.set_members(7)
@@ -103,11 +106,12 @@ class JoinBountyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await bounty.bot_left(self.bot, self.db, self.event(when=at(hours=1)), OWNER), -500)
         self.assertEqual(self.balance(), -900)
 
-    async def test_group_added_by_non_owner_is_never_fined(self):
+    async def test_fine_is_charged_to_the_inviter(self):
         self.db.execute('INSERT INTO join_bounty(chat,inviter,joined_at,members,rewarded) VALUES (?,?,?,?,1)',
                         (-100, OTHER, int(at().timestamp()), 12))
         self.db.commit()
-        self.assertEqual(await bounty.bot_left(self.bot, self.db, self.event(when=at(hours=1)), OWNER), None)
+        self.assertEqual(await bounty.bot_left(self.bot, self.db, self.event(when=at(hours=1)), OWNER), -500)
+        self.assertEqual(self.balance(OTHER), -500)
         self.assertEqual(self.balance(), 0)
 
 

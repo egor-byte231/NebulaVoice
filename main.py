@@ -1335,6 +1335,9 @@ async def start(m:Message):
         return
     overview_user(m)
     parts=(m.text or '').split(maxsplit=1)
+    if m.chat.type=='private' and len(parts)==2 and parts[1]=='error':
+        from nebulla_support import ask
+        return await ask(db,m)
     if m.chat.type=='private' and len(parts)==2 and parts[1].startswith('maps_'):
         from nebulla_maps import open_private_maps
         return await open_private_maps(m, miniapp, parts[1])
@@ -1373,6 +1376,20 @@ async def start(m:Message):
     else:
         await m.answer(WELCOME,parse_mode='HTML')
     if m.chat.type=='private' and m.from_user and m.from_user.id==OWNER: await m.answer('Панель власника',reply_markup=owner_launch_menu())
+
+def support_pending(m):
+    if not m.from_user or m.from_user.is_bot or m.chat.type!='private':
+        return False
+    if (m.text or '').startswith('/'):
+        return False
+    from nebulla_support import pending
+    return pending(db,m.from_user.id)
+
+@dp.message(F.chat.type=='private',support_pending)
+async def support_capture(m:Message):
+    from nebulla_support import capture
+    await capture(bot,db,OWNER,m)
+
 db.execute('CREATE TABLE IF NOT EXISTS publication_membership (chat INTEGER PRIMARY KEY, present INTEGER NOT NULL)')
 db.commit()
 
@@ -1667,9 +1684,14 @@ async def diag_select(c:CallbackQuery):
 # Owner-only announcement workflow.
 broadcast_draft=None
 broadcast_running=False
+join_promo_running=False
 db.execute('CREATE TABLE IF NOT EXISTS broadcast_chats (chat INTEGER PRIMARY KEY)')
 db.execute('CREATE TABLE IF NOT EXISTS broadcast_pins (chat INTEGER, message_id INTEGER, expires REAL, PRIMARY KEY(chat,message_id))')
 db.commit()
+from nebulla_join_bounty import schema as join_bounty_schema
+join_bounty_schema(db)
+from nebulla_support import schema as support_schema
+support_schema(db)
 
 @dp.message.outer_middleware()
 async def social_message_observe(handler,event,data):
@@ -1914,6 +1936,38 @@ async def broadcast_action(c:CallbackQuery):
         await c.message.answer(f"📢 Розсилку завершено.\n👥 Групи: ✅ {counts['groups'][0]} · ❌ {counts['groups'][1]}\n👤 ЛС: ✅ {counts['private'][0]} · ❌ {counts['private'][1]}"+(f'\n📌 Закріплено: {pinned} · без закріплення або помилка підпису: {pin_failed}' if hours else ''))
     finally:
         broadcast_running=False
+
+@dp.message(Command('joinpromo'),F.chat.type=='private',F.from_user.id==OWNER)
+async def join_promo_command(m:Message):
+    from nebulla_support import PROMO_TEXT,promo_keyboard
+    await m.answer(PROMO_TEXT,parse_mode='HTML',reply_markup=promo_keyboard(miniapp.username or 'Nebulavcbot'),disable_web_page_preview=True)
+    await m.answer('Надіслати це в усі ЛС і групи?',reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='✅ Надіслати всім',callback_data='joinpromo:send')],
+        [InlineKeyboardButton(text='❌ Скасувати',callback_data='joinpromo:cancel')]]))
+
+@dp.callback_query(F.data.in_({'joinpromo:send','joinpromo:cancel'}),F.from_user.id==OWNER,F.message.chat.type=='private')
+async def join_promo_action(c:CallbackQuery):
+    global join_promo_running
+    if c.data=='joinpromo:cancel':
+        await c.answer('Скасовано')
+        return await c.message.edit_reply_markup(reply_markup=None)
+    if join_promo_running:
+        return await c.answer('Розсилка вже триває.',show_alert=True)
+    join_promo_running=True
+    await c.answer('Розсилку розпочато')
+    await c.message.edit_reply_markup(reply_markup=None)
+    status=await c.message.answer('⏳ Надсилаю...')
+    from nebulla_support import broadcast_promo,counts_text
+    async def progress(done,total,counts):
+        try:
+            await status.edit_text(f'⏳ {done}/{total}\n👥 ✅ {counts["groups"][0]} · ❌ {counts["groups"][1]}\n👤 ✅ {counts["private"][0]} · ❌ {counts["private"][1]}')
+        except Exception:
+            pass
+    try:
+        counts=await broadcast_promo(bot,db,miniapp.username or 'Nebulavcbot',progress=progress)
+        await status.edit_text(counts_text(counts))
+    finally:
+        join_promo_running=False
 
 mafia_now_lock=asyncio.Lock()
 
@@ -11746,6 +11800,8 @@ async def main():
         tasks.append(asyncio.create_task(music_cache_alert_monitor(db, bot, OWNER)))
         tasks.append(asyncio.create_task(daily_report_monitor()))
         tasks.append(asyncio.create_task(broadcast_unpin_monitor()))
+        from nebulla_support import promo_once
+        tasks.append(asyncio.create_task(promo_once(bot,db,miniapp.username or 'Nebulavcbot')))
         tasks.append(asyncio.create_task(advertising_monitor()))
         tasks.append(asyncio.create_task(deletion_watch_monitor()))
         tasks.append(asyncio.create_task(icebreaker_monitor()))
