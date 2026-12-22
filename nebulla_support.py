@@ -10,14 +10,24 @@ from zoneinfo import ZoneInfo
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-PROMO_TEXT = """🎁 <b>500 N-Coins за Nebulla у твоїй групі</b>
+import nebulla_join_bounty as bounty
 
-Додай мене в групу з <b>10+ учасників</b> — і одразу отримай <b>+500 N-Coins</b> на свій баланс.
+PROMO_TEXT = """🎄✨ <b>Новорічна акція: +500 N-Coins</b> ✨🎄
+
+Додай мене в групу з <b>10+ учасників</b> до <b>26 грудня 2026, 23:59</b> — і одразу отримай <b>+500 N-Coins</b> на свій баланс.
 
 ⚠️ Якщо протягом <b>6 годин</b> мене приберуть із групи, спишеться <b>500 N-Coins</b>. Баланс може піти в мінус.
 
-🪙 N-Coins витрачаються в /social: кейси, RP-предмети та рулетки.
-📊 Перевірити баланс — команда «баланс»."""
+🎅 Збирай N-Coins, відкривай кейси й купуй RP-предмети в /social.
+📊 Перевірити баланс — команда «баланс».
+
+❄️ Акція діє до 26.12.2026 23:59 (Київ).
+🎁 З Новим роком!"""
+
+
+def active(now=None):
+    return bounty.active(now)
+
 
 ASK_TEXT = """🛠 <b>Виникла помилка?</b>
 
@@ -37,7 +47,7 @@ def schema(db):
 def promo_keyboard(username):
     name=(username or 'Nebulavcbot').lstrip('@')
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text='➕ Додати Nebulla в групу', url=f'https://t.me/{name}?startgroup=true')],
+        [InlineKeyboardButton(text='🎄 Додати Nebulla в групу', url=f'https://t.me/{name}?startgroup=true')],
         [InlineKeyboardButton(text='❓ Виникла помилка?', url=f'https://t.me/{name}?start=error')],
     ])
 
@@ -63,6 +73,9 @@ def recipients(db):
 
 
 async def broadcast_promo(bot, db, username, progress=None):
+    if not active():
+        logging.info('Join promo is over; broadcast skipped')
+        return None
     chats=sorted(recipients(db))
     counts={'groups':[0,0],'private':[0,0]}
     keyboard=promo_keyboard(username)
@@ -98,6 +111,9 @@ async def promo_once(bot, db, username, marker='.joinpromo_once', delay=8):
         logging.exception('Join promo marker is not available')
         return None
     try:
+        if not active():
+            logging.info('Join promo is over; one-shot marker removed')
+            return None
         await asyncio.sleep(delay)
         counts=await broadcast_promo(bot,db,username)
         logging.info('One-shot join promo sent: %s',counts)

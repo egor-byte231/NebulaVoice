@@ -45,6 +45,18 @@ class JoinBountyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('+500 N-Coins', self.bot.send_message.await_args.args[1])
         self.assertEqual(self.db.execute('SELECT rewarded,members FROM join_bounty WHERE chat=-100').fetchone(), (1, 12))
 
+    async def test_join_after_deadline_is_not_paid(self):
+        late = datetime.datetime(2026, 12, 27, 0, 1, tzinfo=datetime.timezone.utc)
+        self.assertIsNone(await bounty.bot_joined(self.bot, self.db, self.event(when=late), OWNER))
+        self.assertEqual(self.balance(), 0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM join_bounty').fetchone()[0], 0)
+        self.assertIn('завершилася', self.bot.send_message.await_args.args[1])
+
+    async def test_join_exactly_at_deadline_is_paid(self):
+        edge = datetime.datetime(2026, 12, 26, 21, 59, tzinfo=datetime.timezone.utc)
+        self.assertEqual(await bounty.bot_joined(self.bot, self.db, self.event(when=edge), OWNER), 500)
+        self.assertEqual(self.balance(), 500)
+
     async def test_any_human_inviter_is_paid_and_unknown_count_is_not(self):
         self.assertEqual(await bounty.bot_joined(self.bot, self.db, self.event(uid=OTHER), OWNER), 500)
         self.assertEqual(self.balance(OTHER), 500)

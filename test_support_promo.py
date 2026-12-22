@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
 
+import nebulla_join_bounty as bounty
 import nebulla_support as support
 
 OWNER = 1015195089
@@ -29,6 +30,15 @@ class PromoTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         schema(self.db)
         self.bot = Obj(send_message=AsyncMock(), forward_message=AsyncMock())
+        original=bounty.DEADLINE_TS
+        bounty.DEADLINE_TS=int(time.time())+86400
+        self.addCleanup(setattr,bounty,'DEADLINE_TS',original)
+
+    def test_promo_mentions_deadline_and_new_year(self):
+        self.assertIn('26 грудня 2026, 23:59', support.PROMO_TEXT)
+        self.assertIn('26.12.2026 23:59', support.PROMO_TEXT)
+        self.assertIn('🎄', support.PROMO_TEXT)
+        self.assertIn('❄️', support.PROMO_TEXT)
 
     def test_keyboard_has_add_and_error_buttons(self):
         urls = [button.url for row in support.promo_keyboard('@Nebulavcbot').inline_keyboard for button in row]
@@ -62,6 +72,19 @@ class PromoTests(unittest.IsolatedAsyncioTestCase):
         sent = [call.args[0] for call in self.bot.send_message.await_args_list]
         self.assertEqual(sorted(sent), [-100, 777, 888])
         self.assertEqual(self.bot.send_message.await_args_list[0].kwargs['parse_mode'], 'HTML')
+
+    async def test_broadcast_and_one_shot_skip_after_deadline(self):
+        self.db.execute('INSERT INTO broadcast_chats VALUES (777)')
+        self.db.commit()
+        bounty.DEADLINE_TS=int(time.time())-1
+        self.assertIsNone(await support.broadcast_promo(self.bot, self.db, 'Nebulavcbot'))
+        self.bot.send_message.assert_not_awaited()
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / '.joinpromo_once'
+            marker.write_text('go')
+            self.assertIsNone(await support.promo_once(self.bot, self.db, 'Nebulavcbot', marker=str(marker), delay=0))
+            self.assertFalse(marker.exists())
+            self.assertFalse((Path(folder) / '.joinpromo_once.running').exists())
 
     async def test_promo_once_requires_marker_and_cleans_up(self):
         with tempfile.TemporaryDirectory() as folder:

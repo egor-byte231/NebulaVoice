@@ -1939,7 +1939,9 @@ async def broadcast_action(c:CallbackQuery):
 
 @dp.message(Command('joinpromo'),F.chat.type=='private',F.from_user.id==OWNER)
 async def join_promo_command(m:Message):
-    from nebulla_support import PROMO_TEXT,promo_keyboard
+    from nebulla_support import PROMO_TEXT,promo_keyboard,active
+    if not active():
+        return await m.answer('❄️ Новорічна акція вже завершилася 26.12.2026 23:59.')
     await m.answer(PROMO_TEXT,parse_mode='HTML',reply_markup=promo_keyboard(miniapp.username or 'Nebulavcbot'),disable_web_page_preview=True)
     await m.answer('Надіслати це в усі ЛС і групи?',reply_markup=InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text='✅ Надіслати всім',callback_data='joinpromo:send')],
@@ -1965,7 +1967,7 @@ async def join_promo_action(c:CallbackQuery):
             pass
     try:
         counts=await broadcast_promo(bot,db,miniapp.username or 'Nebulavcbot',progress=progress)
-        await status.edit_text(counts_text(counts))
+        await status.edit_text(counts_text(counts) if counts else '❄️ Новорічна акція вже завершилася 26.12.2026 23:59.')
     finally:
         join_promo_running=False
 

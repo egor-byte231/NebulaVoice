@@ -1,14 +1,25 @@
-"""Owner-only N-Coin bounty for adding Nebulla to a group and a penalty for a quick removal."""
+"""N-Coin bounty for adding Nebulla to a group and a penalty for a quick removal."""
 import asyncio
+import datetime
 import html
 import logging
 import time
+from zoneinfo import ZoneInfo
 
 REWARD = 500
 FINE = 500
 WINDOW = 6 * 60 * 60
 MIN_MEMBERS = 10
 OPEN_TO_EVERYONE = True
+DEADLINE = datetime.datetime(2026, 12, 26, 23, 59, tzinfo=ZoneInfo('Europe/Kyiv'))
+DEADLINE_TS = int(DEADLINE.timestamp())
+ENDED_TEXT = ('🎄 <b>Новорічна акція завершилася</b>\n\n'
+              'Бонус +500 N-Coins за додавання Nebulla в групу діяв до 26.12.2026 23:59.\n'
+              'Дякую, що користуєшся ботом! ❄️')
+
+
+def active(now=None):
+    return (now or time.time()) <= DEADLINE_TS
 
 
 def schema(db):
@@ -74,10 +85,13 @@ async def bot_joined(bot, db, event, owner=None):
         return None
     schema(db)
     chat = event.chat.id
+    joined_at = int(event.date.timestamp()) if getattr(event, 'date', None) else int(time.time())
+    if joined_at > DEADLINE_TS:
+        await _notify(bot, inviter, ENDED_TEXT)
+        return None
     members = await _member_count(bot, chat)
     if members is None:
         return None
-    joined_at = int(event.date.timestamp()) if getattr(event, 'date', None) else int(time.time())
     row = db.execute('SELECT rewarded FROM join_bounty WHERE chat=?', (chat,)).fetchone()
     if row and row[0]:
         return None
