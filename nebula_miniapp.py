@@ -571,7 +571,7 @@ class MiniApp:
             if not readonly and not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
         except ChatOwnerCheckUnavailable:
             return web.json_response({'error':'Telegram тимчасово не підтверджує права власника. Повторіть спробу.'},status=503)
-        from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants, DISABLABLE_COMMANDS, DISABLED_LEVEL, chat_lock
+        from nebulla_admin_levels import enabled, command_levels, command_defaults, command_categories, minimum_level, set_command_levels, command_variants, DISABLABLE_COMMANDS, DISABLED_LEVEL, chat_lock, category_disabled, set_category_disabled, PROTECTED_CATEGORIES
         if action in ('punishment_defaults','punishment_defaults_save'):
             if readonly or not enabled(chat): raise web.HTTPForbidden()
             from nebulla_test_moderation import punishment_defaults, set_punishment_defaults
@@ -586,17 +586,22 @@ class MiniApp:
                 try: set_warn_settings(payload.get('settings'),chat)
                 except ValueError as exc: return web.json_response({'error':str(exc)},status=400)
             return web.json_response({'settings':warn_settings(chat)})
-        if action in ('command_levels','command_level_set','command_levels_save'):
+        if action in ('command_levels','command_level_set','command_levels_save','command_category_set'):
             if readonly or not enabled(chat): raise web.HTTPForbidden()
             if action!='command_levels':
                 try:
-                    changes=payload.get('changes') if action=='command_levels_save' else {payload.get('key'):payload.get('value')}
                     async with chat_lock(chat):
                         if not await self.chat_manager_allowed(uid,chat): raise web.HTTPForbidden()
-                        set_command_levels(uid,changes,chat)
+                        if action=='command_category_set':
+                            disabled=payload.get('disabled')
+                            if type(disabled) is not bool: raise ValueError('Некоректний стан розділу.')
+                            set_category_disabled(uid,payload.get('category'),disabled,chat)
+                        else:
+                            changes=payload.get('changes') if action=='command_levels_save' else {payload.get('key'):payload.get('value')}
+                            set_command_levels(uid,changes,chat)
                 except (ValueError,TypeError) as exc: return web.json_response({'error':str(exc)},status=400)
             defaults=command_defaults()
-            return web.json_response({'levels':command_levels(chat),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults},'disablable':sorted(DISABLABLE_COMMANDS),'disabled_level':DISABLED_LEVEL})
+            return web.json_response({'levels':command_levels(chat),'defaults':defaults,'categories':command_categories(),'variants':command_variants(),'minimums':{k:minimum_level(k) for k in defaults},'disablable':sorted(DISABLABLE_COMMANDS),'disabled_level':DISABLED_LEVEL,'disabled_categories':sorted(category_disabled(chat)),'protected_categories':sorted(PROTECTED_CATEGORIES)})
         action=payload.get('action','get')
         key=payload.get('key')
         value=payload.get('value')
@@ -715,7 +720,7 @@ class MiniApp:
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
                 elif (key=='audio_min' and type(value) is int and 0<=value<=60) or (key=='welcome_text' and isinstance(value,str) and len(value)<=1000):
                     c.execute('INSERT OR REPLACE INTO chat_manager_options VALUES (?,?,?)',(chat,key,str(value)))
-                elif key in ('voice','circle','mafia','game_invites') and type(value) is bool:
+                elif key in ('voice','circle','mafia','game_invites','games','game_whoami','game_truthdare','game_words') and type(value) is bool:
                     if value: c.execute('DELETE FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,key))
                     else: c.execute('INSERT OR IGNORE INTO chat_manager_disabled VALUES (?,?)',(chat,key))
                 elif key=='rp' and type(value) is bool:
@@ -748,7 +753,7 @@ class MiniApp:
             settings={'ai':not bool(c.execute('SELECT 1 FROM text_disabled WHERE chat=?',(chat,)).fetchone()),'questions':bool(q and q[0]),'top':not bool(c.execute('SELECT 1 FROM social_top_disabled WHERE chat=?',(chat,)).fetchone()),'top_ttl':ttl[0] if ttl else 20}
             from nebulla_rp import setting
             settings['rp']=not bool(setting('disabled:'+str(chat)))
-            for k in ('voice','circle','mafia','game_invites'):
+            for k in ('voice','circle','mafia','game_invites','games','game_whoami','game_truthdare','game_words'):
                 settings[k]=not bool(c.execute('SELECT 1 FROM chat_manager_disabled WHERE chat=? AND key=?',(chat,k)).fetchone())
             for k,v in defaults.items():
                 row=c.execute('SELECT value FROM chat_manager_options WHERE chat=? AND key=?',(chat,k)).fetchone()

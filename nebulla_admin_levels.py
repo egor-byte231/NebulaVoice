@@ -191,6 +191,31 @@ MOD_LEVELS = {
 COMMAND_LEVELS.update(MOD_LEVELS)
 DISABLED_LEVEL = 6  # A command state, never an administrator rank.
 DISABLABLE_COMMANDS = frozenset({'!мут','!бан','варн','!розмут','!розбан','-варн'})
+PROTECTED_CATEGORIES = frozenset({'Основні','Музика','Social та активність'})
+_CATEGORY_DISABLED_SCHEMA = ('CREATE TABLE IF NOT EXISTS nebulla_command_category_disabled('
+                             'chat INTEGER,category TEXT,PRIMARY KEY(chat,category))')
+_category_by_command = None
+
+def command_category(key):
+    global _category_by_command
+    if _category_by_command is None:
+        _category_by_command = {k: category for category, keys in command_categories().items() for k in keys}
+    return _category_by_command.get(key)
+
+def category_disabled(chat):
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        db.execute(_CATEGORY_DISABLED_SCHEMA)
+        return {row[0] for row in db.execute('SELECT category FROM nebulla_command_category_disabled WHERE chat=?',(chat,)) if row[0] not in PROTECTED_CATEGORIES}
+
+def set_category_disabled(uid, category, disabled, chat):
+    if not enabled(chat): raise ValueError('Недоступно.')
+    if category not in command_categories(): raise ValueError('Невідомий розділ.')
+    if category in PROTECTED_CATEGORIES: raise ValueError('Цей розділ не можна вимкнути.')
+    with closing(sqlite3.connect('state.db',timeout=5)) as db:
+        db.execute(_CATEGORY_DISABLED_SCHEMA)
+        with db:
+            if disabled: db.execute('INSERT OR IGNORE INTO nebulla_command_category_disabled VALUES (?,?)',(chat,category))
+            else: db.execute('DELETE FROM nebulla_command_category_disabled WHERE chat=? AND category=?',(chat,category))
 
 def valid_command_level(key,value):
     return type(value) is int and (minimum_level(key)<=value<=5 or
@@ -474,6 +499,13 @@ async def command_gate(handler,event,data):
     if not enabled(event.chat.id) or event.chat.type not in ('group','supergroup') or not event.text: return await handler(event,data)
     key=command_key(event.text)
     if key is None: return await handler(event,data)
+    if key not in ('panel','panel_only'):
+        try:
+            category=command_category(key)
+            if category and category in category_disabled(event.chat.id):
+                return  # A disabled section is silently ignored.
+        except Exception:
+            logging.warning('Nebulla command category check unavailable chat=%s command=%s',event.chat.id,key,exc_info=True)
     # SmartMod owns report commands, including when its report switch is off.
     if key=='!репорт': return await handler(event,data)
     if key in FAST_ACTIONS:

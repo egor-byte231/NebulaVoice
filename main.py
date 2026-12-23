@@ -167,9 +167,18 @@ GAMES = {
     "truthdare": ("🎲 Правда чи дія", "truth-or-dare.html", *install_truth_dare(dp, OWNER)),
     "words": ("🔤 Слова", "words.html", *install_words(dp, OWNER)),
 }
+GAME_FLAGS = {"mafia": "mafia", "whoami": "game_whoami", "truthdare": "game_truthdare", "words": "game_words"}
 
 
-def game_keyboard(uid, selected=None):
+def enabled_games(chat):
+    from nebulla_chat_flags import allowed
+    if not allowed(chat, "games"):
+        return []
+    return [key for key in GAMES if allowed(chat, GAME_FLAGS[key])]
+
+
+def game_keyboard(uid, selected=None, games=None):
+    games = list(GAMES) if games is None else games
     if selected:
         _, page, _, _ = GAMES[selected]
         rows = [
@@ -179,17 +188,20 @@ def game_keyboard(uid, selected=None):
         ]
     else:
         rows = [[InlineKeyboardButton(text=title, callback_data=f"gamepick:{key}:{uid}")]
-                for key, (title, _, _, _) in GAMES.items()]
+                for key, (title, _, _, _) in GAMES.items() if key in games]
         rows.append([InlineKeyboardButton(text="❌ Закрити", callback_data=f"gamepick:close:{uid}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @dp.message(Command("game"), F.chat.type.in_({"group", "supergroup"}))
 async def game_menu(message: Message):
+    games = enabled_games(message.chat.id)
+    if not games:
+        return await message.reply("🎮 Усі ігри вимкнено в цій групі.")
     if group_chat_sender(message):
-        return await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard('anon' if anonymous_group_sender(message) else 'channel'))
+        return await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard('anon' if anonymous_group_sender(message) else 'channel', games=games))
     if message.from_user and not message.from_user.is_bot and not message.sender_chat:
-        await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id))
+        await message.reply("🎮 Nebulla Games\n\nОбери гру:", reply_markup=game_keyboard(message.from_user.id, games=games))
 
 
 @dp.callback_query(F.data.startswith("gamepick:"))
@@ -197,6 +209,11 @@ async def game_pick(query: CallbackQuery):
     if not isinstance(query.message, Message):
         return await query.answer()
     _, *parts, uid = query.data.split(":")
+    games = enabled_games(query.message.chat.id)
+    if not games and parts != ["close"]:
+        return await query.answer("Усі ігри вимкнено в цій групі.", show_alert=True)
+    if parts and parts[-1] in GAMES and parts[-1] not in games:
+        return await query.answer("Гру вимкнено в цій групі.", show_alert=True)
     if uid == 'anon':
         if query.message.chat.type not in ('group','supergroup'):
             return await query.answer("Недійсне меню.",show_alert=True)
@@ -2017,7 +2034,7 @@ async def mafia_now(m:Message):
                 from nebulla_registration import game_active
                 from nebulla_chat_flags import allowed
                 from nebulla_engagement import night
-                if night(db,chat) or not allowed(chat,'game_invites'):
+                if night(db,chat) or not allowed(chat,'game_invites') or not allowed(chat,'games'):
                     details.append(f'⏭ {title} ({chat}): запрошення вимкнено або нічний режим')
                     skipped+=1
                     await refresh()
@@ -2036,7 +2053,7 @@ async def mafia_now(m:Message):
                     await refresh()
                     continue
                 from nebulla_engagement import night
-                if night(db,chat) or not allowed(chat,'game_invites'):
+                if night(db,chat) or not allowed(chat,'game_invites') or not allowed(chat,'games'):
                     details.append(f'⏭ {title} ({chat}): запрошення вимкнено або нічний режим')
                     skipped+=1
                     await refresh()
@@ -10577,14 +10594,14 @@ async def ai_settings_actor_allowed(bot,chat,user,key=None):
     if enabled(chat):
         # Game invitations and command permissions share Chat Manager's level-5 access.
         # All other AI configuration retains its existing owner-only check.
-        if key in ('game_invites','__command_permissions__'):
+        if key in ('game_invites','__command_permissions__','__command_category__'):
             return await group_permission(bot,chat,user.id,minimum=5)
         return await group_permission(bot,chat,user.id,owner_only=True)
     from nebulla_call import is_chat_owner
     return await is_chat_owner(bot,chat,user)
 
 def ai_settings_denied(chat,key=None):
-    if key=='__command_permissions__':
+    if key in ('__command_permissions__','__command_category__'):
         return 'Права команд може змінювати лише власник групи або адміністратор Nebulla 5-го рівня.'
     if key=='game_invites':
         return 'Запрошення в ігри може налаштовувати лише власник групи або адміністратор Nebulla 5-го рівня.'
@@ -10776,13 +10793,65 @@ def ai_permission_explicit(question):
         result[key]=value
     return result
 
+_AI_CATEGORY_ALIASES={
+    'ігри':'Ігри','игры':'Ігри','розваги':'Ігри','games':'Ігри',
+    'модерація':'Модерація','модерация':'Модерація',
+    'адміністрація':'Адміністрація','администрация':'Адміністрація',
+    'варни':'Варни','попередження':'Варни','предупреждения':'Варни',
+    'ігнорування':'Ігнорування','игнорирование':'Ігнорування',
+    'заклики':'Заклики','зклики':'Заклики',
+    'rp':'RP','рп':'RP',
+    'шлюби':'Шлюби та сім’я','шлюби та сім’я':'Шлюби та сім’я','сім’я':'Шлюби та сім’я','семья':'Шлюби та сім’я',
+    'інформація':'Інформація','информация':'Інформація',
+    'основні':'Основні','основные':'Основні',
+    'музика':'Музика','музыка':'Музика',
+    'social та активність':'Social та активність','social':'Social та активність','активність':'Social та активність',
+}
+
+def ai_command_category_request(question):
+    match=re.fullmatch(r'\s*(?:небулла[,: ]+)?(вимкни|виключи|відключи|выключи|отключи|disable|увімкни|включи|enable)\s+'
+                       r'(?:(?:всі|усі|all)\s+)?(?:команди\s+)?(?:в\s+)?'
+                       r'(?:розділі|розділу|розділ|категорії|категорія|категорію|section|category)\s+'
+                       r'["«]?([^"»]+?)["»]?\s*[.!]?\s*',question,re.I)
+    if not match: return None
+    category=_AI_CATEGORY_ALIASES.get(' '.join(match[2].casefold().split()))
+    if not category: return None
+    return category, match[1].casefold() in ('вимкни','виключи','відключи','выключи','отключи','disable')
+
 async def ai_command_permissions_request(m,question):
     from nebulla_admin_levels import enabled, command_variants, command_levels, minimum_level, DISABLABLE_COMMANDS, command_level_label
     if not enabled(m.chat.id): return False
-    if not re.search(r'команд|command|доступ|прав[ао]|рівн|уров',question,re.I): return False
+    if not re.search(r'команд|command|доступ|прав[ао]|рівн|уров|розділ|категор',question,re.I): return False
     if not re.search(r'змін|измен|встанов|установ|дозвол|разреш|заборон|запрет|зроб|сдел|доступ|рівн|уров|set|allow|вимк|виключ|відключ|отключ|выключ|увімк|включ|disable|enable',question,re.I): return False
     if m.sender_chat or not await ai_settings_actor_allowed(m.bot,m.chat.id,m.from_user,'__command_permissions__'):
         await m.reply(ai_settings_denied(m.chat.id,'__command_permissions__'),parse_mode=None)
+        return True
+    category_request=ai_command_category_request(question)
+    if category_request:
+        category,disabled=category_request
+        from nebulla_admin_levels import command_categories, PROTECTED_CATEGORIES, category_disabled
+        if category not in command_categories():
+            await m.reply('Невідомий розділ.',parse_mode=None)
+            return True
+        if category in PROTECTED_CATEGORIES:
+            await m.reply('Розділ «'+category+'» не можна вимкнути.',parse_mode=None)
+            return True
+        current=category in category_disabled(m.chat.id)
+        if current==disabled:
+            await m.reply('Цей розділ уже '+('вимкнено' if disabled else 'увімкнено')+'.',parse_mode=None)
+            return True
+        import secrets
+        now=time.monotonic()
+        for token,entry in list(_ai_settings_pending.items()):
+            if entry[0]<=now or (entry[1]==m.from_user.id and entry[7]==m.chat.id): _ai_settings_pending.pop(token,None)
+        if len(_ai_settings_pending)>=100:
+            await m.reply('Забагато активних запитів. Повтори пізніше.')
+            return True
+        token=secrets.token_hex(12)
+        old={category:int(current)}
+        changes={category:int(disabled)}
+        sent=await m.reply('🛡 <b>Права команд</b>\n<blockquote>'+html.escape(category)+': '+('вимкнено' if current else 'увімкнено')+' → '+('вимкнено' if disabled else 'увімкнено')+'</blockquote>\nПоки що нічого не змінено.',parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✅ Підтвердити',callback_data='aiset:yes:'+token),InlineKeyboardButton(text='Скасувати',callback_data='aiset:no:'+token)]]))
+        _ai_settings_pending[token]=(now+120,m.from_user.id,sent.message_id,'__command_category__',old,changes,question[:500],m.chat.id)
         return True
     variants=command_variants()
     levels=command_levels(m.chat.id)
@@ -10968,7 +11037,8 @@ async def ai_settings_confirm(q:CallbackQuery):
         return await q.answer('Це підтвердження не для тебе.',show_alert=True)
     from nebulla_call import is_chat_owner,save
     chat=q.message.chat.id
-    permission_key='game_invites' if key=='__batch__' and isinstance(value,dict) and set(value)=={'game_invites'} else key
+    permission_key=('__command_permissions__' if key=='__command_category__' else
+                    'game_invites' if key=='__batch__' and isinstance(value,dict) and set(value)=={'game_invites'} else key)
     if not await ai_settings_actor_allowed(q.bot,chat,q.from_user,permission_key):
         return await q.answer(ai_settings_denied(chat,permission_key),show_alert=True)
     if _ai_settings_pending.pop(parts[2],None) is None:
@@ -10979,6 +11049,24 @@ async def ai_settings_confirm(q:CallbackQuery):
         if audio_batch:
             return await q.message.edit_text('Зміну транскрипції скасовано.',reply_markup=None)
         return await q.message.edit_text(await ai_settings_voice(chat,'Добре, залишаю все як було. Зміну скасовано.',question,q.from_user.first_name),parse_mode=None,reply_markup=None)
+    if key=='__command_category__':
+        from nebulla_admin_levels import enabled, category_disabled, set_category_disabled, chat_lock
+        if not enabled(chat): return await q.answer('Недоступно.',show_alert=True)
+        async with chat_lock(chat):
+            if not await ai_settings_actor_allowed(q.bot,chat,q.from_user,'__command_permissions__'):
+                return await q.answer(ai_settings_denied(chat,'__command_permissions__'),show_alert=True)
+            current=category_disabled(chat)
+            if any((category in current)!=bool(old.get(category)) for category in value):
+                return await q.answer('Права змінилися. Повтори запит.',show_alert=True)
+            try:
+                for category,disabled in value.items():
+                    set_category_disabled(uid,category,bool(disabled),chat)
+            except Exception:
+                logging.exception('AI command category write failed')
+                return await q.answer('Не вдалося зберегти права.',show_alert=True)
+        await q.answer()
+        await q.message.edit_text('✅ <b>Права команд оновлено</b>\n<blockquote>'+'\n'.join(html.escape(category)+': '+('вимкнено' if disabled else 'увімкнено') for category,disabled in value.items())+'</blockquote>',parse_mode='HTML',reply_markup=None)
+        return
     if key=='__command_permissions__':
         from nebulla_admin_levels import enabled, command_levels, set_command_levels, valid_command_level, command_level_label, chat_lock
         if not enabled(chat): return await q.answer('Недоступно.',show_alert=True)

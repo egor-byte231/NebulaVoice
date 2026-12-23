@@ -206,6 +206,9 @@ def install(dp, owner):
         actor = actor or message.from_user
         if not actor or actor.is_bot:
             return
+        from nebulla_chat_flags import allowed
+        if not allowed(message.chat.id, "games") or not allowed(message.chat.id, "game_whoami"):
+            return await message.answer("Гру «Хто я?» вимкнено в цій групі.")
         location = room(message)
         game = Game(actor.id)
         if not claim_game(location[0], game, lambda event: leave(event, location, game)):
