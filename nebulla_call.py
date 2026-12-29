@@ -10,7 +10,7 @@ import math
 from aiogram.types import ForceReply
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import ReplyParameters
 
 _active = {}
@@ -185,6 +185,25 @@ def call_error(stage, exc):
             detail = detail.replace(secret, "[REDACTED]")
     return f"{stage}: {type(exc).__name__}: {detail}"
 
+async def send_call_message(message, text, **kwargs):
+    """Reply when possible, but keep the call in the same topic if the command disappears."""
+    thread_id = message.message_thread_id if message.is_topic_message else None
+    try:
+        return await message.bot.send_message(
+            message.chat.id, text, message_thread_id=thread_id,
+            reply_parameters=ReplyParameters(
+                message_id=message.message_id, allow_sending_without_reply=True),
+            **kwargs,
+        )
+    except TelegramBadRequest as exc:
+        # Some Telegram responses still reject missing replies even with the flag.
+        if "message to be replied not found" not in str(exc).casefold():
+            raise
+        return await message.bot.send_message(
+            message.chat.id, text, message_thread_id=thread_id, **kwargs,
+        )
+
+
 async def run_call(message, text, db):
     if message.chat.type not in ("group", "supergroup"):
         return
@@ -196,7 +215,7 @@ async def run_call(message, text, db):
     if not await message_allowed(message,settings(db,chat_id)["access"]):
         return
     if chat_id in _active:
-        return await message.reply("Заклик уже триває.")
+        return await send_call_message(message, "Заклик уже триває.")
     cfg = settings(db, chat_id)
     # Large groups use at least ten mentions per message.
     began = time.monotonic()
@@ -218,15 +237,15 @@ async def run_call(message, text, db):
     if cfg["pin"] != "off" and member.status != "creator" and not getattr(member, "can_pin_messages", False):
         errors.append("Перевірка прав: відсутнє право закріплення повідомлень.")
         await report()
-        return await message.reply("⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
+        return await send_call_message(message, "⚠️ Надайте Nebulla право закріплювати повідомлення або вимкніть закріплення в налаштуваннях закликів.")
     if chat_id in _active:
-        return await message.reply("Заклик уже триває.")
+        return await send_call_message(message, "Заклик уже триває.")
     schema(db)
     row = db.execute("SELECT until FROM nebulla_call_cooldown WHERE chat_id=?", (chat_id,)).fetchone()
     remaining = math.ceil(row[0]-time.time()) if row else 0
     if remaining > 0:
         name='Адміністратор' if message.sender_chat else message.from_user.first_name
-        return await message.reply(f"⏳ {name}, спробуй знову через {remaining} сек.", parse_mode=None)
+        return await send_call_message(message, f"⏳ {name}, спробуй знову через {remaining} сек.", parse_mode=None)
     event = asyncio.Event()
     _active[chat_id] = event
     started = False
@@ -272,13 +291,13 @@ async def run_call(message, text, db):
         prefix = html.escape(text.strip())
         if len(text.encode("utf-16-le")) // 2 > 3950:
             errors.append("Текст заклику перевищує допустиму довжину.")
-            return await message.reply("Текст заклику надто довгий.")
+            return await send_call_message(message, "Текст заклику надто довгий.")
         if event.is_set():
             return
         if not ids:
-            return await message.reply("Немає учасників для заклику.")
+            return await send_call_message(message, "Немає учасників для заклику.")
         stage = "Надсилання початкового повідомлення"
-        opening = await message.reply(
+        opening = await send_call_message(message, 
             "📢 Розпочинаю заклик!\n\n<blockquote>!стоп — вимкнути заклик</blockquote>", parse_mode="HTML", reply_markup=keyboard([[("⚙️ Налаштування", "menu")]])
         )
         started = True
@@ -309,11 +328,7 @@ async def run_call(message, text, db):
                     return
                 try:
                     stage = "Надсилання згадок"
-                    sent = await message.bot.send_message(
-                        chat_id, body, parse_mode="HTML",
-                        message_thread_id=message.message_thread_id if message.is_topic_message else None,
-                        reply_parameters=ReplyParameters(message_id=message.message_id, allow_sending_without_reply=False),
-                    )
+                    sent = await send_call_message(message, body, parse_mode="HTML")
                     batches += 1
                     message_ids.append(sent.message_id)
                     actual = verified_mentions(sent)
@@ -344,7 +359,7 @@ async def run_call(message, text, db):
                     return
         if not event.is_set():
             stage = "Надсилання повідомлення про завершення"
-            await message.reply('Заклик завершено!')
+            await send_call_message(message, 'Заклик завершено!')
             status = "Завершено" if count == target else "Завершено з неповними згадками"
     except TelegramRetryAfter as exc:
         status = "Завершено через обмеження Telegram"
@@ -353,7 +368,10 @@ async def run_call(message, text, db):
         status = "Помилка"
         errors.append(call_error(stage,exc))
         logging.exception("Nebulla call failed")
-        await message.reply("Не вдалося завершити заклик.")
+        try:
+            await send_call_message(message, "Не вдалося завершити заклик.")
+        except Exception:
+            logging.exception("Call failure notice delivery failed")
     finally:
         try:
             if started:
